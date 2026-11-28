@@ -2084,22 +2084,36 @@ mod controller_tests {
     }
 
     #[test]
-    fn go_to_dialog_navigates_to_real_directory() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let dest = tmp.path().join("destination");
-        std::fs::create_dir(&dest).expect("mkdir");
+    fn go_to_dialog_displays_the_symlink_and_goes_up_to_its_parent() {
+        let tmp = tempfile::tempdir_in("/tmp").expect("tempdir");
+        let dest = tmp.path().join("physical").join("destination");
+        let link = tmp.path().join("shortcut");
+        std::fs::create_dir_all(&dest).expect("mkdir");
+        std::fs::write(dest.join("marker.txt"), "through the shortcut").expect("write");
+        std::os::unix::fs::symlink(&dest, &link).expect("symlink");
         let mut c = Controller::new(tmp.path().to_path_buf());
         settle(&mut c);
-        go_to(&mut c, &dest.canonicalize().expect("canonicalize dest"));
-        assert_eq!(
-            c.ui.directory,
-            dest.canonicalize().expect("canonicalize dest")
-        );
+        c.handle(key(K::Char('g'), M::empty()), 120, 24);
+        c.handle(Event::Paste(link.to_string_lossy().into_owned()), 120, 24);
+        c.handle(key(K::Enter, M::empty()), 120, 24);
+        settle(&mut c);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let screen = terminal.backend().to_string();
         assert!(
-            c.ui.dialog.is_none(),
-            "goto dialog must close after navigation"
+            screen.contains(&format!("Files  /  {}", link.display())),
+            "{screen}"
         );
+        assert!(screen.contains("marker.txt"), "{screen}");
+        assert!(c.ui.dialog.is_none());
         assert!(!c.ui.loading);
+
+        c.handle(key(K::Backspace, M::empty()), 120, 24);
+        settle(&mut c);
+        assert_eq!(c.ui.directory, tmp.path());
+        assert_eq!(c.selected().unwrap().file_name(), link.file_name());
     }
 
     #[test]
