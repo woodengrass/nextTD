@@ -140,10 +140,10 @@ fn sort_name(p: &Path) -> (UniCase<String>, std::ffi::OsString) {
         name.to_owned(),
     )
 }
-pub fn list(dir: &Path, hidden: bool) -> Listing {
+pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
     let scan = || -> io::Result<Vec<Entry>> {
         let mut out = Vec::new();
-        for p in paths(dir, hidden)? {
+        for p in paths(working_directory, hidden)? {
             let path = p?;
             let meta = fs::symlink_metadata(&path).ok();
             let directory = meta
@@ -379,7 +379,7 @@ mod tests {
         fs::write(tmp.path().join("a-file"), "a").unwrap();
         fs::write(tmp.path().join(".hidden"), "h").unwrap();
         let names = |hidden| {
-            list(tmp.path(), hidden)
+            list(tmp.path(), tmp.path(), hidden)
                 .entries
                 .into_iter()
                 .map(|entry| {
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn root_listing_has_only_root_as_neighbour() {
-        let result = list(Path::new("/"), false);
+        let result = list(Path::new("/"), Path::new("/"), false);
         assert!(result.error.is_empty());
         assert_eq!(result.neighbours, [Path::new("/")]);
     }
@@ -412,7 +412,7 @@ mod tests {
                 .set_len(size)
                 .unwrap();
         }
-        let entries = list(tmp.path(), false).entries;
+        let entries = list(tmp.path(), tmp.path(), false).entries;
         let sizes: Vec<_> = entries.iter().map(|entry| entry.size.as_str()).collect();
         assert_eq!(sizes, ["999,999 B", "977 KiB", "1.2 MiB"]);
     }

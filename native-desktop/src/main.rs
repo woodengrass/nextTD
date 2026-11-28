@@ -1,4 +1,6 @@
 mod config;
+#[path = "../../native-common/logical_path.rs"]
+mod logical_path;
 mod render;
 
 use std::{
@@ -92,7 +94,8 @@ fn run(args: Args) -> Result<ExitCode> {
             core.display()
         );
     }
-    let directory = fs::canonicalize(&args.directory)
+    let logical_directory = logical_path::absolute(&args.directory)?;
+    let directory = fs::canonicalize(&logical_directory)
         .with_context(|| format!("opening directory {}", args.directory.display()))?;
     if !directory.is_dir() {
         bail!("{} is not a directory", directory.display());
@@ -142,6 +145,7 @@ fn run(args: Args) -> Result<ExitCode> {
         .env("TDNEXT_CHROME_FILE", &chrome_path)
         .env("TDNEXT_ZELLIJ", &core)
         .env("TDNEXT_DIRECTORY", &directory)
+        .env("TDNEXT_LOGICAL_DIRECTORY", &logical_directory)
         .env("XDG_CACHE_HOME", temp.path().join("cache"))
         .current_dir(&directory)
         .status()

@@ -8,7 +8,8 @@ use crossterm::event::{
     MouseEventKind as Mouse,
 };
 use std::{
-    path::PathBuf,
+    io,
+    path::{Component, Path, PathBuf},
     process::{Command, ExitStatus},
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
@@ -29,6 +30,32 @@ enum Name {
 enum Reply {
     List(Listing, Option<PathBuf>),
     Preview(Preview, PathBuf),
+}
+struct ListRequest {
+    directory: PathBuf,
+    working_directory: PathBuf,
+    hidden: bool,
+    selection: Option<PathBuf>,
+}
+
+fn directory_label(path: PathBuf, resolved: &Path) -> PathBuf {
+    let mut label = PathBuf::new();
+    let mut has_parent_component = false;
+    for part in path.components() {
+        if part == Component::ParentDir {
+            label.pop();
+            has_parent_component = true;
+        } else {
+            label.push(part);
+        }
+    }
+    // Go to Folder follows the filesystem for `..`, as the Python view did.
+    // Keep the logical spelling only if removing `..` names that same path.
+    if has_parent_component && !label.canonicalize().is_ok_and(|path| path == resolved) {
+        resolved.to_owned()
+    } else {
+        label
+    }
 }
 /// A filesystem mutation handed to a background thread. Paste and confirmed
 /// delete run here so the event thread stays responsive.
@@ -92,6 +119,9 @@ impl MutationGate {
 }
 pub struct Controller {
     pub ui: Ui,
+    // Listing entries and file operations use the resolved directory, so
+    // retargeting a breadcrumb symlink cannot redirect an operation.
+    working_directory: PathBuf,
     hidden: bool,
     clip: Option<(PathBuf, bool)>,
     name: Option<Name>,
@@ -104,7 +134,7 @@ pub struct Controller {
     want: Option<(PathBuf, Option<PathBuf>)>,
     list_rev: u64,
     list_worker: Option<(u64, Receiver<Reply>)>,
-    list_queued: Option<(PathBuf, bool, Option<PathBuf>)>,
+    list_queued: Option<ListRequest>,
     preview_rev: u64,
     preview_worker: Option<(u64, Receiver<Reply>)>,
     preview_queued: Option<(u64, PathBuf)>,
@@ -114,8 +144,20 @@ pub struct Controller {
     height: u16,
 }
 impl Controller {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn open(path: PathBuf, label: Option<PathBuf>) -> io::Result<Self> {
+        let resolved = path.canonicalize()?;
+        Ok(Self::new_at(
+            directory_label(label.unwrap_or(path), &resolved),
+            resolved,
+        ))
+    }
+    #[cfg(test)]
+    fn new(dir: PathBuf) -> Self {
+        Self::new_at(dir.clone(), dir)
+    }
+    fn new_at(dir: PathBuf, working_directory: PathBuf) -> Self {
         let mut c = Self {
+            working_directory,
             ui: Ui {
                 directory: dir,
                 listing: Listing::default(),
@@ -154,19 +196,24 @@ impl Controller {
         c.reload(None);
         c
     }
-    fn schedule_list(&mut self, dir: PathBuf, hidden: bool, sel: Option<PathBuf>) {
+    fn schedule_list(&mut self, request: ListRequest) {
         self.list_rev += 1;
         if self.list_worker.is_some() {
-            self.list_queued = Some((dir, hidden, sel));
+            self.list_queued = Some(request);
         } else {
-            self.spawn_list(dir, hidden, sel);
+            self.spawn_list(request);
         }
     }
-    fn spawn_list(&mut self, dir: PathBuf, hidden: bool, sel: Option<PathBuf>) {
+    fn spawn_list(&mut self, request: ListRequest) {
         let (tx, rx) = mpsc::channel();
         self.list_worker = Some((self.list_rev, rx));
         std::thread::spawn(move || {
-            let _ = tx.send(Reply::List(data::list(&dir, hidden), sel));
+            let listing = data::list(
+                &request.directory,
+                &request.working_directory,
+                request.hidden,
+            );
+            let _ = tx.send(Reply::List(listing, request.selection));
         });
     }
     fn schedule_preview(&mut self, path: PathBuf) {
@@ -235,9 +282,9 @@ impl Controller {
                 }
             }
             if self.list_worker.is_none()
-                && let Some((dir, hidden, sel)) = self.list_queued.take()
+                && let Some(request) = self.list_queued.take()
             {
-                self.spawn_list(dir, hidden, sel)
+                self.spawn_list(request)
             }
         }
         if let Some((rev, rx)) = self.preview_worker.take() {
@@ -317,13 +364,18 @@ impl Controller {
         self.ui.neighbour_top = 0;
         self.preview_rev += 1;
         self.preview_queued = None;
-        let dir = self.ui.directory.clone();
+        let dir = self.working_directory.clone();
         let sel = s.or_else(|| match &self.want {
             Some((d, w)) if *d == dir => w.clone(),
             _ => None,
         });
         self.want = Some((dir.clone(), sel.clone()));
-        self.schedule_list(dir, self.hidden, sel)
+        self.schedule_list(ListRequest {
+            directory: self.ui.directory.clone(),
+            working_directory: dir,
+            hidden: self.hidden,
+            selection: sel,
+        })
     }
     fn mutation_busy(&mut self) -> bool {
         if self.mutation.is_some() {
@@ -399,7 +451,7 @@ impl Controller {
                         ),
                         Severity::Info,
                     );
-                    self.reload((dir == self.ui.directory).then_some(target));
+                    self.reload((dir == self.working_directory).then_some(target));
                 }
                 Err(e) => {
                     self.notify(e, Severity::Error);
@@ -546,8 +598,18 @@ impl Controller {
             Err(e) => self.notify(format!("Cannot start editor: {e}"), Severity::Error),
         }
     }
+    fn navigate(&mut self, label: PathBuf, target: &Path, select: Option<&std::ffi::OsStr>) {
+        match target.canonicalize() {
+            Ok(resolved) => {
+                self.ui.directory = directory_label(label, &resolved);
+                self.working_directory = resolved;
+                self.reload(select.map(|name| self.working_directory.join(name)));
+            }
+            Err(e) => self.notify(e.to_string(), Severity::Error),
+        }
+    }
     fn enter(&mut self) -> Effect {
-        let p = match self.ui.focus {
+        let target = match self.ui.focus {
             Focus::Preview => None,
             Focus::Table => {
                 if let Some(e) = self.ui.listing.entries.get(self.ui.row)
@@ -555,10 +617,13 @@ impl Controller {
                 {
                     return self.edit(e.path.clone());
                 }
-                self.selected()
+                self.selected().and_then(|entry| {
+                    let label = self.ui.directory.join(entry.file_name()?);
+                    Some((label, entry))
+                })
             }
             Focus::Folders => {
-                if self.has_parent() == 1 && self.ui.neighbour == 0 {
+                let path = if self.has_parent() == 1 && self.ui.neighbour == 0 {
                     self.ui.directory.parent().map(|p| p.to_owned())
                 } else {
                     self.ui
@@ -566,22 +631,23 @@ impl Controller {
                         .neighbours
                         .get(self.ui.neighbour.saturating_sub(self.has_parent()))
                         .cloned()
-                }
+                };
+                path.map(|p| (p.clone(), p))
             }
         };
-        if let Some(p) = p {
-            self.ui.directory = p;
+        if let Some((logical, target)) = target {
             self.ui.focus = Focus::Table;
-            self.reload(None)
+            self.navigate(logical, &target, None)
         }
         Effect::None
     }
     fn parent(&mut self) {
         let old = self.ui.directory.clone();
         if let Some(p) = old.parent() {
-            self.ui.directory = p.to_owned()
+            self.navigate(p.to_owned(), p, old.file_name());
+        } else {
+            self.reload(None);
         }
-        self.reload(Some(old))
     }
     fn move_cursor(&mut self, delta: isize, horizontal: bool) {
         match self.ui.focus {
@@ -633,8 +699,12 @@ impl Controller {
         }
         let result = match kind {
             None => return,
-            Some(Name::Folder) => actions::create(&self.ui.directory, data::edited_name(&s), true),
-            Some(Name::File) => actions::create(&self.ui.directory, data::edited_name(&s), false),
+            Some(Name::Folder) => {
+                actions::create(&self.working_directory, data::edited_name(&s), true)
+            }
+            Some(Name::File) => {
+                actions::create(&self.working_directory, data::edited_name(&s), false)
+            }
             Some(Name::Rename(p, initial)) => {
                 if s == initial {
                     return;
@@ -650,21 +720,17 @@ impl Controller {
                             s.trim_start_matches('~').trim_start_matches('/'),
                         ))
                 } else {
-                    self.ui.directory.join(data::edited_name(&s))
+                    PathBuf::from(data::edited_name(&s))
                 };
-                if !p.is_dir() {
+                let target = self.working_directory.join(&p);
+                let label = self.ui.directory.join(&p);
+                if !target.is_dir() {
                     self.notify(
-                        format!("Not a directory: {}", data::single_line(&p)),
+                        format!("Not a directory: {}", data::single_line(&label)),
                         Severity::Error,
                     )
                 } else {
-                    match p.canonicalize() {
-                        Ok(p) => {
-                            self.ui.directory = p;
-                            self.reload(None)
-                        }
-                        Err(e) => self.notify(e.to_string(), Severity::Error),
-                    }
+                    self.navigate(label, &target, None)
                 }
                 return;
             }
@@ -995,7 +1061,7 @@ impl Controller {
                             } else if let Some((p, m)) = self.clip.clone() {
                                 self.start_mutation(MutRequest::Paste {
                                     src: p,
-                                    dir: self.ui.directory.clone(),
+                                    dir: self.working_directory.clone(),
                                     moving: m,
                                 })
                             } else {
@@ -1412,7 +1478,15 @@ mod controller_tests {
         assert_eq!(c.ui.directory, tmp.path());
         assert!(tmp.path().join("a.txt").exists());
         assert!(tmp.path().join("sub").join("a.txt").exists());
-        assert_eq!(c.selected(), Some(tmp.path().join("sub")));
+        assert_eq!(
+            c.selected(),
+            Some(
+                tmp.path()
+                    .canonicalize()
+                    .expect("resolve parent")
+                    .join("sub")
+            )
+        );
         assert!(c.clip.is_some(), "copy keeps the clipboard");
     }
 
@@ -2080,7 +2154,10 @@ mod controller_tests {
         c.handle(key(K::Char('h'), M::empty()), 80, 24);
         settle(&mut c);
         assert_eq!(c.ui.directory, tmp.path().to_path_buf());
-        assert_eq!(c.selected(), Some(child));
+        assert_eq!(
+            c.selected(),
+            Some(child.canonicalize().expect("resolve child"))
+        );
     }
 
     #[test]
@@ -2109,6 +2186,17 @@ mod controller_tests {
         assert!(screen.contains("marker.txt"), "{screen}");
         assert!(c.ui.dialog.is_none());
         assert!(!c.ui.loading);
+
+        let replacement = tmp.path().join("replacement");
+        std::fs::create_dir(&replacement).expect("mkdir replacement");
+        std::fs::remove_file(&link).expect("remove shortcut");
+        std::os::unix::fs::symlink(&replacement, &link).expect("retarget shortcut");
+        c.handle(key(K::Char('n'), M::empty()), 120, 24);
+        c.handle(Event::Paste("new-folder".into()), 120, 24);
+        c.handle(key(K::Enter, M::empty()), 120, 24);
+        settle(&mut c);
+        assert!(dest.join("new-folder").is_dir());
+        assert!(!replacement.join("new-folder").exists());
 
         c.handle(key(K::Backspace, M::empty()), 120, 24);
         settle(&mut c);
@@ -2522,7 +2610,7 @@ mod controller_tests {
         assert!(c.mutation.is_none());
         // Complete the held scan with the real listing; no sleeps, the
         // channel rendezvous is the only synchronization.
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         hold_tx
             .send(Reply::List(listing, None))
             .expect("send held listing");
@@ -2563,7 +2651,7 @@ mod controller_tests {
             "escape must not wait for the slow scan"
         );
         assert!(tmp.path().join("keep.txt").exists());
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         hold_tx
             .send(Reply::List(listing, None))
             .expect("send held listing");
@@ -2599,7 +2687,10 @@ mod controller_tests {
         assert!(c.mutation.is_none());
         assert_eq!(std::fs::read(tmp.path().join("keep.txt")).unwrap(), b"keep");
         hold_tx
-            .send(Reply::List(crate::data::list(tmp.path(), false), None))
+            .send(Reply::List(
+                crate::data::list(tmp.path(), tmp.path(), false),
+                None,
+            ))
             .unwrap();
         settle(&mut c);
         assert_eq!(std::fs::read(tmp.path().join("keep.txt")).unwrap(), b"keep");
@@ -2627,7 +2718,7 @@ mod controller_tests {
         assert_eq!(c.ui.directory, old);
         assert!(c.delete.is_none());
         hold_tx
-            .send(Reply::List(crate::data::list(&old, false), None))
+            .send(Reply::List(crate::data::list(&old, &old, false), None))
             .unwrap();
         settle(&mut c);
         assert_eq!(
@@ -2656,7 +2747,7 @@ mod controller_tests {
         c.handle(key(K::Enter, M::empty()), 80, 24);
         assert_eq!(c.ui.directory, new);
         hold_tx
-            .send(Reply::List(crate::data::list(&old, false), None))
+            .send(Reply::List(crate::data::list(&old, &old, false), None))
             .unwrap();
         settle(&mut c);
         assert_eq!(c.ui.directory, new);
@@ -2686,6 +2777,7 @@ mod controller_tests {
         // Navigate to the newer directory; the dialog stays open but the
         // captured target must go stale.
         c.ui.directory = new.clone();
+        c.working_directory = new.clone();
         c.reload(None);
         settle(&mut c);
         assert_eq!(c.ui.directory, new);
@@ -2725,7 +2817,7 @@ mod controller_tests {
             "empty folder must show pending delete"
         );
         assert!(c.delete.is_none());
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         assert!(listing.entries.is_empty());
         hold_tx
             .send(Reply::List(listing, None))
@@ -2783,7 +2875,7 @@ mod controller_tests {
         assert!(toast.contains("still loading"), "unexpected toast: {toast}");
         assert!(matches!(severity, Severity::Warning));
         assert!(tmp.path().join("keep.txt").exists());
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         hold_tx
             .send(Reply::List(listing, None))
             .expect("send held listing");
@@ -2815,7 +2907,7 @@ mod controller_tests {
             "quit must not wait for the slow scan"
         );
         assert!(tmp.path().join("keep.txt").exists());
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         hold_tx
             .send(Reply::List(listing, None))
             .expect("send held listing");
@@ -2848,7 +2940,7 @@ mod controller_tests {
         assert!(c.ui.dialog.is_none(), "escape must close create dialog");
         assert!(c.list_worker.is_some(), "escape must not wait for scan");
         assert!(c.mutation.is_none());
-        let listing = crate::data::list(tmp.path(), false);
+        let listing = crate::data::list(tmp.path(), tmp.path(), false);
         hold_tx
             .send(Reply::List(listing, None))
             .expect("send held listing");
@@ -2953,9 +3045,9 @@ mod controller_tests {
                 c.ui.listing
                     .entries
                     .iter()
-                    .position(|e| e.path == destination)
+                    .position(|e| e.path.file_name() == destination.file_name())
                     .expect("destination row");
-            while c.selected().as_ref() != Some(&destination) {
+            while c.ui.row != idx {
                 let cur = c.ui.row;
                 if cur < idx {
                     c.handle(key(K::Down, M::empty()), 80, 24);

@@ -895,7 +895,7 @@ mod tests {
         let filename = "[bold]literal.txt";
         std::fs::write(tmp.path().join(filename), b"contents").unwrap();
         let mut ui = ui();
-        ui.listing = crate::data::list(tmp.path(), false);
+        ui.listing = crate::data::list(tmp.path(), tmp.path(), false);
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let rows = rows_rect(&ui, 120, 30);
@@ -978,7 +978,7 @@ mod tests {
         let missing = tmp.path().join("missing");
         let mut ui = ui();
         ui.directory = missing.clone();
-        ui.listing = crate::data::list(&missing, false);
+        ui.listing = crate::data::list(&missing, &missing, false);
         let mut terminal = Terminal::new(TestBackend::new(50, 24)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let buffer = terminal.backend().buffer();
