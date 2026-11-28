@@ -497,7 +497,7 @@ mod tests {
     fn preview_fifo_returns_without_blocking() {
         let tmp = tempfile::tempdir().unwrap();
         let fifo = tmp.path().join("pipe");
-        rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR).unwrap();
+        crate::actions_tests::make_fifo(&fifo).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(preview(&fifo)).unwrap());
         let result = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
@@ -515,8 +515,7 @@ mod tests {
             super::BEFORE_PREVIEW_OPEN.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     fs::remove_file(&swapped).unwrap();
-                    rustix::fs::mkfifoat(rustix::fs::CWD, &swapped, rustix::fs::Mode::RUSR)
-                        .unwrap();
+                    crate::actions_tests::make_fifo(&swapped).unwrap();
                 }));
             });
             tx.send(preview(&path)).unwrap();

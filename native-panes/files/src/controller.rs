@@ -1417,19 +1417,29 @@ mod controller_tests {
     }
 
     #[test]
-    fn unchanged_non_utf8_rename_is_noop_but_edit_renames() {
+    fn unchanged_escaped_name_is_noop_but_edit_renames() {
         use std::os::unix::ffi::OsStrExt as _;
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let raw = tmp
             .path()
             .join(std::ffi::OsStr::from_bytes(b"bad\xffname.txt"));
-        std::fs::write(&raw, "x").expect("write");
+        let (raw, escaped) = match std::fs::write(&raw, "x") {
+            Ok(()) => (raw, r"bad\xffname.txt"),
+            #[cfg(target_os = "macos")]
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EILSEQ | libc::EINVAL)) => {
+                eprintln!("Filesystem rejects non-UTF-8 names; exercising escaped newline instead");
+                let path = tmp.path().join("bad\nname.txt");
+                std::fs::write(&path, "x").expect("write newline fixture");
+                (path, r"bad\u{a}name.txt")
+            }
+            Err(e) => panic!("write rename fixture: {e}"),
+        };
         let mut c = Controller::new(tmp.path().to_path_buf());
         settle(&mut c);
         assert_eq!(c.selected(), Some(raw.clone()));
 
         c.handle(key(K::Char('r'), M::empty()), 80, 24);
-        assert!(matches!(&c.ui.dialog,Some(Dialog::Name{value,..}) if value==r"bad\xffname.txt"));
+        assert!(matches!(&c.ui.dialog,Some(Dialog::Name{value,..}) if value==escaped));
         c.handle(key(K::Enter, M::empty()), 80, 24);
         assert!(raw.exists());
         assert!(!tmp.path().join("bad\u{FFFD}name.txt").exists());
@@ -1765,20 +1775,9 @@ mod controller_tests {
         assert_eq!(c.selected(), Some(dst.path().join("a")));
     }
 
-    fn cross_device_dirs() -> (tempfile::TempDir, tempfile::TempDir) {
-        use std::os::unix::fs::MetadataExt as _;
-        // Two genuine devices: the default tempdir and a tmpfs one. A
-        // missing second device fails loudly, never as a silent same-device
-        // pass.
-        let src_tmp = tempfile::TempDir::new().expect("tempdir");
-        let dst_tmp = tempfile::TempDir::new_in("/dev/shm")
-            .expect("needs a second writable device at /dev/shm for the cross-device move check");
-        let src_dev = std::fs::metadata(src_tmp.path()).expect("stat src").dev();
-        let dst_dev = std::fs::metadata(dst_tmp.path()).expect("stat dst").dev();
-        assert!(
-            src_dev != dst_dev,
-            "cross-device check needs two distinct devices, got same dev {src_dev}"
-        );
+    fn cross_device_dirs() -> (tempfile::TempDir, crate::test_dirs::ScratchDir) {
+        let src_tmp = tempfile::tempdir().expect("tempdir");
+        let dst_tmp = crate::test_dirs::scratch_dir(true).expect("second writable device");
         (src_tmp, dst_tmp)
     }
 
@@ -2628,7 +2627,7 @@ mod controller_tests {
     fn late_listing_cannot_replace_directory_opened_during_scan() {
         let tmp = tempfile::tempdir().unwrap();
         let old = tmp.path().join("old");
-        let new = tmp.path().join("new");
+        let new = tmp.path().canonicalize().unwrap().join("new");
         std::fs::create_dir(&old).unwrap();
         std::fs::create_dir(&new).unwrap();
         std::fs::write(old.join("old.txt"), "old").unwrap();

@@ -6,6 +6,8 @@ mod controller;
 mod data;
 mod desktop_ui;
 mod terminal;
+#[cfg(test)]
+mod test_dirs;
 mod ui;
 
 use controller::{Controller, Effect};
