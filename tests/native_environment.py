@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -49,14 +50,16 @@ def resolve_files() -> str:
     )
 
 
-@pytest.fixture
-def native_env_without_btop(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+@contextmanager
+def _native_env(tmp_path: Path, *, require_btop: bool) -> Iterator[tuple[dict[str, str], str]]:
     core = resolve_core()
     desktop = resolve_desktop()
     files = resolve_files()
     python = sys.executable
     if not shutil.which("tmux"):
         pytest.skip("native test requires tmux")
+    if require_btop and shutil.which("btop") is None:
+        pytest.skip("native test requires btop")
     version = subprocess.run([core, "--tdnext-chrome-version"], capture_output=True, text=True, check=True, timeout=5)
     assert version.stdout.strip() == "1", f"incompatible native chrome: {core}"
     state = tmp_path / "state"
@@ -79,7 +82,12 @@ def native_env_without_btop(tmp_path: Path) -> Iterator[tuple[dict[str, str], st
 
 
 @pytest.fixture
-def native_env(native_env_without_btop: tuple[dict[str, str], str]) -> tuple[dict[str, str], str]:
-    if shutil.which("btop") is None:
-        pytest.skip("native test requires btop")
-    return native_env_without_btop
+def native_env(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+    with _native_env(tmp_path, require_btop=True) as env:
+        yield env
+
+
+@pytest.fixture
+def native_env_without_btop(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+    with _native_env(tmp_path, require_btop=False) as env:
+        yield env
