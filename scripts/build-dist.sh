@@ -12,9 +12,7 @@
 #   Standalone `make dist` leaves it unset and builds the core from scratch.
 #   The staged binary must report native chrome version 1 either way.
 #
-# Every staged executable is built for the static musl target, so the
-# distribution runs on any Linux x86-64 system regardless of its glibc or
-# OpenSSL version (scripts/verify-dist.py rejects dynamic executables).
+# Linux uses static musl; macOS uses native arm64 with system libraries.
 #
 # There is no default destination: DIST must always be given explicitly, and
 # it must not exist yet (mkdir is the atomic no-overwrite claim; only the
@@ -27,11 +25,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 dist="${1:-}"
 zellij="${2:-${TDNEXT_ZELLIJ_SRC:-}}"
 unset CARGO_TARGET_DIR
-target="x86_64-unknown-linux-musl"
 if [[ -z "$dist" || -z "$zellij" ]]; then
   echo 'usage: make dist DIST=<new-directory> ZELLIJ_SRC=<pinned-zellij-checkout>' >&2
   exit 2
 fi
+source "$root/scripts/dist-platform.sh"
+target="$DIST_TARGET"
 if [[ -e "$dist" || -L "$dist" ]]; then
   echo "build-dist: destination already exists: $dist" >&2
   exit 1
@@ -43,6 +42,15 @@ for crate in native-manager native-panes/settings native-desktop native-panes/fi
     exit 1
   }
 done
+# rust-toolchain.toml is shared with macOS, so add musl only on its build host.
+if [[ "$target" = x86_64-unknown-linux-musl ]] && command -v rustup >/dev/null; then
+  (
+    cd "$root"
+    if ! rustup target list --installed | grep -Fxq "$target"; then
+      rustup target add "$target"
+    fi
+  )
+fi
 for crate in native-manager native-panes/settings native-desktop native-panes/files; do
   cargo build --locked --release --target "$target" --manifest-path "$root/$crate/Cargo.toml"
 done

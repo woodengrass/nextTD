@@ -18,9 +18,9 @@
 #      never modified).
 #   3. Applies the navigation patch followed by the native chrome patch.
 #   4. Builds `cargo build --locked --release --no-default-features
-#      --features vendored_curl --target x86_64-unknown-linux-musl --bin
-#      zellij` inside the exported source: a static executable with curl and
-#      OpenSSL built in, independent of the host's glibc and libssl.
+#      --features vendored_curl --target <distribution target> --bin
+#      zellij` inside the exported source. Linux uses static musl;
+#      macOS uses native system libraries, including libcurl.
 #   5. When TDNEXT_TEST_PATCHED_CORE=1, runs the navigation test suites
 #      inside the SAME exported patched source (zellij-server navigation +
 #      fixed-width tests, then the full zellij-utils lib suite) and refuses
@@ -38,8 +38,8 @@
 #     filter that matched no passing tests, abort before install.
 #   PATH and CARGO_HOME are used as inherited from the caller's
 #   environment and are never overridden here. Install the Rust 1.95
-#   toolchain with the x86_64-unknown-linux-musl target (rust-toolchain.toml
-#   lists it) plus the upstream native build prerequisites (a C compiler,
+#   toolchain (with x86_64-unknown-linux-musl on Linux) plus the upstream
+#   native build prerequisites (a C compiler,
 #   pkg-config, OpenSSL development headers for the host-target test suites,
 #   perl and make for the vendored OpenSSL, and musl-gcc, e.g. Ubuntu's
 #   musl-tools) before running. CC_x86_64_unknown_linux_musl overrides the
@@ -56,7 +56,6 @@ PATCH_NAME="zellij-0.45.1-core-navigation.patch"
 CHROME_PATCH_NAME="zellij-0.45.1-native-chrome.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
-RUST_TARGET="x86_64-unknown-linux-musl"
 
 usage() {
   echo "usage: $(basename "$0") <path-to-zellij-git-checkout> [destination]" >&2
@@ -76,6 +75,7 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; t
 fi
 
 ZELLIJ_SRC="$1"
+source "${SCRIPT_DIR}/dist-platform.sh"
 
 if [ ! -d "${ZELLIJ_SRC}" ]; then
   echo "error: source checkout not found: ${ZELLIJ_SRC}" >&2
@@ -112,7 +112,7 @@ for tool in git cargo rustc tar perl make; do
   fi
 done
 
-if [ -z "${CC_x86_64_unknown_linux_musl:-}" ]; then
+if [ "${DIST_TARGET}" = x86_64-unknown-linux-musl ] && [ -z "${CC_x86_64_unknown_linux_musl:-}" ]; then
   if command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
     export CC_x86_64_unknown_linux_musl=x86_64-linux-musl-gcc
   elif command -v musl-gcc >/dev/null 2>&1; then
@@ -149,13 +149,18 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${PATCH_FILE}" && git apply "${PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${CHROME_PATCH_FILE}" && git apply "${CHROME_PATCH_FILE}")
 
+if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
+  # Upstream pins Linux/wasm targets even when building natively on macOS.
+  cp "${PROJECT_ROOT}/rust-toolchain.toml" "${WORK_DIR}/rust-toolchain.toml"
+fi
+
 TARGET_DIR="${CARGO_TARGET_DIR:-${WORK_DIR}/target}"
 if [[ "${TARGET_DIR}" != /* ]]; then
   TARGET_DIR="${WORK_DIR}/${TARGET_DIR}"
 fi
-(cd "${WORK_DIR}" && cargo build --locked --release --no-default-features --features vendored_curl --target "${RUST_TARGET}" --bin zellij --target-dir "${TARGET_DIR}")
+(cd "${WORK_DIR}" && cargo build --locked --release --no-default-features --features vendored_curl --target "${DIST_TARGET}" --bin zellij --target-dir "${TARGET_DIR}")
 
-BUILT_BIN="${TARGET_DIR}/${RUST_TARGET}/release/zellij"
+BUILT_BIN="${TARGET_DIR}/${DIST_TARGET}/release/zellij"
 if [ ! -x "${BUILT_BIN}" ]; then
   echo "error: expected build output missing: ${BUILT_BIN}" >&2
   exit 1
@@ -163,6 +168,12 @@ fi
 
 if [ "${TDNEXT_TEST_PATCHED_CORE:-0}" = "1" ]; then
   echo "TDNEXT_TEST_PATCHED_CORE=1: testing the exported patched source (no install until tests pass)."
+  if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
+    # The IPC tests need a short TMPDIR. See zellij-ipc-needs-short-macos-tmpdir.adr.md.
+    IPC_TMP="$(mktemp -d /tmp/tdn.XXXXXX)"
+    trap 'rm -rf "${WORK_DIR}" "${IPC_TMP}"' EXIT INT TERM
+    export TMPDIR="${IPC_TMP}"
+  fi
   (cd "${WORK_DIR}" && RUST_MIN_STACK=16777216 cargo test --locked --no-default-features -p zellij-utils --lib --target-dir "${TARGET_DIR}")
   SERVER_TEST_LOG="${WORK_DIR}/zellij-server-navigation-tests.log"
   if ! (cd "${WORK_DIR}" && RUST_MIN_STACK=16777216 cargo test --locked --no-default-features -p zellij-server --lib --target-dir "${TARGET_DIR}" -- set_pane_fixed_width navigation_ 2>&1 | tee "${SERVER_TEST_LOG}"); then
