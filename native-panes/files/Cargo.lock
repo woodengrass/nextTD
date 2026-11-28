@@ -879,6 +879,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tdnext-darwin-acl"
+version = "0.1.0"
+
+[[package]]
 name = "tdnext-files"
 version = "0.1.0"
 dependencies = [
@@ -890,6 +894,7 @@ dependencies = [
  "serde_json",
  "shlex 1.3.0",
  "signal-hook",
+ "tdnext-darwin-acl",
  "tempfile",
  "unicase",
  "unicode-general-category",

@@ -18,6 +18,10 @@ unicode-width = "0.2"
 unicase = "2"
 unicode-general-category = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", features = ["extra_traits"] }
+tdnext-darwin-acl = { path = "darwin-acl" }
+
 [lints.rust]
 unsafe_code = "forbid"
 
