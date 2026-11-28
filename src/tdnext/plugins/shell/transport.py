@@ -21,6 +21,10 @@ from tdnext.core.local_env import restored_env
 
 from .launch import user_shell
 
+# Darwin sys/ttycom.h and sys/termios.h; Python does not expose these constants.
+_TIOCSIG = 0x2000745F
+_VSTATUS = 18
+
 
 class PtySession:
     """Mutable owner of one PTY master and its child process."""
@@ -29,6 +33,10 @@ class PtySession:
         master, slave = pty.openpty()
         try:
             os.set_blocking(master, False)
+            if sys.platform == "darwin":
+                attributes = termios.tcgetattr(slave)
+                attributes[6][_VSTATUS] = b"\xff"  # _POSIX_VDISABLE: let Ctrl+T reach the program.
+                termios.tcsetattr(slave, termios.TCSANOW, attributes)
             environment = {**restored_env(), "TERM": "xterm-256color", "COLORTERM": "truecolor"}
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "tdnext.plugins.shell.pty_exec", user_shell()],
@@ -166,6 +174,20 @@ class PtySession:
             while self._foreground_matches(master, foreground):
                 await anyio.sleep(0.01)
 
+    async def _hang_up_darwin_foreground(self, master: int, foreground: int) -> None:
+        # TIOCSIG targets the process group held by the kernel for this PTY.
+        # A numeric killpg could hit an unrelated group after PID reuse.
+        for sig in (signal.SIGHUP, signal.SIGKILL):
+            if not self._foreground_matches(master, foreground):
+                return
+            try:
+                fcntl.ioctl(master, _TIOCSIG, sig)
+            except OSError as exc:
+                if exc.errno not in (errno.EIO, errno.ENOTTY):
+                    raise
+                return
+            await self._wait_for_foreground(master, foreground)
+
     async def aclose(self) -> None:
         master, self.master = self.master, None
         if master is None:
@@ -180,7 +202,9 @@ class PtySession:
                     if exc.errno not in (errno.EIO, errno.ENOTTY):
                         raise
                     foreground = -1
-                if foreground > 0 and foreground != self.process.pid and self._shell_pidfd is not None:
+                if foreground > 0 and sys.platform == "darwin":
+                    await self._hang_up_darwin_foreground(master, foreground)
+                elif foreground > 0 and foreground != self.process.pid and self._shell_pidfd is not None:
                     # Keep the PTY open and let the shell reap its foreground job.
                     await anyio.to_thread.run_sync(self._signal_foreground, master, foreground, signal.SIGHUP)
                     await self._wait_for_foreground(master, foreground)
