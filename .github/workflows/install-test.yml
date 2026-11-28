@@ -1,9 +1,9 @@
-# Install the verified release assets on clean Linux distributions.
+# Install the verified release assets on Linux distributions and macOS.
 #
 # Called by ci.yml and release-smoke.yml after `make check` exported the
-# tested archive. The `verified-dist` artifact holds exactly the files a
-# release publishes: the archive, its .sha256, install.sh and
-# install-verified-dist.sh. Each image runs install.sh as an unprivileged
+# tested platform archives. The `verified-dist` artifact holds the Linux
+# archive, its .sha256, and the two shared install scripts; the macOS archive
+# and its .sha256 are in `verified-dist-macos`. Each runner uses install.sh as an unprivileged
 # user from those files (no Python, no build tools, no root for the
 # install itself) and then runs the installed programs, which proves the
 # static executables start on older and non-Debian systems. Nothing is
@@ -71,4 +71,41 @@ jobs:
           rm -- "$HOME/.local/bin/tdnext" && rm -rf -- "$HOME/.local/opt/tdnext"
           test -f "$HOME/.local/share/tdnext/plugins.json"
           echo "install-test: ok on $(. /etc/os-release && echo "$PRETTY_NAME")"
+          EOF
+
+  install-test-macos:
+    name: install-test (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-dist
+          path: assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-dist-macos
+          path: assets
+
+      - name: Install twice and run using only stock macOS tools
+        run: |
+          test "$(uname -m)" = arm64
+          work="$(mktemp -d /tmp/tdnext-install-test.XXXXXX)"
+          work="$(cd "$work" && pwd -P)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/home"
+          env -i HOME="$work/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            /bin/bash -s -- "$PWD/assets" "$work" <<'EOF'
+          set -euo pipefail
+          assets="$1" work="$2"
+          dest="$work/dist" bin="$work/bin"
+          bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" --bin-dir "$bin"
+          test "$("$dest/current/tdnext-core" --tdnext-chrome-version)" = 1
+          "$dest/current/tdnext-desktop" --help >/dev/null
+          "$bin/tdnext" list | grep -q '^files '
+          "$bin/tdnext" enable files
+          "$bin/tdnext" list | grep -Eq '^files +enabled'
+          bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" --bin-dir "$bin"
+          test "$(readlink "$bin/tdnext")" = "$dest/current/tdnext"
           EOF
