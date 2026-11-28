@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -39,7 +40,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from golden_screen import ANSI16_DIR, wait_for_frame
-from native_processes import tagged_processes, terminate_tagged
+from native_processes import exe_matches_expected, tagged_processes, terminate_tagged
 
 DIST_ENV = 'TDNEXT_VERIFIED_DIST_ROOT'
 WORK_ROOT = Path('/tmp/tdnext-golden-screen')
@@ -132,6 +133,8 @@ def child_env(home: Path, state: Path, tag: str, term: str) -> dict[str, str]:
     for key in [key for key in env if key.startswith(('UV_', 'CONDA_', 'VIRTUALENV_'))]:
         env.pop(key, None)
     env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+    if sys.platform == 'darwin':
+        env['PATH'] = '/opt/homebrew/bin:' + env['PATH']
     return env
 
 
@@ -193,11 +196,8 @@ def verify_dist_panes(tag: str, dist: Path) -> None:
         for banned in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
             if banned in process_env:
                 raise AssertionError(f'archive pane leaks {banned}: pid={pid} {command!r}')
-        try:
-            if os.path.samefile(f'/proc/{pid}/exe', files_binary):
-                saw_files = True
-        except OSError:
-            continue
+        if exe_matches_expected(pid, files_binary):
+            saw_files = True
     if not saw_files:
         raise AssertionError(
             f'archived tdnext-files pane not observed for tag {tag!r}; '
@@ -222,7 +222,10 @@ def desktop(name: str, term: str):
             example = work / 'example.txt'
             example.write_text('golden example\n', encoding='utf-8')
             os.utime(example, (946684800, 946684800))
-            with tempfile.TemporaryDirectory(prefix='tdnext-golden-') as tmp:
+            with tempfile.TemporaryDirectory(
+                prefix='tdn-' if sys.platform == 'darwin' else 'tdnext-golden-',
+                dir='/tmp' if sys.platform == 'darwin' else None,
+            ) as tmp:
                 home = Path(tmp)
                 (home / 'runtime').mkdir(mode=0o700)
                 state = home / 'state'

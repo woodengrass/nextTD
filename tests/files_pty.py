@@ -9,8 +9,10 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -43,7 +45,9 @@ class FilesPty:
         state_dir: Path,
         extra_env: dict[str, str] | None = None,
     ) -> None:
-        self.socket = str(state_dir / "tmux.sock")
+        self._socket_dir = TemporaryDirectory(prefix="tdf-", dir="/tmp") if sys.platform == "darwin" else None
+        socket_dir = Path(self._socket_dir.name) if self._socket_dir is not None else state_dir
+        self.socket = str(socket_dir / "tmux.sock")
         self.session = "files"
         env_args: list[str] = []
         env = {"TDNEXT_STATE_DIR": str(state_dir)}
@@ -97,7 +101,11 @@ class FilesPty:
         )
 
     def close(self) -> None:
-        subprocess.run(
-            ["tmux", "-S", self.socket, "kill-server"],
-            check=False, capture_output=True, timeout=10,
-        )
+        try:
+            subprocess.run(
+                ["tmux", "-S", self.socket, "kill-server"],
+                check=False, capture_output=True, timeout=10,
+            )
+        finally:
+            if self._socket_dir is not None:
+                self._socket_dir.cleanup()

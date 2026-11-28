@@ -2,76 +2,9 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
-import time
 from pathlib import Path
 
-import pytest
-
-BINARY = Path(
-    os.environ.get(
-        "TDNEXT_FILES_BINARY",
-        Path(__file__).parents[1] / "native-panes" / "files" / "target" / "release" / "tdnext-files",
-    )
-)
-
-
-def require_binary() -> str:
-    if not BINARY.is_file() or not os.access(BINARY, os.X_OK):
-        pytest.fail(
-            f"native test requires the built Files binary at {BINARY}: "
-            "build with cargo build --locked --release --manifest-path native-panes/files/Cargo.toml"
-        )
-    if shutil.which("tmux") is None:
-        pytest.skip("native test requires tmux")
-    return str(BINARY)
-
-
-class FilesPty:
-    """Drive the real ``tdnext-files`` binary on a private tmux server."""
-
-    def __init__(self, binary: str, directory: Path, state_dir: Path) -> None:
-        self.socket = str(state_dir / "tmux.sock")
-        self.session = "files"
-        subprocess.run(
-            ["tmux", "-S", self.socket, "-f", os.devnull, "new-session", "-d", "-s", self.session,
-             "-x", "130", "-y", "30",
-             "-e", f"TDNEXT_STATE_DIR={state_dir}", binary, str(directory)],
-            check=True, capture_output=True, timeout=10,
-        )
-
-    def send(self, *keys: str) -> None:
-        subprocess.run(
-            ["tmux", "-S", self.socket, "send-keys", "-t", self.session, *keys],
-            check=True, capture_output=True, timeout=10,
-        )
-
-    def type_text(self, text: str) -> None:
-        self.send("-l", text)
-
-    def screen(self) -> str:
-        return subprocess.run(
-            ["tmux", "-S", self.socket, "capture-pane", "-p", "-t", self.session],
-            check=True, text=True, capture_output=True, timeout=10,
-        ).stdout
-
-    def wait_for(self, needle: str, *, timeout: float = 30.0) -> str:
-        deadline = time.monotonic() + timeout
-        frame = ""
-        while time.monotonic() < deadline:
-            frame = self.screen()
-            if needle in frame:
-                return frame
-            time.sleep(0.05)
-        raise AssertionError(f"timed out waiting for {needle!r} in Files screen:\n{frame}")
-
-    def close(self) -> None:
-        subprocess.run(
-            ["tmux", "-S", self.socket, "kill-server"],
-            check=False, capture_output=True, timeout=10,
-        )
+from files_pty import FilesPty, require_files_binary
 
 
 def row_of(frame: str, name: str) -> int:
@@ -86,7 +19,7 @@ def test_real_listing_sorts_folders_first_and_hides_dotfiles_until_toggled(tmp_p
 
     B2: pressing ``.`` reveals dotfiles alongside the existing entries.
     """
-    binary = require_binary()
+    binary = require_files_binary()
     work = tmp_path / "work"
     work.mkdir()
     (work / "z-folder").mkdir()
@@ -113,7 +46,7 @@ def test_real_create_and_rename_dialogs_change_real_files(tmp_path: Path) -> Non
     B2: the ``r`` dialog renames the selected real file without touching its
     contents.
     """
-    binary = require_binary()
+    binary = require_files_binary()
     work = tmp_path / "work"
     work.mkdir()
     (work / "seed.txt").touch()
