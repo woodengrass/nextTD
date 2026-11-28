@@ -632,12 +632,9 @@ command = "tdnext-strict"
     }
 
     #[test]
-    fn declined_consent_leaves_state_unchanged() -> Result<()> {
+    fn missing_btop_leaves_state_unchanged() -> Result<()> {
         let empty = tempfile::tempdir()?;
-        with_path(
-            empty.path(),
-            "tests::declined_consent_leaves_state_unchanged",
-        )?;
+        with_path(empty.path(), "tests::missing_btop_leaves_state_unchanged")?;
         if !is_child() {
             return Ok(());
         }
@@ -654,12 +651,21 @@ command = "tdnext-strict"
             prompted.push(prompt.to_string());
             false
         });
-        match result {
-            Err(error) => assert!(error.to_string().contains("declined"), "{error:?}"),
-            Ok(order) => panic!("declined install accepted: {order:?}"),
+        let error = match result {
+            Err(error) => error.to_string(),
+            Ok(order) => panic!("missing btop accepted: {order:?}"),
+        };
+        if cfg!(target_os = "macos") {
+            assert!(error.contains("brew install btop"), "{error}");
+            assert!(
+                prompted.is_empty(),
+                "manual install needs no consent prompt"
+            );
+        } else {
+            assert!(error.contains("declined"), "{error}");
+            assert_eq!(prompted.len(), 1);
+            assert!(prompted[0].contains("btop 1.4.8"), "{}", prompted[0]);
         }
-        assert_eq!(prompted.len(), 1);
-        assert!(prompted[0].contains("btop 1.4.8"), "{}", prompted[0]);
         assert_eq!(manager.state()?, crate::state::State::default());
         Ok(())
     }
@@ -674,17 +680,18 @@ command = "tdnext-strict"
         if !is_child() {
             return Ok(());
         }
-        let (_dir, manager) = programmatic(&[("app", Role::View, &[], &["btop", "test-tool"])])?;
+        let (_dir, manager) =
+            programmatic(&[("app", Role::View, &[], &["test-tool", "test-tool-2"])])?;
         write_state(&manager, &[], &[])?;
         let before = std::fs::read(&manager.store.path)?;
         let result = manager.apply(Action::Install, "app", &set(&[]), |prompt| {
-            !prompt.contains("test-tool")
+            !prompt.contains("test-tool-2")
         });
         assert!(
             matches!(result, Err(ref e) if e.to_string().contains("declined")),
             "{result:?}"
         );
-        assert!(!manager.bin.join("btop").exists());
+        assert!(!manager.bin.join("test-tool").exists());
         assert_eq!(std::fs::read(&manager.store.path)?, before);
         Ok(())
     }
