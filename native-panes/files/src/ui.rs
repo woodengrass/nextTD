@@ -185,14 +185,31 @@ fn table_row(f: &mut Frame, r: Rect, cols: [&str; 3], st: Style) {
         x += w + 2
     }
 }
+fn help_text() -> Paragraph<'static> {
+    Paragraph::new(concat!(
+        "File shortcuts\n",
+        "Arrows/j/k: select   Enter/l: open   Backspace/h: parent\n",
+        "v: preview / list   b: folders   Tab: desktop focus   g: go to path\n",
+        "n: new folder   f: new file   r: rename   e: edit\n",
+        "y: copy   x: cut   p: paste   d: delete permanently\n",
+        ".: hidden files   Ctrl+r: refresh\n\n",
+        "Escape: close",
+    ))
+    .wrap(Wrap { trim: false })
+    .style(style())
+}
+
 pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
+    let width_limit = (u32::from(area.width) * 9 / 10) as u16;
     let (w, h) = match d {
-        Dialog::Help => (68, 11),
-        Dialog::Name { .. } => (60, 11),
-        Dialog::Delete { .. } => (64, 9),
+        Dialog::Help => {
+            let w = 68.min(width_limit);
+            (w, help_text().line_count(w.saturating_sub(4)) + 2)
+        }
+        Dialog::Name { .. } => (60.min(width_limit), 11),
+        Dialog::Delete { .. } => (64.min(width_limit), 9),
     };
-    let w = w.min((u32::from(area.width) * 9 / 10) as u16);
-    let h = h.min(area.height);
+    let h = h.min(usize::from(area.height)) as u16;
     let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
     let body = Rect::new(r.x + 2, r.y + 1, w.saturating_sub(4), h.saturating_sub(2));
     let input = Rect::new(body.x, body.y + 2, body.width, 3);
@@ -238,31 +255,76 @@ fn button(f: &mut Frame, r: Rect, s: &str, primary: bool, enabled: bool, focus: 
 fn modal(f: &mut Frame, d: &Dialog) {
     let (body, input, cancel, submit) = dialogs(f.area(), d);
     match d {
-        Dialog::Help => f.render_widget(Paragraph::new("File shortcuts\nArrows/j/k: select   Enter/l: open   Backspace/h: parent\nv: preview / list   b: folders   Tab: desktop focus   g: go to path\nn: new folder   f: new file   r: rename   e: edit\ny: copy   x: cut   p: paste   d: delete permanently\n.: hidden files   Ctrl+r: refresh\n\nEscape: close").wrap(Wrap{trim:false}).style(style()),body.intersection(f.area())),
-        Dialog::Name { title, value, cursor, selected, button: b } => {
+        Dialog::Help => f.render_widget(help_text(), body.intersection(f.area())),
+        Dialog::Name {
+            title,
+            value,
+            cursor,
+            selected,
+            button: b,
+        } => {
             text(f, line(body, 0), title, style());
-            let border = if *b == 0 { style().bold() } else { style().dim() };
+            let border = if *b == 0 {
+                style().bold()
+            } else {
+                style().dim()
+            };
             for y in 0..input.height {
-                let middle = match y { 0 => "▔", 2 => "▁", _ => " " };
+                let middle = match y {
+                    0 => "▔",
+                    2 => "▁",
+                    _ => " ",
+                };
                 let edge = format!("▊{}▎", middle.repeat(input.width.saturating_sub(2).into()));
                 text(f, line(input, y), &edge, border);
-                if input.width > 0 { text(f, Rect::new(input.x, input.y + y, 1, 1), "▊", border.reversed()); }
+                if input.width > 0 {
+                    text(
+                        f,
+                        Rect::new(input.x, input.y + y, 1, 1),
+                        "▊",
+                        border.reversed(),
+                    );
+                }
             }
             let r = inset(line(input, 1), 3);
             let x = value.chars().take(*cursor).collect::<String>().width();
             let off = x.saturating_sub(r.width.saturating_sub(1).into());
-            f.render_widget(Paragraph::new(value.as_str()).scroll((0, off.min(65535) as u16)).style(if *selected { style().reversed() } else { style() }), r.intersection(f.area()));
+            f.render_widget(
+                Paragraph::new(value.as_str())
+                    .scroll((0, off.min(65535) as u16))
+                    .style(if *selected {
+                        style().reversed()
+                    } else {
+                        style()
+                    }),
+                r.intersection(f.area()),
+            );
             let cursor = (r.x + (x - off) as u16, r.y);
             if *b == 0 && r.width > 0 && r.height > 0 && f.area().contains(cursor.into()) {
-                f.buffer_mut()[cursor].set_style(if *selected { style().remove_modifier(Modifier::REVERSED) } else { style().reversed() });
+                f.buffer_mut()[cursor].set_style(if *selected {
+                    style().remove_modifier(Modifier::REVERSED)
+                } else {
+                    style().reversed()
+                });
             }
             button(f, cancel, "Cancel", false, true, *b == 1);
             button(f, submit, "Continue", true, true, *b == 2);
         }
-        Dialog::Delete { name, button: b, ready } => {
+        Dialog::Delete {
+            name,
+            button: b,
+            ready,
+        } => {
             text(f, line(body, 0), "Delete permanently?", style());
             text(f, line(body, 1), name, style());
-            if *ready { text(f, line(body, 2), "Directories and their contents will be removed.", style()) }
+            if *ready {
+                text(
+                    f,
+                    line(body, 2),
+                    "Directories and their contents will be removed.",
+                    style(),
+                )
+            }
             button(f, cancel, "Cancel", false, true, *b == 0);
             button(f, submit, "Delete", true, *ready, *b == 1);
         }
@@ -323,6 +385,11 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         }
     }
     let err = ui.listing.error();
+    let directory_error = (!ui.loading && !err.is_empty()).then(|| {
+        Paragraph::new(err)
+            .wrap(Wrap { trim: true })
+            .style(style().dim())
+    });
     let empty = ui.listing.entries().is_empty();
     if table.width > 0 {
         heading(
@@ -379,19 +446,26 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             }
         }
         if empty {
-            let status = if ui.loading {
-                "Loading folder…"
-            } else if !err.is_empty() {
-                err
+            if let Some(error) = &directory_error {
+                let height = error
+                    .line_count(table.width)
+                    .min(usize::from(table.height.saturating_sub(3)))
+                    as u16;
+                let status = Rect::new(table.x, table.bottom() - height, table.width, height);
+                f.render_widget(error, status);
             } else {
-                "Empty folder — n: folder, f: file"
-            };
-            text(
-                f,
-                line(table, table.height.saturating_sub(1)),
-                status,
-                style().dim(),
-            )
+                let status = if ui.loading {
+                    "Loading folder…"
+                } else {
+                    "Empty folder — n: folder, f: file"
+                };
+                text(
+                    f,
+                    line(table, table.height.saturating_sub(1)),
+                    status,
+                    style().dim(),
+                )
+            }
         }
     }
     if prev.width > 0 {
@@ -450,6 +524,9 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                     line(r, 5 + i as u16),
                 )
             }
+        } else if let Some(error) = &directory_error {
+            let message = Rect::new(r.x, r.y + 2, r.width, r.height.saturating_sub(2));
+            f.render_widget(error, message);
         } else {
             let loading_preview;
             text(
@@ -457,8 +534,6 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                 line(r, 2),
                 if ui.loading {
                     "Loading folder…"
-                } else if !err.is_empty() {
-                    err
                 } else if empty {
                     "This folder is empty. Press n or f to create an item."
                 } else {
