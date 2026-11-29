@@ -276,7 +276,8 @@ fn plugin_detail_uses_the_last_cell_for_an_ellipsis_only_when_clipped() {
         "Protected (running Desktop / Settings): xxxxxxxxxxxxxx …"
     );
     app.protected.clear();
-    app.plugins[0].description = "Optional compatibility text and Nerd Font Codicons service".into();
+    app.plugins[0].description =
+        "Optional compatibility text and Nerd Font Codicons service".into();
     assert_eq!(
         detail(&mut app, 58, 19, "Optional"),
         "Optional compatibility text and Nerd Font Codicons serv…"

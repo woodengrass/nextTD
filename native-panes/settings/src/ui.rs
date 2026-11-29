@@ -1,6 +1,7 @@
 use crate::app::{App, Dialog, Focus, Section};
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Span, Text},
@@ -532,28 +533,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         );
         targets.0.push((rect, Hit::Row(index)));
     }
-    if let Some(plugin) = app.plugins.get(app.row) {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!(
-                    "{}{}",
-                    if app.protected.contains(&plugin.id) {
-                        "Protected (running Desktop / Settings): "
-                    } else {
-                        ""
-                    },
-                    plugin.description
-                ),
-                Style::default().fg(Color::Gray),
-            )),
-            detail,
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new("No plugins found.").style(Style::default().fg(Color::Gray)),
-            detail,
-        );
-    }
+    draw_plugin_detail(frame, app, detail);
     let buttons = [
         (Focus::Install, "Install", Action::Install),
         (Focus::Enable, "Enable", Action::Enable),
@@ -618,6 +598,37 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         }
     }
 }
+
+fn draw_plugin_detail(frame: &mut Frame, app: &App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let description = app.plugins.get(app.row).map_or_else(
+        || "No plugins found.".into(),
+        |plugin| {
+            let prefix = if app.protected.contains(&plugin.id) {
+                "Protected (running Desktop / Settings): "
+            } else {
+                ""
+            };
+            format!("{prefix}{}", plugin.description)
+        },
+    );
+    let text = description.lines().next().unwrap_or_default();
+    let style = Style::default().fg(Color::Gray);
+    let width = usize::from(area.width);
+    let text_width: usize = Span::raw(text)
+        .styled_graphemes(style)
+        .map(|grapheme| usize::from(grapheme.symbol.cell_width()))
+        .sum();
+    let clipped = text_width > width;
+    let buffer = frame.buffer_mut();
+    buffer.set_stringn(area.x, area.y, text, width - usize::from(clipped), style);
+    if clipped {
+        buffer.set_string(area.right() - 1, area.y, "…", style);
+    }
+}
+
 fn draw_confirmation(frame: &mut Frame, app: &App, text: &str, yes: bool, targets: &mut Targets) {
     let area = frame.area();
     let width = area.width.saturating_sub(2).min(70);
