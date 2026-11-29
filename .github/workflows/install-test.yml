@@ -76,6 +76,14 @@ jobs:
             fi
             grep -Fq 'overlaps the settings directory' overlap.log || { cat overlap.log >&2; exit 1; }
             test ! -e programs
+            archive=/assets/tdnext-linux-x86_64.tar.gz
+            if TDNEXT_STATE_DIR= bash /assets/install-verified-dist.sh --archive "$archive" \
+                --digest-file "$archive.sha256" --dest programs >overlap.log 2>&1; then
+              echo "activator accepted a destination inside the empty override's working directory" >&2
+              exit 1
+            fi
+            grep -Fq 'overlaps the settings directory' overlap.log || { cat overlap.log >&2; exit 1; }
+            test ! -e programs
           )
           # The printed uninstall command removes the programs, not settings.
           test -f "$HOME/.local/share/tdnext/plugins.json"
