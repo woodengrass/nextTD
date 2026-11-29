@@ -2269,6 +2269,32 @@ mod controller_tests {
     }
 
     #[test]
+    fn accepting_unchanged_go_to_text_cannot_follow_a_retargeted_breadcrumb() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let original = tmp.path().join("original");
+        let replacement = tmp.path().join("replacement");
+        let shortcut = tmp.path().join("shortcut");
+        for tree in [&original, &replacement] {
+            std::fs::create_dir(tree).unwrap();
+        }
+        std::fs::write(original.join("original-marker"), "").unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+        let mut c = Controller::open(shortcut.clone(), None).unwrap();
+        settle(&mut c);
+        c.handle(key(K::Char('g'), M::empty()), 120, 24);
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
+
+        c.handle(key(K::Enter, M::empty()), 120, 24);
+        settle(&mut c);
+
+        let opened = original.canonicalize().unwrap();
+        assert_eq!(c.working_directory, opened);
+        assert_eq!(c.ui.directory, opened);
+        assert_eq!(c.selected(), Some(opened.join("original-marker")));
+    }
+
+    #[test]
     fn go_to_invalid_path_keeps_directory_and_shows_error() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let mut c = Controller::new(tmp.path().to_path_buf());
