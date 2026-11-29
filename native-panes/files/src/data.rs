@@ -17,6 +17,7 @@ pub struct Entry {
 }
 #[derive(Default, Debug)]
 pub struct Listing {
+    pub directory: PathBuf,
     pub entries: Vec<Entry>,
     pub neighbours: Vec<PathBuf>,
     pub error: String,
@@ -174,10 +175,11 @@ pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
         }
     };
     let mut out = Listing {
+        directory: working_directory.to_owned(),
         entries,
         ..Listing::default()
     };
-    if let Some(parent) = dir.parent() {
+    if let Some(parent) = working_directory.parent() {
         let siblings = || -> io::Result<Vec<PathBuf>> {
             let mut v = Vec::new();
             for p in paths(parent, hidden)? {
@@ -193,8 +195,8 @@ pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
             Err(e) => out.neighbour_error = e.to_string(),
         }
     }
-    if !out.neighbours.iter().any(|p| p == dir) {
-        out.neighbours.push(dir.to_owned())
+    if !out.neighbours.iter().any(|p| p == working_directory) {
+        out.neighbours.push(working_directory.to_owned())
     }
     out.neighbours.sort_by_cached_key(|p| sort_name(p));
     out

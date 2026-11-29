@@ -40,21 +40,19 @@ struct ListRequest {
 
 fn directory_label(path: PathBuf, resolved: &Path) -> PathBuf {
     let mut label = PathBuf::new();
-    let mut has_parent_component = false;
     for part in path.components() {
         if part == Component::ParentDir {
             label.pop();
-            has_parent_component = true;
         } else {
             label.push(part);
         }
     }
-    // Go to Folder follows the filesystem for `..`, as the Python view did.
-    // Keep the logical spelling only if removing `..` names that same path.
-    if has_parent_component && !label.canonicalize().is_ok_and(|path| path == resolved) {
-        resolved.to_owned()
-    } else {
+    // A shortened `..` or a symlink retargeted since the last navigation
+    // may name a different directory. The label never determines the target.
+    if label.canonicalize().is_ok_and(|path| path == resolved) {
         label
+    } else {
+        resolved.to_owned()
     }
 }
 /// A filesystem mutation handed to a background thread. Paste and confirmed
@@ -255,7 +253,7 @@ impl Controller {
                                     .listing
                                     .neighbours
                                     .iter()
-                                    .position(|p| p == &self.ui.directory)
+                                    .position(|p| p == &self.working_directory)
                                     .unwrap_or(0)
                                     + self.has_parent();
                                 self.clamp();
@@ -352,7 +350,7 @@ impl Controller {
             .map(|e| e.path.clone())
     }
     fn has_parent(&self) -> usize {
-        usize::from(self.ui.directory.parent().is_some())
+        usize::from(self.working_directory.parent().is_some())
     }
     fn reload(&mut self, s: Option<PathBuf>) {
         self.drag = None;
@@ -623,16 +621,27 @@ impl Controller {
                 })
             }
             Focus::Folders => {
-                let path = if self.has_parent() == 1 && self.ui.neighbour == 0 {
-                    self.ui.directory.parent().map(|p| p.to_owned())
-                } else {
-                    self.ui
-                        .listing
-                        .neighbours
-                        .get(self.ui.neighbour.saturating_sub(self.has_parent()))
-                        .cloned()
-                };
-                path.map(|p| (p.clone(), p))
+                if self.has_parent() == 1 && self.ui.neighbour == 0 {
+                    self.ui.focus = Focus::Table;
+                    self.parent();
+                    return Effect::None;
+                }
+                self.ui
+                    .listing
+                    .neighbours
+                    .get(self.ui.neighbour.saturating_sub(self.has_parent()))
+                    .map(|path| {
+                        let label = if path == &self.working_directory {
+                            self.ui.directory.clone()
+                        } else if let (Some(parent), Some(name)) =
+                            (self.ui.directory.parent(), path.file_name())
+                        {
+                            parent.join(name)
+                        } else {
+                            path.clone()
+                        };
+                        (label, path.clone())
+                    })
             }
         };
         if let Some((logical, target)) = target {
@@ -642,9 +651,10 @@ impl Controller {
         Effect::None
     }
     fn parent(&mut self) {
-        let old = self.ui.directory.clone();
+        let old = self.working_directory.clone();
         if let Some(p) = old.parent() {
-            self.navigate(p.to_owned(), p, old.file_name());
+            let label = self.ui.directory.parent().unwrap_or(p).to_owned();
+            self.navigate(label, p, old.file_name());
         } else {
             self.reload(None);
         }
@@ -2200,7 +2210,10 @@ mod controller_tests {
 
         c.handle(key(K::Backspace, M::empty()), 120, 24);
         settle(&mut c);
-        assert_eq!(c.ui.directory, dest.parent().unwrap().canonicalize().unwrap());
+        assert_eq!(
+            c.ui.directory,
+            dest.parent().unwrap().canonicalize().unwrap()
+        );
         assert_eq!(c.selected().unwrap().file_name(), dest.file_name());
     }
 

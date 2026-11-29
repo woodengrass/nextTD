@@ -294,7 +294,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             },
             ui.focus == Focus::Folders,
         );
-        let parent = usize::from(ui.directory.parent().is_some());
+        let parent = usize::from(ui.listing.directory.parent().is_some());
         for row in 0..folders.height.saturating_sub(2) {
             let i = ui.neighbour_top + usize::from(row);
             let label = if parent == 1 && i == 0 && !ui.loading {
@@ -305,7 +305,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             {
                 format!(
                     "{} {}",
-                    if p == &ui.directory { ">" } else { " " },
+                    if p == &ui.listing.directory { ">" } else { " " },
                     single_line(p.file_name().unwrap_or(p.as_os_str()))
                 )
             } else {
@@ -544,7 +544,8 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     }
     if folder.contains(pt) && y >= folder.y + 2 {
         let idx = ui.neighbour_top + usize::from(y - folder.y - 2);
-        if idx < ui.listing.neighbours.len() + usize::from(ui.directory.parent().is_some()) {
+        if idx < ui.listing.neighbours.len() + usize::from(ui.listing.directory.parent().is_some())
+        {
             return Hit::Folder(idx);
         }
     }
