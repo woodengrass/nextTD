@@ -103,6 +103,92 @@ if [[ -n "$DIGEST_FILE" ]]; then
   test -f "$DIGEST_FILE" || fail "digest file not found: $DIGEST_FILE"
 fi
 
+check_darwin_destination() {
+  local state
+  if [[ -n "${TDNEXT_STATE_DIR:-}" ]]; then
+    state="$TDNEXT_STATE_DIR"
+    # shellcheck disable=SC2088 # matching a literal leading ~ on purpose
+    [[ "$state" = "~" || "$state" = "~/"* ]] && state="$HOME${state:1}"
+  elif [[ "${XDG_DATA_HOME:-}" = /* ]]; then
+    state="$XDG_DATA_HOME/tdnext"
+  else
+    state="${HOME:-/root}/.local/share/tdnext"
+  fi
+  /usr/bin/perl -MCwd=getcwd -MEncode=decode -MErrno=ENOENT,ENOTDIR \
+    -MFile::Basename=dirname -MPOSIX -MUnicode::Normalize=NFD -e '
+    use feature "fc";
+
+    sub resolve {
+        my ($path) = @_;
+        $path = getcwd() . "/$path" unless $path =~ m{^/};
+        my @remaining = split m{/+}, $path;
+        my @resolved;
+        my $links = 0;
+        while (@remaining) {
+            my $part = shift @remaining;
+            next if $part eq "" || $part eq ".";
+            if ($part eq "..") {
+                pop @resolved;
+                next;
+            }
+            my $candidate = "/" . join("/", @resolved, $part);
+            my @entry = lstat $candidate;
+            die "lstat $candidate: $!\n" if !@entry && $! != ENOENT && $! != ENOTDIR;
+            if (@entry && -l _) {
+                die "too many symlinks resolving $path\n" if ++$links > 40;
+                my $target = readlink $candidate // die "readlink $candidate: $!\n";
+                @resolved = () if $target =~ m{^/};
+                unshift @remaining, split m{/+}, $target;
+            } else {
+                push @resolved, $part;
+            }
+        }
+
+        # Compare existing directories by device/inode. Only the uncreated
+        # suffix needs name comparison under the parent filesystem rules.
+        my @suffix;
+        my $ancestor = "/" . join("/", @resolved);
+        until (-d $ancestor) {
+            unshift @suffix, pop @resolved;
+            $ancestor = "/" . join("/", @resolved);
+        }
+        if (@suffix) {
+            my $sensitive = POSIX::pathconf($ancestor, 11);  # Darwin _PC_CASE_SENSITIVE
+            die "pathconf $ancestor: $!\n" unless defined($sensitive) && $sensitive >= 0;
+            @suffix = map { NFD(fc(NFD(decode("UTF-8", $_)))) } @suffix unless $sensitive == 1;
+        }
+        return [$ancestor, join("", map { "$_/" } @suffix)];
+    }
+
+    sub identity {
+        my ($path) = @_;
+        my @entry = stat $path or die "stat $path: $!\n";
+        return "$entry[0]:$entry[1]";
+    }
+
+    sub contains {
+        my ($base, $path) = @_;
+        my $base_id = identity($base->[0]);
+        my $ancestor = $path->[0];
+        return index($path->[1], $base->[1]) == 0 if identity($ancestor) eq $base_id;
+        return 0 if length($base->[1]);
+        while ($ancestor ne "/") {
+            $ancestor = dirname($ancestor);
+            return 1 if identity($ancestor) eq $base_id;
+        }
+        return 0;
+    }
+
+    my ($dest, $state) = map { resolve($_) } @ARGV;
+    die "--dest $ARGV[0] overlaps the settings directory $ARGV[1]; choose another --dest\n"
+        if contains($dest, $state) || contains($state, $dest);
+  ' -- "$DEST" "$state"
+}
+
+if [[ "$OS" = Darwin ]]; then
+  check_darwin_destination || fail "installation destination rejected"
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 WORK=""

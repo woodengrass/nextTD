@@ -43,40 +43,6 @@ usage: install.sh [--version vX.Y.Z] [--dest DIR] [--bin-dir DIR] [--base-url UR
 EOF
 }
 
-canonical_path() {
-  if [[ "$PLATFORM" = Linux:x86_64 ]]; then
-    realpath -m -- "$1"
-    return
-  fi
-  # Existing components (including dangling symlinks) still matter when
-  # --dest and the settings directory have not been created yet.
-  /usr/bin/perl -MCwd=getcwd -e '
-    my $path = shift;
-    $path = getcwd() . "/$path" unless $path =~ m{^/};
-    my @remaining = split m{/+}, $path;
-    my @resolved;
-    my $links = 0;
-    while (@remaining) {
-        my $part = shift @remaining;
-        next if $part eq "" || $part eq ".";
-        if ($part eq "..") {
-            pop @resolved;
-            next;
-        }
-        my $candidate = join "/", "", @resolved, $part;
-        if (-l $candidate) {
-            die "too many symlinks resolving $path\n" if ++$links > 40;
-            my $target = readlink $candidate // die "readlink $candidate: $!\n";
-            @resolved = () if $target =~ m{^/};
-            unshift @remaining, split m{/+}, $target;
-        } else {
-            push @resolved, $part;
-        }
-    }
-    print "/", join("/", @resolved), "\n";
-  ' -- "$1"
-}
-
 need_arg() {
   (($# >= 2)) && [[ -n "$2" ]] || fail "$1 needs a value (see --help)"
 }
@@ -94,7 +60,7 @@ state_dir() {
   else
     dir="$HOME/.local/share/tdnext"
   fi
-  canonical_path "$dir"
+  realpath -m -- "$dir"
 }
 
 # The whole script is one function so a piped or partly downloaded script
@@ -134,10 +100,13 @@ main() {
   done
   DEST="${DEST:-$HOME/.local/opt/tdnext}"
   BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
-  STATE="$(state_dir)"
-  DEST_ABS="$(canonical_path "$DEST")"
-  if [[ "${DEST_ABS%/}/" = "${STATE%/}/"* || "${STATE%/}/" = "${DEST_ABS%/}/"* ]]; then
-    fail "--dest $DEST_ABS overlaps the settings directory $STATE; choose another --dest"
+  # The macOS activator checks filesystem identity before it writes to DEST.
+  if [[ "$PLATFORM" = Linux:x86_64 ]]; then
+    STATE="$(state_dir)"
+    DEST_ABS="$(realpath -m -- "$DEST")"
+    if [[ "${DEST_ABS%/}/" = "${STATE%/}/"* || "${STATE%/}/" = "${DEST_ABS%/}/"* ]]; then
+      fail "--dest $DEST_ABS overlaps the settings directory $STATE; choose another --dest"
+    fi
   fi
   if [[ -z "$BASE_URL" ]]; then
     if [[ "$VERSION" = latest ]]; then
