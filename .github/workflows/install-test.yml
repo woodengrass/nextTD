@@ -66,6 +66,17 @@ jobs:
           # A second run reuses the byte-identical release and keeps the link.
           bash /assets/install.sh --base-url file:///assets >/dev/null
           test "$(readlink "$HOME/.local/bin/tdnext")" = "$root/tdnext"
+          mkdir "$HOME/cwd"
+          (
+            cd "$HOME/cwd"
+            if TDNEXT_STATE_DIR= bash /assets/install.sh --base-url file:///assets \
+                --dest programs >overlap.log 2>&1; then
+              echo "installer accepted a destination inside the empty override's working directory" >&2
+              exit 1
+            fi
+            grep -Fq 'overlaps the settings directory' overlap.log || { cat overlap.log >&2; exit 1; }
+            test ! -e programs
+          )
           # The printed uninstall command removes the programs, not settings.
           test -f "$HOME/.local/share/tdnext/plugins.json"
           rm -- "$HOME/.local/bin/tdnext" && rm -rf -- "$HOME/.local/opt/tdnext"
@@ -134,5 +145,24 @@ jobs:
             bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
           reject_overlap "$work/Uncreated/settings" "$work/uncreated" \
             bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
+          ln -s "$work/Settings" "$work/settings-link"
+          reject_overlap "$work/settings-link/future" "$work/Settings" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
+          reject_overlap "$work/Ꟁ/settings" "$work/ꟁ" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256" --dry-run
+          test ! -e "$work/ꟁ"
+          mkdir "$work/ꟁ"
+          test "$work/ꟁ" -ef "$work/Ꟁ"
+          reject_overlap "$work/Ꟁ/settings" "$work/ꟁ" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256" --dry-run
+          mkdir "$work/cwd"
+          (
+            cd "$work/cwd"
+            reject_overlap '' programs \
+              bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256" --dry-run
+            reject_overlap '' programs \
+              bash "$assets/install.sh" --base-url "file://$assets" --bin-dir "$work/overlap-bin"
+            test ! -e programs
+          )
           test "$(cat "$work/Settings/plugins.json")" = keep
           EOF
