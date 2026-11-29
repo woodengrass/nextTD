@@ -203,6 +203,10 @@ for manifest in "${CRATE_MANIFESTS[@]}"; do
   echo "check-project:   - ${manifest#${ROOT}/}"
 done
 
+CURRENT="check portable paths in Python tests"
+step "${CURRENT}"
+uv run python scripts/check-test-platform-paths.py
+
 # Locate the pinned upstream checkout early so a bad input fails fast,
 # before the slow crate loop below.
 CURRENT="locate pinned upstream Zellij checkout"

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import select
 import signal
 import subprocess
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from files_pty import FilesPty, require_files_binary
+from native_processes import wait_for_input_poll
 
 
 def test_editor_runs_configured_command_with_selected_real_file_and_restored_env(tmp_path: Path) -> None:
@@ -112,30 +112,6 @@ def test_actions_and_symlink_preview_visibly_distinguish_raw_names(tmp_path: Pat
         assert (root / (name + "Z")).is_symlink()
     finally:
         pane.close()
-
-
-def wait_for_input_poll(pid: int) -> None:
-    # The rendered frame alone does not establish that the input read has begun.
-    deadline = time.monotonic() + 2
-    if sys.platform == "darwin":
-        # ps does not expose the kernel wait channel, even per thread.
-        # A zero-duration sample takes one stack snapshot without waiting a second.
-        while time.monotonic() < deadline:
-            sample = subprocess.run(
-                ["/usr/bin/sample", str(pid), "0", "-file", "/dev/stdout"],
-                capture_output=True, text=True, check=True, timeout=2,
-            )
-            if re.search(r"\bkevent(?:64)?\s+\(in libsystem_kernel\.dylib\)", sample.stdout):
-                return
-        pytest.fail("event reader never entered kevent")
-    while time.monotonic() < deadline:
-        for path in Path(f"/proc/{pid}/task").glob("*/wchan"):
-            try:
-                if "ep_poll" in path.read_text():
-                    return
-            except FileNotFoundError:
-                continue  # A directory listing or preview worker just finished.
-    pytest.fail("event reader never entered epoll")
 
 
 def see(master: int, marker: bytes) -> bytes:

@@ -1,12 +1,17 @@
 import ctypes
 import os
+import re
 import select
 import signal
 import struct
+import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from pathlib import Path
+
+import pytest
 
 if sys.platform == "darwin":
     _libc = ctypes.CDLL(None, use_errno=True)
@@ -41,6 +46,30 @@ def executable_path(pid: int) -> str | None:
         return os.readlink(f"/proc/{pid}/exe")
     except OSError:
         return None
+
+
+def wait_for_input_poll(pid: int) -> None:
+    # The rendered frame alone does not establish that the input read has begun.
+    deadline = time.monotonic() + 2
+    if sys.platform == "darwin":
+        # ps does not expose the kernel wait channel, even per thread.
+        # A zero-duration sample takes one stack snapshot without waiting a second.
+        while time.monotonic() < deadline:
+            sample = subprocess.run(
+                ["/usr/bin/sample", str(pid), "0", "-file", "/dev/stdout"],
+                capture_output=True, text=True, check=True, timeout=2,
+            )
+            if re.search(r"\bkevent(?:64)?\s+\(in libsystem_kernel\.dylib\)", sample.stdout):
+                return
+        pytest.fail("event reader never entered kevent")
+    while time.monotonic() < deadline:
+        for path in Path(f"/proc/{pid}/task").glob("*/wchan"):
+            try:
+                if "ep_poll" in path.read_text():
+                    return
+            except FileNotFoundError:
+                continue  # A directory listing or preview worker just finished.
+    pytest.fail("event reader never entered epoll")
 
 
 def _pids() -> Iterator[int]:
