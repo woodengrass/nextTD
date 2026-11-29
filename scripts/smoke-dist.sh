@@ -67,7 +67,7 @@ watch_output 'Codicons' icons-selected
 tmux -S "$socket" send-keys -t smoke BTab Enter Down Down
 wait_for icons-selected
 tmux -S "$socket" capture-pane -p -t smoke | grep -E 'Codicons[[:space:]]+Installed'
-watch_output 'Restart desktop to apply plugin changes.' icons-enabled
+watch_output 'Restart desktop to apply.' icons-enabled
 tmux -S "$socket" send-keys -t smoke e
 wait_for icons-enabled
 "${runtime[@]}" "$dist/tdnext" list | grep -E '^icons[[:space:]]+enabled'

@@ -349,7 +349,7 @@ def disable_codicons_plugin(socket: Path, env: dict[str, str]) -> None:
     tmux(socket, 'send-keys', '-t', 'golden', 'Down')
     tmux(socket, 'send-keys', '-t', 'golden', 'Down')
     tmux(socket, 'send-keys', '-t', 'golden', 'd')
-    wait_text(socket, 'Restart desktop to apply plugin changes.')
+    wait_text(socket, 'Disable: icons; affected: icons. Restart desktop to apply.')
 
     assert listed_plugins(env) == (installed, enabled - {'icons'})
 
