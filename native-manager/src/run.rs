@@ -167,13 +167,14 @@ pub fn spawn_for(root: &Path, spec: &ViewSpec, directory: Option<&OsStr>) -> Res
     }
     if spec.id == "monitor" {
         let btop = root.join("btop");
+        let config = btop.join("config");
+        // btop needs XDG_CONFIG_HOME to exist before it creates its own subdirectory.
+        std::fs::create_dir_all(&config)
+            .with_context(|| format!("cannot create btop config directory {}", config.display()))?;
         return Ok(Spawn {
             workdir: None,
             extra_env: vec![
-                (
-                    OsString::from("XDG_CONFIG_HOME"),
-                    btop.join("config").into_os_string(),
-                ),
+                (OsString::from("XDG_CONFIG_HOME"), config.into_os_string()),
                 (
                     OsString::from("XDG_DATA_HOME"),
                     btop.join("data").into_os_string(),
