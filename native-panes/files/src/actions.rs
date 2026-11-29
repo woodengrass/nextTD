@@ -63,13 +63,21 @@
 //! - `~otheruser/...` is not expanded when resolving the state directory;
 //!   only a leading `~` / `~/` is.
 
+mod platform;
+
+#[cfg(test)]
+pub(crate) use platform::TEST_SOURCE_GROUP;
+pub(crate) use platform::create_private_file;
+use platform::{
+    MountId, authorize_directory_removal, authorize_removal, check_copy_volume, copy_access,
+    copy_symlink_access, create_private_dir_at, create_staging, dir_path, fd_metadata, mount_id,
+    open_dir_nofollow, pin,
+};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -239,39 +247,6 @@ pub fn identity(path: &Path) -> Result<Identity, String> {
         .map(|m| Identity::from(&m))
         .map_err(|e| e.to_string())
 }
-fn pin(path: &Path) -> Result<std::fs::File, String> {
-    #[cfg(target_os = "linux")]
-    let flags = OFlags::PATH | OFlags::NOFOLLOW;
-    #[cfg(target_os = "macos")]
-    let flags = OFlags::from_bits_retain(libc::O_EVTONLY as _) | OFlags::SYMLINK | OFlags::NONBLOCK;
-    rustix::fs::open(path, flags | OFlags::CLOEXEC, Mode::empty())
-        .map(Into::into)
-        .map_err(|e| e.to_string())
-}
-fn fd_metadata(fd: &std::fs::File) -> Result<std::fs::Metadata, String> {
-    fd.metadata().map_err(|e| e.to_string())
-}
-#[cfg(target_os = "linux")]
-fn dir_path(dir: &std::fs::File) -> Result<PathBuf, String> {
-    use std::os::fd::AsRawFd;
-    Ok(PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())))
-}
-#[cfg(target_os = "macos")]
-fn dir_path(dir: &std::fs::File) -> Result<PathBuf, String> {
-    // volfs addresses the live inode, even after a parent is renamed. Never
-    // substitute F_GETPATH: reopening that pathname can select a replacement.
-    let m = fd_metadata(dir)?;
-    let path = PathBuf::from(format!("/.vol/{}/{}", m.dev() as u32, m.ino()));
-    let resolved: std::fs::File = open_dir_nofollow(&path)
-        .map_err(|e| format!("Cannot address pinned directory by volume and inode: {e}"))?
-        .into();
-    if Identity::from(&fd_metadata(&resolved)?) != Identity::from(&m)
-        || mount_id(&resolved)? != mount_id(dir)?
-    {
-        return Err("Volume and inode do not resolve to the pinned directory".into());
-    }
-    Ok(path)
-}
 fn parent_dir(path: &Path) -> Result<std::fs::File, String> {
     std::fs::File::open(
         path.parent()
@@ -282,25 +257,6 @@ fn parent_dir(path: &Path) -> Result<std::fs::File, String> {
 }
 #[cfg(test)]
 thread_local! { pub(crate) static BIND_ROOT: std::cell::Cell<Option<(u64,u64)>> = const { std::cell::Cell::new(None) }; }
-#[cfg(target_os = "linux")]
-fn mount_id(dir: &std::fs::File) -> Result<u64, String> {
-    use rustix::fs::{AtFlags, StatxFlags, statx};
-    let st = statx(dir, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).map_err(|e| e.to_string())?;
-    if st.stx_mask & StatxFlags::MNT_ID.bits() == 0 {
-        return Err("Cannot verify mount ID".into());
-    }
-    Ok(st.stx_mnt_id)
-}
-#[cfg(target_os = "macos")]
-type MountId = libc::fsid_t;
-#[cfg(target_os = "linux")]
-type MountId = u64;
-#[cfg(target_os = "macos")]
-fn mount_id(dir: &std::fs::File) -> Result<MountId, String> {
-    rustix::fs::fstatfs(dir)
-        .map(|st| st.f_fsid)
-        .map_err(|e| format!("Cannot verify mount ID: {e}"))
-}
 pub(crate) fn mount(dir: &std::fs::File) -> Result<(u64, Option<MountId>), String> {
     let id = mount_id(dir)?;
     let m = dir.metadata().map_err(|e| e.to_string())?;
@@ -424,52 +380,6 @@ fn identity_at(parent: &std::fs::File, name: &OsStr) -> Result<Identity, String>
     ))
 }
 
-/// Best-effort extended-attribute copy mirroring `shutil._copyxattr`:
-/// attribute-list failures and per-attribute failures are swallowed so an
-/// unsupported filesystem never fails a normal copy. Only ever called for
-/// opened objects (including the symlink itself on Darwin).
-fn copy_xattrs_fd(source: impl rustix::fd::AsFd, target: impl rustix::fd::AsFd) {
-    let list_len = match rustix::fs::flistxattr_query(&source) {
-        Ok(len) => len,
-        Err(_) => return,
-    };
-    if list_len == 0 {
-        return;
-    }
-    let mut list = Vec::with_capacity(list_len.saturating_add(1));
-    if rustix::fs::flistxattr(&source, rustix::buffer::spare_capacity(&mut list)).is_err() {
-        return;
-    }
-    for name in list.split(|byte| *byte == 0) {
-        if name.is_empty() {
-            continue;
-        }
-        #[cfg(target_os = "linux")]
-        if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
-            continue;
-        }
-        let value_len = match rustix::fs::fgetxattr_query(&source, name) {
-            Ok(len) => len,
-            Err(_) => continue,
-        };
-        let mut value = Vec::with_capacity(value_len.saturating_add(1));
-        if rustix::fs::fgetxattr(&source, name, rustix::buffer::spare_capacity(&mut value)).is_err()
-        {
-            continue;
-        }
-        let _ = rustix::fs::fsetxattr(&target, name, &value, rustix::fs::XattrFlags::empty());
-    }
-}
-
-fn open_dir_nofollow(path: &Path) -> Result<rustix::fd::OwnedFd, String> {
-    rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| error.to_string())
-}
-
 fn timestamps(meta: &std::fs::Metadata) -> Timestamps {
     Timestamps {
         last_access: Timespec {
@@ -483,108 +393,6 @@ fn timestamps(meta: &std::fs::Metadata) -> Timestamps {
     }
 }
 
-#[cfg(test)]
-thread_local! {pub(crate) static TEST_SOURCE_GROUP:std::cell::Cell<Option<u32>>=const {std::cell::Cell::new(None)};}
-fn copy_access(
-    meta: &std::fs::Metadata,
-    source: impl rustix::fd::AsFd,
-    target: impl rustix::fd::AsFd,
-) -> Result<Mode, String> {
-    #[cfg(target_os = "macos")]
-    require_ownership(&source)?;
-    let group = meta.gid();
-    #[cfg(test)]
-    let group = TEST_SOURCE_GROUP.get().unwrap_or(group);
-    let keep_group = rustix::fs::fstat(&target)
-        .map_err(|e| e.to_string())?
-        .st_gid
-        == group
-        || rustix::fs::fchown(&target, None, Some(rustix::fs::Gid::from_raw(group))).is_ok();
-    let common = (meta.mode() >> 3) & meta.mode() & 7;
-    copy_xattrs_fd(&source, &target);
-    #[cfg(target_os = "macos")]
-    copy_darwin_acl(&source, &target, keep_group)?;
-    #[cfg(target_os = "linux")]
-    let common = {
-        let mut common = common;
-        for attr in ["system.posix_acl_access", "system.posix_acl_default"] {
-            if attr.ends_with("default") && !meta.is_dir() {
-                continue;
-            }
-            match rustix::fs::fgetxattr_query(&source, attr) {
-                Ok(len) => {
-                    let mut acl = vec![0; len];
-                    let n = rustix::fs::fgetxattr(&source, attr, &mut acl[..])
-                        .map_err(|e| e.to_string())?;
-                    if !keep_group {
-                        // Linux POSIX ACL xattr: version followed by (tag,perm,id) records.
-                        let mut shared = 7;
-                        for entry in acl[4..n].as_chunks::<8>().0 {
-                            if matches!(u16::from_le_bytes([entry[0], entry[1]]), 4 | 8 | 16 | 32) {
-                                shared &= entry[2];
-                            }
-                        }
-                        if attr == "system.posix_acl_access" {
-                            common &= u32::from(shared);
-                        }
-                        for entry in acl[4..n].as_chunks_mut::<8>().0 {
-                            if matches!(u16::from_le_bytes([entry[0], entry[1]]), 4 | 8 | 16 | 32) {
-                                entry[2] &= shared;
-                            }
-                        }
-                    }
-                    rustix::fs::fsetxattr(
-                        &target,
-                        attr,
-                        &acl[..n],
-                        rustix::fs::XattrFlags::empty(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                Err(Errno::NOTSUP | Errno::NODATA) => match rustix::fs::fremovexattr(&target, attr)
-                {
-                    Ok(()) | Err(Errno::NOTSUP | Errno::NODATA) => (),
-                    Err(e) => return Err(e.to_string()),
-                },
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        common
-    };
-    Ok(Mode::from_bits_truncate(
-        (if keep_group {
-            meta.mode() & 0o1777
-        } else {
-            (meta.mode() & 0o1700) | (common << 3) | common
-        }) as _,
-    ))
-}
-#[cfg(target_os = "macos")]
-fn require_ownership(fd: impl rustix::fd::AsFd) -> Result<(), String> {
-    let fs = rustix::fs::fstatfs(fd).map_err(|e| e.to_string())?;
-    if fs.f_flags & libc::MNT_IGNORE_OWNERSHIP as u32 != 0 {
-        return Err("Cannot preserve permissions on a volume that ignores ownership".into());
-    }
-    Ok(())
-}
-#[cfg(target_os = "macos")]
-fn copy_darwin_acl(
-    source: impl rustix::fd::AsFd,
-    target: impl rustix::fd::AsFd,
-    keep_group: bool,
-) -> Result<(), String> {
-    use tdnext_darwin_acl::Acl;
-    let acl = Acl::read(source).map_err(|e| format!("Cannot read source ACL: {e}"))?;
-    let acl = match acl {
-        Some(_) if !keep_group => {
-            return Err("Cannot preserve ACL with a different owning group".into());
-        }
-        Some(acl) => acl,
-        None => Acl::empty().map_err(|e| e.to_string())?,
-    };
-    acl.apply(target)
-        .map_err(|e| format!("Cannot preserve ACL: {e}"))
-}
 fn finish_metadata(
     target: impl rustix::fd::AsFd,
     mode: Mode,
@@ -655,29 +463,7 @@ fn unlink_tree(
     if !same_entry(&fd_metadata(&held)?, &expected) {
         return Err(changed(&entry.path));
     }
-    // Descending first could empty a directory whose own name cannot be removed.
-    rustix::fs::accessat(
-        parent,
-        ".",
-        Access::WRITE_OK | Access::EXEC_OK,
-        rustix::fs::AtFlags::EACCESS,
-    )
-    .map_err(|e| {
-        format!(
-            "Cannot remove {}: {e}",
-            crate::data::single_line(&entry.path)
-        )
-    })?;
-    let parent_meta = fd_metadata(parent)?;
-    if Mode::from_bits_retain(parent_meta.mode() as _).contains(Mode::SVTX) {
-        let uid = rustix::process::geteuid().as_raw();
-        if uid != expected.uid() && uid != parent_meta.uid() {
-            return Err(format!(
-                "Cannot remove {}: sticky directory",
-                crate::data::single_line(&entry.path)
-            ));
-        }
-    }
+    authorize_removal(parent, &entry.path, &expected)?;
     check_mount(parent, &held, &entry.path)?;
     #[cfg(test)]
     if let Some(hook) = BEFORE_CLAIM.take() {
@@ -685,21 +471,7 @@ fn unlink_tree(
     }
     if expected.is_dir() {
         let dir = checked_dir(parent, &path, Identity::from(&expected))?;
-        // A Darwin ACL can deny deleting this directory even when its
-        // parent is writable. Ask the kernel before removing its children.
-        #[cfg(target_os = "macos")]
-        rustix::fs::accessat(
-            parent,
-            entry.path.file_name().ok_or(NAME_ERROR)?,
-            Access::from_bits_retain(1 << 12), // _DELETE_OK, sys/unistd.h
-            rustix::fs::AtFlags::EACCESS,
-        )
-        .map_err(|e| {
-            format!(
-                "Cannot remove {}: {e}",
-                crate::data::single_line(&entry.path)
-            )
-        })?;
+        authorize_directory_removal(parent, &entry.path)?;
         // Only the pinned source of a committed move may need
         // owner write permission to unlink children. Restore it even when
         // a conflict leaves some of the tree in place.
@@ -802,39 +574,6 @@ fn unlink_tree(
 pub(crate) fn create_private_dir(target: &Path) -> Result<std::fs::File, String> {
     create_private_dir_at(&parent_dir(target)?, target)
 }
-fn create_private_dir_at(parent: &std::fs::File, target: &Path) -> Result<std::fs::File, String> {
-    let name = target.file_name().ok_or(NAME_ERROR)?;
-    rustix::fs::mkdirat(parent, name, Mode::RWXU).map_err(|e| {
-        if e == Errno::EXIST {
-            already_exists(&display_name(target))
-        } else {
-            e.to_string()
-        }
-    })?;
-    rustix::fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(Into::into)
-    .map_err(|e| e.to_string())
-}
-pub(crate) fn create_private_file(target: &Path) -> Result<std::fs::File, String> {
-    rustix::fs::open(
-        target,
-        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY,
-        Mode::from_bits_truncate(0o600),
-    )
-    .map(Into::into)
-    .map_err(|error| {
-        if error == Errno::EXIST {
-            already_exists(&display_name(target))
-        } else {
-            error.to_string()
-        }
-    })
-}
 
 /// Test-only observation of destination creation, compiled out of production.
 /// [`note_initial`] is called by the copy callers right after a destination
@@ -856,14 +595,7 @@ static INITIAL_MODES: std::sync::Mutex<Vec<InitialMode>> = std::sync::Mutex::new
 #[cfg(test)]
 fn note_initial(target: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(target) {
-        #[cfg(target_os = "linux")]
-        let path = target.canonicalize().expect("staged creation");
-        #[cfg(target_os = "macos")]
-        let path = PathBuf::from(OsStr::from_bytes(
-            rustix::fs::getpath(pin(target).expect("staged creation"))
-                .expect("visible path of staged creation")
-                .as_bytes(),
-        ));
+        let path = platform::visible_path(target);
         INITIAL_MODES
             .lock()
             .expect("initial-mode lock")
@@ -947,19 +679,7 @@ fn copy_file(
         if identity_at(parent, name)? != created {
             return Err("Staging symlink replaced".into());
         }
-        #[cfg(target_os = "macos")]
-        {
-            let incoming = pin(source)?;
-            let outgoing = pin(&dir_path(parent)?.join(name))?;
-            if !same_entry(&metadata, &fd_metadata(&incoming)?) {
-                return Err(changed(source));
-            }
-            if created.2 != libc::S_IFLNK || Identity::from(&fd_metadata(&outgoing)?) != created {
-                return Err("Staging symlink replaced".into());
-            }
-            let mode = copy_access(&metadata, incoming, &outgoing)?;
-            rustix::fs::fchmod(outgoing, mode).map_err(|e| e.to_string())?;
-        }
+        copy_symlink_access(source, parent, name, &metadata, created)?;
         rustix::fs::utimensat(
             parent,
             name,
@@ -1311,24 +1031,9 @@ pub(crate) fn staged_copy(
     moving: bool,
 ) -> Result<CopiedEntry, String> {
     let parent = parent_dir(target)?;
-    #[cfg(target_os = "macos")]
-    require_ownership(&parent)?;
+    check_copy_volume(&parent)?;
     let name = target.file_name().ok_or(NAME_ERROR)?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".tdnext-files-");
-    #[cfg(target_os = "linux")]
-    let root = builder
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(dir_path(&parent)?)
-        .map_err(|e| e.to_string())?
-        .keep();
-    #[cfg(target_os = "macos")]
-    let root = builder
-        .disable_cleanup(true)
-        .make_in(dir_path(&parent)?, tdnext_darwin_acl::mkdir_private)
-        .map_err(|e| format!("Cannot create private staging directory: {e}"))?
-        .path()
-        .to_owned();
+    let root = create_staging(&parent)?;
     let visible = target.with_file_name(root.file_name().ok_or(NAME_ERROR)?);
     let left = |e: String| {
         format!(
