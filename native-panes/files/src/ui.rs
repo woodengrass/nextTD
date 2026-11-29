@@ -5,7 +5,11 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Paragraph, Wrap},
 };
-use std::path::PathBuf;
+use std::{
+    fs,
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +274,27 @@ fn modal(f: &mut Frame, d: &Dialog) {
         }
     }
 }
+fn breadcrumb(ui: &Ui) -> &Path {
+    let logical = &ui.directory;
+    let physical = &ui.listing.directory;
+    if logical == physical || physical.as_os_str().is_empty() {
+        return logical;
+    }
+    // A redraw can happen without a reload. Follow the logical spelling,
+    // but compare it to the physical directory without following a final link.
+    if fs::metadata(logical).is_ok_and(|logical| {
+        logical.is_dir()
+            && fs::symlink_metadata(physical).is_ok_and(|physical| {
+                physical.is_dir()
+                    && (logical.dev(), logical.ino()) == (physical.dev(), physical.ino())
+            })
+    }) {
+        logical
+    } else {
+        physical
+    }
+}
+
 pub fn draw(f: &mut Frame, ui: &Ui) {
     let a = f.area();
     f.render_widget(Block::default().style(style()), a);
@@ -277,7 +302,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f,
         inset(line(a, 1), 1),
         &ellipsis(
-            &format!("Files  /  {}", single_line(&ui.directory)),
+            &format!("Files  /  {}", single_line(breadcrumb(ui))),
             a.width.saturating_sub(2),
         ),
         style().bold(),
@@ -544,7 +569,9 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     }
     if folder.contains(pt) && y >= folder.y + 2 {
         let idx = ui.neighbour_top + usize::from(y - folder.y - 2);
-        if idx < ui.listing.neighbours.len() + usize::from(ui.listing.directory.parent().is_some())
+        let parent = usize::from(ui.listing.directory.parent().is_some());
+        if (parent == 1 && idx == 0 && !ui.loading)
+            || (parent..parent + ui.listing.neighbours.len()).contains(&idx)
         {
             return Hit::Folder(idx);
         }

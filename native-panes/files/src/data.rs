@@ -169,6 +169,7 @@ pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
         Ok(v) => v,
         Err(e) => {
             return Listing {
+                directory: working_directory.to_owned(),
                 error: format!("Cannot read directory: {}", os_error(&e, dir)),
                 ..Listing::default()
             };

@@ -358,14 +358,17 @@ impl Controller {
         }
         self.drag = None;
         self.ui.loading = true;
-        self.ui.listing = Listing::default();
+        let dir = self.working_directory.clone();
+        self.ui.listing = Listing {
+            directory: dir.clone(),
+            ..Listing::default()
+        };
         self.ui.preview = None;
         self.ui.top = 0;
         self.ui.row = 0;
         self.ui.neighbour_top = 0;
         self.preview_rev += 1;
         self.preview_queued = None;
-        let dir = self.working_directory.clone();
         let sel = s.or_else(|| match &self.want {
             Some((d, w)) if *d == dir => w.clone(),
             _ => None,
@@ -626,7 +629,7 @@ impl Controller {
             Focus::Folders => {
                 if self.has_parent() == 1 && self.ui.neighbour == 0 {
                     self.ui.focus = Focus::Table;
-                    self.parent();
+                    self.parent(false);
                     return Effect::None;
                 }
                 self.ui
@@ -653,11 +656,11 @@ impl Controller {
         }
         Effect::None
     }
-    fn parent(&mut self) {
+    fn parent(&mut self, select_child: bool) {
         let old = self.working_directory.clone();
         if let Some(p) = old.parent() {
             let label = self.ui.directory.parent().unwrap_or(p).to_owned();
-            self.navigate(label, p, old.file_name());
+            self.navigate(label, p, old.file_name().filter(|_| select_child));
         } else {
             self.reload(None);
         }
@@ -994,8 +997,8 @@ impl Controller {
                             .move_cursor(isize::try_from(h.saturating_sub(5)).unwrap_or(1), false),
                         K::Left if self.ui.focus == Focus::Preview => self.move_cursor(-1, true),
                         K::Right if self.ui.focus == Focus::Preview => self.move_cursor(1, true),
-                        K::Left if self.ui.focus == Focus::Table => self.parent(),
-                        K::Backspace | K::Char('h') => self.parent(),
+                        K::Left if self.ui.focus == Focus::Table => self.parent(true),
+                        K::Backspace | K::Char('h') => self.parent(true),
                         K::Char('k') if self.ui.focus == Focus::Table => {
                             self.move_cursor(-1, false)
                         }
