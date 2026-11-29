@@ -845,6 +845,43 @@ mod tests {
             .map(|x| buffer[(x, y)].symbol().to_owned())
             .collect()
     }
+
+    #[test]
+    fn help_displays_every_shortcut_in_compact_desktop_pane() {
+        let mut ui = ui();
+        ui.dialog = Some(Dialog::Help);
+        let (w, h) = (58, 19);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
+        let screen = (0..h)
+            .map(|y| buffer_row(terminal.backend().buffer(), y, 0, w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        for shortcut in [
+            "Arrows/j/k: select",
+            "Enter/l: open",
+            "Backspace/h: parent",
+            "v: preview / list",
+            "b: folders",
+            "Tab: desktop focus",
+            "g: go to path",
+            "n: new folder",
+            "f: new file",
+            "r: rename",
+            "e: edit",
+            "y: copy",
+            "x: cut",
+            "p: paste",
+            "d: delete permanently",
+            ".: hidden files",
+            "Ctrl+r: refresh",
+            "Escape: close",
+        ] {
+            assert!(words.contains(shortcut), "{shortcut} is missing: {words}");
+        }
+    }
+
     fn rows_rect(ui: &Ui, w: u16, h: u16) -> Rect {
         let table = panes(w, h, ui)[1];
         let shrink = u16::from(table_scrollbar(ui, w, h).is_some()) * 2;
@@ -976,19 +1013,34 @@ mod tests {
     }
 
     #[test]
-    fn missing_directory_error_is_visible_in_narrow_table() {
+    fn directory_error_is_readable_in_full_in_table_and_preview() {
         let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join("missing");
+        let missing = tmp.path().join("missing-directory-with-a-long-name");
         let mut ui = ui();
         ui.listing = crate::data::list(Directory::for_test(&missing), false);
-        let mut terminal = Terminal::new(TestBackend::new(50, 24)).unwrap();
-        terminal.draw(|frame| draw(frame, &ui)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let screen = (0..24)
-            .map(|y| buffer_row(buffer, y, 0, 50))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(screen.contains("Cannot read directory"), "{screen}");
+        let error = ui.listing.error();
+        assert!(error.starts_with("Cannot read directory: "), "{error}");
+        let expected = error.split_whitespace().collect::<String>();
+
+        for (w, h, compact_preview) in [(58, 19, false), (58, 19, true), (98, 33, false)] {
+            ui.compact_preview = compact_preview;
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| draw(frame, &ui)).unwrap();
+            let [_, table, preview] = panes(w, h, &ui);
+            for pane in [table, preview].into_iter().filter(|pane| pane.width > 0) {
+                let screen = (pane.y + 2..pane.bottom())
+                    .map(|y| buffer_row(terminal.backend().buffer(), y, pane.x, pane.right()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    screen
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(&expected),
+                    "expected {error:?} in pane {pane:?}:\n{screen}"
+                );
+            }
+        }
     }
 
     #[test]
