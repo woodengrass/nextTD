@@ -31,7 +31,9 @@ The verifier never builds anything; it only checks and runs:
    ``env TERM=<mode>`` (the tmux server env alone still reports its own
    default-terminal), empty COLORTERM, and a controlled child
    environment (no Python/source paths, no alternate launch/config
-   hooks, no pytest option injection). A machine-readable junit report
+   hooks, no pytest option injection). Only SGR styles in the btop
+   content area of Monitor scenes are excluded from comparison.
+   A machine-readable junit report
    must show every scene-mode pair from the ANSI lock passing exactly
    once; skips, filters, and deselections fail the gate.
 
