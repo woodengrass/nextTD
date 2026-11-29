@@ -165,24 +165,42 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
         feedback,
     );
     targets.0.push((feedback, Hit::Focus(Focus::Feedback)));
-    if let Some(dialog) = &app.dialog
-        && !matches!(
-            dialog,
-            Dialog::Choice {
-                focus: Focus::Editor,
-                ..
-            }
-        )
+    if let Some(Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. }) = &app.dialog
     {
-        draw_dialog(frame, app, dialog, &mut targets);
+        draw_confirmation(frame, app, text, *yes, &mut targets);
     }
     targets
 }
 fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targets) {
     let visible = usize::from(area.height);
     let stacked = area.width < 50;
-    let style_y = if stacked { 5 } else { 2 };
-    let help_y = if stacked { 9 } else { 6 };
+    let open_choice = match app.dialog {
+        Some(Dialog::Choice { focus, index }) => Some((focus, index, app.choices(focus))),
+        _ => None,
+    };
+    let height_for = |focus| {
+        3 + open_choice
+            .as_ref()
+            .filter(|(owner, _, _)| *owner == focus)
+            .map_or(0, |(_, _, options)| {
+                options.len().min(visible.saturating_sub(3))
+            })
+    };
+    let provider_height = height_for(Focus::Provider);
+    let style_height = height_for(Focus::Style);
+    let editor_height = height_for(Focus::Editor);
+    let provider_y = 2;
+    let style_y = if stacked {
+        provider_y + provider_height
+    } else {
+        provider_y
+    };
+    let last_icon_height = if stacked {
+        style_height
+    } else {
+        provider_height.max(style_height)
+    };
+    let help_y = style_y + last_icon_height + 1;
     let help = "Compatibility uses plain text. Codicons requires a compatible Nerd Font.";
     let wrapped_lines = |text: &str| {
         text.split_whitespace()
@@ -198,22 +216,14 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     };
     let help_lines = wrapped_lines(help);
     let editor_y = help_y + help_lines + 3;
-    let editor_open = matches!(
-        app.dialog,
-        Some(Dialog::Choice {
-            focus: Focus::Editor,
-            ..
-        })
-    );
-    let editor_height = if editor_open { 6 } else { 3 };
     let size = (area.width, area.height);
     if size != app.general_size {
         app.general_size = size;
         app.general_top = 0;
     }
     let focused_control = match app.focus {
-        Focus::Provider => Some((2, 3)),
-        Focus::Style => Some((style_y, 3)),
+        Focus::Provider => Some((provider_y, provider_height)),
+        Focus::Style => Some((style_y, style_height)),
         Focus::Editor => Some((editor_y, editor_height)),
         _ => None,
     };
@@ -275,19 +285,15 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             }
         }
     }
-    for (y, focus, label) in [
-        (2, Focus::Provider, "Provider"),
-        (style_y, Focus::Style, "Style"),
-        (editor_y, Focus::Editor, "Editor"),
+    for (y, height, focus, label) in [
+        (provider_y, provider_height, Focus::Provider, "Provider"),
+        (style_y, style_height, Focus::Style, "Style"),
+        (editor_y, editor_height, Focus::Editor, "Editor"),
     ] {
-        let height = if focus == Focus::Editor {
-            editor_height
-        } else {
-            3
-        };
         if y < app.general_top || y + height > app.general_top + visible {
             continue;
         }
+        let choice = open_choice.as_ref().filter(|(owner, _, _)| *owner == focus);
         let value = if (focus == Focus::Editor && app.editor.is_none())
             || (focus != Focus::Editor && app.appearance.is_none())
         {
@@ -316,15 +322,13 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             Block::bordered().style(Style::default().fg(Color::Gray).bg(Color::Black)),
             rect,
         );
-        let inner = rect.inner(ratatui::layout::Margin {
-            vertical: 1,
-            horizontal: 1,
-        });
+        let value_row = Rect::new(rect.x + 1, rect.y + 1, rect.width.saturating_sub(2), 1);
         let label_width = u16::try_from(label.len() + 2)
-            .unwrap_or(inner.width)
-            .min(inner.width);
+            .unwrap_or(value_row.width)
+            .min(value_row.width);
         let [label_rect, value_rect] =
-            Layout::horizontal([Constraint::Length(label_width), Constraint::Min(0)]).areas(inner);
+            Layout::horizontal([Constraint::Length(label_width), Constraint::Min(0)])
+                .areas(value_row);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 format!("{label}:"),
@@ -346,7 +350,7 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
                 " ".repeat(usize::from(value_rect.width).saturating_sub(value.chars().count() + 2)),
             ),
             Span::styled(
-                "▼",
+                if choice.is_some() { "▲" } else { "▼" },
                 Style::default()
                     .fg(if focused {
                         Color::Gray
@@ -366,13 +370,16 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             value_rect,
         );
         targets.0.push((rect, Hit::Focus(focus)));
-        if focus == Focus::Editor
-            && let Some(Dialog::Choice { index, .. }) = &app.dialog
-        {
-            for (i, (option, _)) in app.choices(focus).iter().enumerate() {
+        if let Some((_, index, options)) = choice {
+            let visible_options = height - 3;
+            let first = (index + 1).saturating_sub(visible_options);
+            for (offset, (option, _)) in
+                options.iter().skip(first).take(visible_options).enumerate()
+            {
+                let i = first + offset;
                 let row = Rect::new(
                     rect.x + 1,
-                    rect.y + 2 + u16::try_from(i).unwrap_or(0),
+                    rect.y + 2 + u16::try_from(offset).unwrap_or(0),
                     rect.width.saturating_sub(2),
                     1,
                 );
@@ -575,7 +582,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         }
     }
 }
-fn draw_dialog(frame: &mut Frame, app: &App, dialog: &Dialog, targets: &mut Targets) {
+fn draw_confirmation(frame: &mut Frame, app: &App, text: &str, yes: bool, targets: &mut Targets) {
     let area = frame.area();
     let width = area.width.saturating_sub(2).min(70);
     let height = area.height.saturating_sub(2).min(14);
@@ -591,46 +598,16 @@ fn draw_dialog(frame: &mut Frame, app: &App, dialog: &Dialog, targets: &mut Targ
         vertical: 1,
         horizontal: 1,
     });
-    match dialog {
-        Dialog::Choice { focus, index } => {
-            for (i, (label, _)) in app
-                .choices(*focus)
-                .iter()
-                .enumerate()
-                .take(usize::from(inner.height))
-            {
-                let row = Rect::new(
-                    inner.x,
-                    inner.y + u16::try_from(i).unwrap_or(0),
-                    inner.width,
-                    1,
-                );
-                frame.render_widget(
-                    Paragraph::new(format!("{} {label}", if i == *index { ">" } else { " " }))
-                        .style(if i == *index {
-                            Style::default().add_modifier(Modifier::REVERSED)
-                        } else {
-                            Style::default()
-                        }),
-                    row,
-                );
-                targets.0.push((row, Hit::Choice(i)));
-            }
-        }
-        Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. } => {
-            let [message, buttons] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
-            frame.render_widget(
-                Paragraph::new(text.as_str())
-                    .wrap(Wrap { trim: false })
-                    .scroll((app.feedback_top, 0)),
-                message,
-            );
-            let [cancel, confirm] =
-                Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(buttons);
-            control(frame, targets, cancel, "Cancel", !yes, Hit::Cancel);
-            control(frame, targets, confirm, "Confirm", *yes, Hit::Confirm);
-        }
-    }
+    let [message, buttons] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .scroll((app.feedback_top, 0)),
+        message,
+    );
+    let [cancel, confirm] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(buttons);
+    control(frame, targets, cancel, "Cancel", !yes, Hit::Cancel);
+    control(frame, targets, confirm, "Confirm", yes, Hit::Confirm);
 }
