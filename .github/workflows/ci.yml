@@ -118,7 +118,7 @@ jobs:
       - name: Add the install scripts a release publishes
         if: runner.os == 'Linux'
         working-directory: ${{ github.workspace }}
-        run: install -m 0755 scripts/install.sh scripts/install-verified-dist.sh "${RUNNER_TEMP}/dist/"
+        run: bash scripts/prepare-installers.sh "${RUNNER_TEMP}/dist/"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

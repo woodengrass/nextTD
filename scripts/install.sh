@@ -84,6 +84,11 @@ main() {
   done
   DEST="${DEST:-$HOME/.local/opt/tdnext}"
   BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+  if [[ "$PLATFORM" = Linux:x86_64 ]]; then
+    # A version-pinned release can provide an older activator without this check.
+    source "$(dirname "$0")/install-linux-destination.sh"
+    check_linux_destination "$DEST"
+  fi
   if [[ -z "$BASE_URL" ]]; then
     if [[ "$VERSION" = latest ]]; then
       BASE_URL="https://github.com/$REPO/releases/latest/download"
