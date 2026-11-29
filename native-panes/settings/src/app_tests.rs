@@ -20,6 +20,7 @@ fn general_app(root: &std::path::Path) -> App {
         list_top: 0,
         general_top: 0,
         general_size: (0, 0),
+        general_follow_focus: true,
         feedback: String::new(),
         feedback_top: 0,
         dialog: None,

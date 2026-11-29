@@ -3,10 +3,18 @@ use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::Span,
+    text::{Span, Text},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use tdnext_manager::Action;
+
+const PLUGIN_LIST_MIN_HEIGHT: u16 = 4;
+const PLUGIN_DETAIL_HEIGHT: u16 = 1;
+const PLUGIN_ACTIONS_HEIGHT: u16 = 3;
+
+fn plugin_intro_height(width: u16) -> u16 {
+    if width < 46 { 3 } else { 2 }
+}
 
 #[derive(Clone, Copy)]
 pub enum Hit {
@@ -78,21 +86,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
         area.width.saturating_sub(2),
         area.height,
     );
-    let [header, tabs, body, feedback] = Layout::vertical([
+    let [header, tabs, content] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Min(1),
-        Constraint::Length(
-            if app.feedback.contains('\n')
-                || app.feedback.chars().count() > usize::from(area.width.saturating_sub(2))
-            {
-                4
-            } else {
-                3
-            },
-        ),
+        Constraint::Min(0),
     ])
     .areas(area);
+    let min_body_height = match app.section {
+        Section::General => 1,
+        Section::Plugins => {
+            plugin_intro_height(content.width)
+                + PLUGIN_LIST_MIN_HEIGHT
+                + PLUGIN_DETAIL_HEIGHT
+                + PLUGIN_ACTIONS_HEIGHT
+        }
+    };
+    // Let compact Plugins scroll the second feedback line rather than losing its only list row.
+    let multiline = app.feedback.contains('\n')
+        || app.feedback.chars().count() > usize::from(content.width.saturating_sub(2));
+    let feedback_height = if multiline && content.height >= min_body_height + 4 {
+        4
+    } else {
+        3
+    };
+    let [body, feedback] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(feedback_height)]).areas(content);
     let [title, back] =
         Layout::horizontal([Constraint::Min(1), Constraint::Length(12)]).areas(header);
     frame.render_widget(
@@ -154,14 +172,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
         Style::default()
     };
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            app.feedback.as_str(),
-            Style::default().fg(Color::White),
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.feedback_top, 0))
-        .style(feedback_style)
-        .block(Block::bordered().border_style(Style::default().fg(Color::Gray))),
+        Paragraph::new(Text::raw(app.feedback.as_str()).style(Style::default().fg(Color::White)))
+            .wrap(Wrap { trim: false })
+            .scroll((app.feedback_top, 0))
+            .style(feedback_style)
+            .block(Block::bordered().border_style(Style::default().fg(Color::Gray))),
         feedback,
     );
     targets.0.push((feedback, Hit::Focus(Focus::Feedback)));
@@ -220,6 +235,7 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     if size != app.general_size {
         app.general_size = size;
         app.general_top = 0;
+        app.general_follow_focus = true;
     }
     let focused_control = match app.focus {
         Focus::Provider => Some((provider_y, provider_height)),
@@ -227,27 +243,34 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         Focus::Editor => Some((editor_y, editor_height)),
         _ => None,
     };
-    if let Some((y, height)) = focused_control {
+    if app.general_follow_focus
+        && let Some((y, height)) = focused_control
+    {
         app.general_top = app
             .general_top
             .min(y)
             .max((y + height).saturating_sub(visible));
     }
+    let editor_help_y = editor_y + editor_height + 1;
+    let editor_help = "Environment uses $EDITOR, or vi if unset. Changes apply on the next file open. Editors are not installed automatically; unavailable commands are reported when opened.";
+    let content_height = editor_help_y + wrapped_lines(editor_help);
+    app.general_top = app.general_top.min(content_height.saturating_sub(visible));
     let lines = [
         (0, "Icon appearance"),
         (help_y, help),
         (editor_y - 2, "File editor"),
-        (
-            editor_y + editor_height + 1,
-            "Environment uses $EDITOR, or vi if unset. Changes apply on the next file open. Editors are not installed automatically; unavailable commands are reported when opened.",
-        ),
+        (editor_help_y, editor_help),
     ];
     for (y, text) in lines {
-        if y >= app.general_top && y < app.general_top + visible {
+        let heading = y == 0 || y == editor_y - 2;
+        let start = y.max(app.general_top);
+        let end =
+            (y + if heading { 1 } else { wrapped_lines(text) }).min(app.general_top + visible);
+        if start < end {
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     text,
-                    if y == 0 || y == editor_y - 2 {
+                    if heading {
                         Style::default()
                             .fg(Color::White)
                             .add_modifier(Modifier::BOLD)
@@ -255,20 +278,16 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
                         Style::default().fg(Color::Gray)
                     },
                 ))
-                .wrap(Wrap { trim: false }),
+                .wrap(Wrap { trim: false })
+                .scroll((u16::try_from(start - y).unwrap_or(0), 0)),
                 Rect::new(
                     area.x,
-                    area.y + u16::try_from(y - app.general_top).unwrap_or(0),
+                    area.y + u16::try_from(start - app.general_top).unwrap_or(0),
                     area.width,
-                    if y == 0 || y == editor_y - 2 {
-                        1
-                    } else {
-                        u16::try_from((app.general_top + visible - y).min(wrapped_lines(text)))
-                            .unwrap_or(1)
-                    },
+                    u16::try_from(end - start).unwrap_or(1),
                 ),
             );
-            if (y == 0 || y == editor_y - 2) && y + 1 < app.general_top + visible {
+            if heading && y + 1 < app.general_top + visible {
                 frame.render_widget(
                     Block::default().style(
                         Style::default()
@@ -399,10 +418,10 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
 }
 fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targets) {
     let [intro, list, detail, actions] = Layout::vertical([
-        Constraint::Length(if area.width < 46 { 3 } else { 2 }),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(3),
+        Constraint::Length(plugin_intro_height(area.width)),
+        Constraint::Min(PLUGIN_LIST_MIN_HEIGHT),
+        Constraint::Length(PLUGIN_DETAIL_HEIGHT),
+        Constraint::Length(PLUGIN_ACTIONS_HEIGHT),
     ])
     .areas(area);
     frame.render_widget(
