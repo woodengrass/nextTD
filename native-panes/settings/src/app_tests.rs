@@ -143,6 +143,98 @@ fn compact_plugins_keeps_a_clickable_row_when_feedback_needs_two_lines() {
 }
 
 #[test]
+fn compact_plugin_feedback_stays_on_the_last_line_at_the_scroll_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.feedback = "Disable: monitor; affected: monitor. Restart desktop to apply.".into();
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+
+    for kind in [
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollUp,
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 30,
+                row: 17,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        let (buffer, next_targets) = settings_frame(&mut app, 58, 19);
+        let feedback: String = (2..56).map(|x| buffer[(x, 17)].symbol()).collect();
+        let expected = match kind {
+            MouseEventKind::ScrollDown => "to apply.",
+            _ => "Disable: monitor; affected: monitor. Restart desktop",
+        };
+        assert_eq!(feedback.trim_end(), expected);
+        targets = next_targets;
+    }
+}
+
+#[test]
+fn widening_the_scrolled_plugin_list_shows_all_rows_that_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.focus = Focus::List;
+    for name in [
+        "Desktop", "Files", "Codicons", "Monitor", "Settings", "Shell",
+    ] {
+        app.plugins.push(Plugin {
+            id: name.to_ascii_lowercase(),
+            name: name.into(),
+            description: String::new(),
+            role: "desktop.view".into(),
+            installed: true,
+            enabled: true,
+            missing: false,
+        });
+    }
+    let visible_rows = |targets: &Targets| {
+        targets
+            .0
+            .iter()
+            .filter_map(|(_, hit)| match hit {
+                Hit::Row(row) => Some(*row),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+    for _ in 0..4 {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 30,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        (_, targets) = settings_frame(&mut app, 58, 19);
+    }
+    assert_eq!(visible_rows(&targets), [4]);
+
+    let (buffer, targets) = settings_frame(&mut app, 138, 40);
+    assert_eq!(visible_rows(&targets), [0, 1, 2, 3, 4, 5]);
+    let (selected, _) = targets
+        .0
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Row(4)))
+        .unwrap();
+    assert_eq!(
+        buffer[(selected.x, selected.y)].bg,
+        ratatui::style::Color::Cyan
+    );
+}
+
+#[test]
 fn feedback_renders_each_line_of_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = general_app(dir.path());
