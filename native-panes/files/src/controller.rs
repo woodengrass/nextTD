@@ -2177,6 +2177,62 @@ mod controller_tests {
     }
 
     #[test]
+    fn entering_parent_row_selects_first_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let first = parent.join("aaa-first");
+        let opened = parent.join("zz-opened");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&opened).unwrap();
+        let mut c = Controller::open(opened, None).unwrap();
+        settle(&mut c);
+
+        for code in [K::Char('b'), K::Home, K::Enter] {
+            c.handle(key(code, M::empty()), 120, 24);
+        }
+        settle(&mut c);
+
+        assert_eq!(c.ui.directory, parent);
+        assert_eq!(c.selected(), Some(first));
+    }
+
+    #[test]
+    fn unreadable_directory_keeps_the_parent_row_clickable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().canonicalize().unwrap();
+        let unreadable = parent.join("unreadable");
+        std::fs::create_dir(&unreadable).unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Privileged runners can read mode-000 directories. Use a real
+        // ENOTDIR failure instead to exercise the same read_dir error path.
+        if std::fs::read_dir(&unreadable).is_ok() {
+            std::fs::remove_dir(&unreadable).unwrap();
+            std::fs::write(&unreadable, "").unwrap();
+        }
+        let mut c = Controller::open(unreadable, None).unwrap();
+        settle(&mut c);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("Cannot read directory"), "{screen}");
+        assert!(screen.contains("..  Parent"), "{screen}");
+
+        let folders = ui::panes(120, 24, &c.ui)[0];
+        c.handle(
+            mouse(Mouse::Down(MouseButton::Left), folders.x, folders.y + 2),
+            120,
+            24,
+        );
+        settle(&mut c);
+        assert_eq!(c.ui.directory, parent);
+        assert!(c.ui.listing.error.is_empty());
+    }
+
+    #[test]
     fn go_to_dialog_displays_the_symlink_and_goes_up_to_the_physical_parent() {
         let tmp = tempfile::tempdir_in("/tmp").expect("tempdir");
         let dest = tmp.path().join("physical").join("destination");
@@ -2221,6 +2277,41 @@ mod controller_tests {
             dest.parent().unwrap().canonicalize().unwrap()
         );
         assert_eq!(c.selected().unwrap().file_name(), dest.file_name());
+    }
+
+    #[test]
+    fn idle_redraw_after_symlink_retarget_keeps_breadcrumb_with_listing() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let original = tmp.path().join("original");
+        let replacement = tmp.path().join("replacement");
+        let shortcut = tmp.path().join("shortcut");
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&replacement).unwrap();
+        std::fs::write(original.join("original-marker"), "").unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+        let mut c = Controller::open(shortcut.clone(), None).unwrap();
+        c.handle(Event::Resize(120, 24), 120, 24);
+        settle(&mut c);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains(&format!("Files  /  {}", shortcut.display())));
+        assert!(screen.contains("original-marker"));
+
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
+        c.handle(Event::Resize(124, 28), 124, 28);
+        terminal.backend_mut().resize(124, 28);
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let screen = terminal.backend().to_string();
+        let physical = original.canonicalize().unwrap();
+        assert!(
+            screen.contains(&format!("Files  /  {}", physical.display())),
+            "{screen}"
+        );
+        assert!(screen.contains("original-marker"), "{screen}");
     }
 
     #[test]
