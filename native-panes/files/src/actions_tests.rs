@@ -1419,6 +1419,53 @@ fn confirmed_unlink_restores_rival_claimed_after_check() -> Result<(), Box<dyn s
     assert_eq!(read(&file)?, b"replacement");
     Ok(())
 }
+
+#[test]
+fn delete_live_socket() -> Result<(), Box<dyn std::error::Error>> {
+    let src = tempfile::tempdir_in("/tmp")?;
+    let socket = src.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    remove(&socket)?;
+    assert!(!socket.exists());
+    Ok(())
+}
+
+#[test]
+fn delete_unreadable_file_and_tree_with_unreadable_hardlinks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let src = dir()?;
+    let file = src.path().join("unreadable");
+    write(&file, b"owned")?;
+    let tree = src.path().join("tree");
+    std::fs::create_dir(&tree)?;
+    std::fs::hard_link(&file, tree.join("a"))?;
+    std::fs::hard_link(&file, tree.join("b"))?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0))?;
+    remove(&file)?;
+    assert!(!file.exists());
+    remove(&tree)?;
+    assert!(!tree.exists());
+    Ok(())
+}
+
+#[test]
+fn confirmed_socket_removal_does_not_unlink_replacement_symlink()
+-> Result<(), Box<dyn std::error::Error>> {
+    let src = tempfile::tempdir_in("/tmp")?;
+    let socket = src.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let target = src.path().join("target");
+    write(&target, b"unrelated")?;
+    crate::actions::BEFORE_CLAIM.set(Some(Box::new(|path| {
+        std::fs::rename(path, path.with_file_name("original")).unwrap();
+        std::os::unix::fs::symlink("target", path).unwrap();
+    })));
+    let error = remove(&socket).unwrap_err();
+    assert!(error.contains("Source changed:"), "{error}");
+    assert_eq!(std::fs::read_link(&socket)?, Path::new("target"));
+    assert_eq!(read(&target)?, b"unrelated");
+    Ok(())
+}
 #[test]
 fn late_regular_file_wins_publish_race() -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
