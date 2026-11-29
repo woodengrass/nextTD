@@ -2161,7 +2161,7 @@ mod controller_tests {
     }
 
     #[test]
-    fn go_to_dialog_displays_the_symlink_and_goes_up_to_its_parent() {
+    fn go_to_dialog_displays_the_symlink_and_goes_up_to_the_physical_parent() {
         let tmp = tempfile::tempdir_in("/tmp").expect("tempdir");
         let dest = tmp.path().join("physical").join("destination");
         let link = tmp.path().join("shortcut");
@@ -2200,8 +2200,59 @@ mod controller_tests {
 
         c.handle(key(K::Backspace, M::empty()), 120, 24);
         settle(&mut c);
-        assert_eq!(c.ui.directory, tmp.path());
-        assert_eq!(c.selected().unwrap().file_name(), link.file_name());
+        assert_eq!(c.ui.directory, dest.parent().unwrap().canonicalize().unwrap());
+        assert_eq!(c.selected().unwrap().file_name(), dest.file_name());
+    }
+
+    #[test]
+    fn entering_child_after_breadcrumb_retarget_displays_the_opened_tree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let original = tmp.path().join("original");
+        let replacement = tmp.path().join("replacement");
+        let shortcut = tmp.path().join("shortcut");
+        for tree in [&original, &replacement] {
+            std::fs::create_dir_all(tree.join("child")).unwrap();
+        }
+        std::fs::write(original.join("child/original-marker"), "").unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+        let mut c = Controller::open(shortcut.clone(), None).unwrap();
+        settle(&mut c);
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
+
+        c.handle(key(K::Enter, M::empty()), 120, 24);
+        settle(&mut c);
+
+        let opened = original.join("child").canonicalize().unwrap();
+        assert_eq!(c.working_directory, opened);
+        assert_eq!(c.ui.directory, opened);
+        assert_eq!(c.selected(), Some(opened.join("original-marker")));
+    }
+
+    #[test]
+    fn folder_pane_current_row_cannot_follow_a_retargeted_breadcrumb() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let original = tmp.path().join("original");
+        let replacement = tmp.path().join("replacement");
+        let shortcut = tmp.path().join("shortcut");
+        for tree in [&original, &replacement] {
+            std::fs::create_dir(tree).unwrap();
+        }
+        std::fs::write(original.join("original-marker"), "").unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+        let mut c = Controller::open(shortcut.clone(), None).unwrap();
+        settle(&mut c);
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
+
+        c.ui.focus = Focus::Folders;
+        c.handle(key(K::Enter, M::empty()), 120, 24);
+        settle(&mut c);
+
+        let opened = original.canonicalize().unwrap();
+        assert_eq!(c.working_directory, opened);
+        assert_eq!(c.ui.directory, opened);
+        assert_eq!(c.selected(), Some(opened.join("original-marker")));
     }
 
     #[test]
