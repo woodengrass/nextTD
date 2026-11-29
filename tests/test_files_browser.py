@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import select
 import signal
 import subprocess
@@ -116,6 +117,17 @@ def test_actions_and_symlink_preview_visibly_distinguish_raw_names(tmp_path: Pat
 def wait_for_input_poll(pid: int) -> None:
     # The rendered frame alone does not establish that the input read has begun.
     deadline = time.monotonic() + 2
+    if sys.platform == "darwin":
+        # ps does not expose the kernel wait channel, even per thread.
+        # A zero-duration sample takes one stack snapshot without waiting a second.
+        while time.monotonic() < deadline:
+            sample = subprocess.run(
+                ["/usr/bin/sample", str(pid), "0", "-file", "/dev/stdout"],
+                capture_output=True, text=True, check=True, timeout=2,
+            )
+            if re.search(r"\bkevent(?:64)?\s+\(in libsystem_kernel\.dylib\)", sample.stdout):
+                return
+        pytest.fail("event reader never entered kevent")
     while time.monotonic() < deadline:
         for path in Path(f"/proc/{pid}/task").glob("*/wchan"):
             try:
@@ -143,8 +155,6 @@ def test_signal_with_live_pty_restores_terminal(tmp_path: Path, signum: signal.S
     import termios
 
     (tmp_path / "signal-ready").touch()
-    if sys.platform == "darwin":
-        (tmp_path / ".input-ready").touch()
     master, slave = os.openpty()
     termios.tcsetwinsize(slave, (24, 100))
 
@@ -163,11 +173,7 @@ def test_signal_with_live_pty_restores_terminal(tmp_path: Path, signum: signal.S
         )
         output = see(master, b"signal-ready")
         assert b"\x1b[?1049h" in output
-        if sys.platform == "darwin":
-            os.write(master, b".")
-            see(master, b".input-ready")  # A repaint proves the input reader processed a key.
-        else:
-            wait_for_input_poll(proc.pid)
+        wait_for_input_poll(proc.pid)
         proc.send_signal(signum)
         see(master, b"\x1b[?1049l")
         assert proc.wait(timeout=2) == 0
@@ -197,8 +203,6 @@ def test_master_hangup_exits_during_event_read(tmp_path: Path, operation: str) -
     dest = tmp_path / "z-destination"
     dest.mkdir()
     directory = tmp_path if operation == "copying" else source
-    if sys.platform == "darwin" and operation != "copying":
-        (directory / ".input-ready").touch()
     master, slave = os.openpty()
     termios.tcsetwinsize(slave, (24, 100))
 
@@ -215,9 +219,6 @@ def test_master_hangup_exits_during_event_read(tmp_path: Path, operation: str) -
         )
         copying = operation == "copying"
         see(master, b"z-destination" if copying else b"ready-file")
-        if sys.platform == "darwin" and not copying:
-            os.write(master, b".")
-            see(master, b".input-ready")
         if copying:
             os.write(master, b"yj\r")
             see(master, b"Empty folder")
@@ -225,8 +226,7 @@ def test_master_hangup_exits_during_event_read(tmp_path: Path, operation: str) -
             deadline = time.monotonic() + 3
             while not any(dest.iterdir()):
                 assert time.monotonic() < deadline, "copy never started"
-        if sys.platform != "darwin":
-            wait_for_input_poll(proc.pid)
+        wait_for_input_poll(proc.pid)
         if copying:
             assert not (dest / "source/ready-file").exists(), "transfer already finished"
         os.close(master)
