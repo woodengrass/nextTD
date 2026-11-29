@@ -1,5 +1,10 @@
 use super::{App, Focus, Section};
 use crate::preferences::{self, Appearance, IconMode};
+use crate::ui::{Hit, Targets};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::{collections::BTreeSet, sync::mpsc};
 
 fn general_app(root: &std::path::Path) -> App {
@@ -66,4 +71,64 @@ fn changing_provider_preserves_the_latest_saved_style() {
     let saved = preferences::appearance(dir.path()).unwrap();
     assert_eq!(saved.provider_id.as_deref(), Some("icons"));
     assert_eq!(saved.icon_mode, IconMode::Codicons);
+}
+
+fn settings_frame(app: &mut App, width: u16, height: u16) -> (Buffer, Targets) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut targets = Targets(Vec::new());
+    let frame = terminal
+        .draw(|frame| targets = crate::ui::draw(frame, app))
+        .unwrap();
+    (frame.buffer.clone(), targets)
+}
+
+#[test]
+fn provider_choices_open_in_place_under_the_provider_control() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height) in [(98, 34), (44, 22)] {
+        let mut app = general_app(dir.path());
+        let (_, targets) = settings_frame(&mut app, width, height);
+        crate::input::handle(
+            &mut app,
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &targets,
+        );
+        let (buffer, targets) = settings_frame(&mut app, width, height);
+        let first_option: String = (2..16).map(|x| buffer[(x, 10)].symbol()).collect();
+        assert!(
+            first_option.contains("None (text)")
+                && matches!(targets.at(2, 10), Some(Hit::Choice(0))),
+            "expected a visible, clickable Provider choice directly below the value; saw {first_option:?} at width {width}"
+        );
+    }
+}
+
+#[test]
+fn clicking_provider_does_not_draw_or_target_editor_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    let (_, mut targets) = settings_frame(&mut app, 98, 34);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 10,
+                row: 9,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        let (buffer, next_targets) = settings_frame(&mut app, 98, 34);
+        let left_editor_edge: String = (2..12).map(|x| buffer[(x, 19)].symbol()).collect();
+        assert!(
+            !left_editor_edge.contains("Neovim")
+                && !matches!(next_targets.at(3, 19), Some(Hit::Choice(_))),
+            "{kind:?} on Provider leaked an Editor option: {left_editor_edge:?}"
+        );
+        targets = next_targets;
+    }
 }
