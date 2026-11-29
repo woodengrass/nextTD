@@ -47,46 +47,6 @@ need_arg() {
   (($# >= 2)) && [[ -n "$2" ]] || fail "$1 needs a value (see --help)"
 }
 
-# Settings directory as native-manager/src/state_dir.rs resolves it for an
-# installed binary.
-state_dir() {
-  local dir checkout marker
-  if [[ "${TDNEXT_STATE_DIR+x}" ]]; then
-    dir="${TDNEXT_STATE_DIR:-.}"
-    case "$dir" in
-      "~") dir="$HOME" ;;
-      "~/"*)
-        dir="${dir:2}"
-        while [[ "$dir" = /* ]]; do dir="${dir:1}"; done
-        dir="$HOME/$dir"
-        ;;
-    esac
-    realpath -m -- "$dir"
-    return
-  fi
-  checkout="$(realpath -m -- "$DEST/releases")"
-  while :; do
-    marker="${checkout%/}/pyproject.toml"
-    if [[ -f "$marker" && -d "${checkout%/}/src/tdnext" ]]; then
-      if grep -Fq 'terminal-desktop-next' "$marker"; then
-        realpath -m -- "${checkout%/}/state"
-        return
-      elif (($? != 1)); then
-        fail "cannot read $marker"
-      fi
-    fi
-    [[ "$checkout" = / ]] && break
-    checkout="${checkout%/*}"
-    checkout="${checkout:-/}"
-  done
-  if [[ "${XDG_DATA_HOME:-}" = /* ]]; then
-    dir="$XDG_DATA_HOME/tdnext"
-  else
-    dir="$HOME/.local/share/tdnext"
-  fi
-  realpath -m -- "$dir"
-}
-
 # The whole script is one function so a piped or partly downloaded script
 # never runs a prefix of itself.
 main() {
@@ -111,7 +71,7 @@ main() {
   case "$PLATFORM" in
     Linux:x86_64)
       ASSET="tdnext-linux-x86_64.tar.gz"
-      platform_tools=(sha256sum realpath)
+      platform_tools=(sha256sum)
       ;;
     Darwin:arm64)
       ASSET="tdnext-macos-arm64.tar.gz"
@@ -124,14 +84,6 @@ main() {
   done
   DEST="${DEST:-$HOME/.local/opt/tdnext}"
   BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
-  # The macOS activator checks filesystem identity before it writes to DEST.
-  if [[ "$PLATFORM" = Linux:x86_64 ]]; then
-    STATE="$(state_dir)"
-    DEST_ABS="$(realpath -m -- "$DEST")"
-    if [[ "${DEST_ABS%/}/" = "${STATE%/}/"* || "${STATE%/}/" = "${DEST_ABS%/}/"* ]]; then
-      fail "--dest $DEST_ABS overlaps the settings directory $STATE; choose another --dest"
-    fi
-  fi
   if [[ -z "$BASE_URL" ]]; then
     if [[ "$VERSION" = latest ]]; then
       BASE_URL="https://github.com/$REPO/releases/latest/download"
