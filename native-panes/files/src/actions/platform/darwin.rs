@@ -1,17 +1,25 @@
-use super::super::{Identity, NAME_ERROR, changed, same_entry};
+use super::super::{Identity, NAME_ERROR, changed, mount, parent_dir, same_entry};
 use super::{copy_access, fd_metadata, open_dir_nofollow, remove_error};
 use rustix::{
     fd::AsFd,
     fs::{Access, AtFlags, Mode, OFlags},
+    io::Errno,
 };
 use std::{
     ffi::OsStr,
     fs::{File, Metadata},
-    os::unix::fs::MetadataExt as _,
+    os::{
+        macos::fs::MetadataExt as _,
+        unix::fs::{FileTypeExt as _, MetadataExt as _},
+    },
     path::{Path, PathBuf},
 };
 
 pub(in crate::actions) fn pin(path: &Path) -> Result<File, String> {
+    open_pin(path).map_err(|e| e.to_string())
+}
+
+fn open_pin(path: &Path) -> Result<File, Errno> {
     rustix::fs::open(
         path,
         OFlags::from_bits_retain(libc::O_EVTONLY as _)
@@ -21,7 +29,102 @@ pub(in crate::actions) fn pin(path: &Path) -> Result<File, String> {
         Mode::empty(),
     )
     .map(Into::into)
-    .map_err(|e| e.to_string())
+}
+
+pub(in crate::actions) enum ConfirmedPin {
+    Inode(File),
+    Parent(File),
+}
+
+pub(in crate::actions) fn confirm_pin(path: &Path) -> Result<(ConfirmedPin, Metadata), String> {
+    match open_pin(path) {
+        Ok(held) => {
+            let metadata = fd_metadata(&held)?;
+            Ok((ConfirmedPin::Inode(held), metadata))
+        }
+        Err(error) => {
+            let parent = parent_dir(path)?;
+            let name = path.file_name().ok_or(NAME_ERROR)?;
+            let metadata = std::fs::symlink_metadata(dir_path(&parent)?.join(name))
+                .map_err(|e| e.to_string())?;
+            if !can_remove_without_pin(error, &metadata) {
+                return Err(error.to_string());
+            }
+            check_unpinned_mount(&parent, path)?;
+            verify_unpinned_at(&parent, name, &metadata, metadata.nlink(), false, path)?;
+            Ok((ConfirmedPin::Parent(parent), metadata))
+        }
+    }
+}
+
+pub(in crate::actions) fn verify_confirmation(
+    held: &ConfirmedPin,
+    parent: &File,
+    expected: &Metadata,
+    path: &Path,
+) -> Result<(), String> {
+    let same = match held {
+        ConfirmedPin::Inode(held) => same_entry(&fd_metadata(held)?, expected),
+        ConfirmedPin::Parent(held) => {
+            Identity::from(&fd_metadata(held)?) == Identity::from(&fd_metadata(parent)?)
+                && mount(held)? == mount(parent)?
+        }
+    };
+    if same { Ok(()) } else { Err(changed(path)) }
+}
+
+fn can_remove_without_pin(error: Errno, metadata: &Metadata) -> bool {
+    (error == Errno::ACCESS && metadata.is_file())
+        || (matches!(error, Errno::OPNOTSUPP | Errno::NOTSUP) && metadata.file_type().is_socket())
+}
+
+pub(in crate::actions) fn pin_for_removal(
+    path: &Path,
+    metadata: &Metadata,
+) -> Result<Option<File>, String> {
+    match open_pin(path) {
+        Ok(held) => Ok(Some(held)),
+        Err(error) if can_remove_without_pin(error, metadata) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(in crate::actions) fn check_unpinned_mount(parent: &File, path: &Path) -> Result<(), String> {
+    let name = path.file_name().ok_or(NAME_ERROR)?;
+    if tdnext_darwin_acl::same_filesystem_at(parent, name)
+        .map_err(|e| format!("Cannot verify mount ID: {e}"))?
+    {
+        Ok(())
+    } else {
+        Err(super::super::mount_point(path))
+    }
+}
+
+// See native-panes/files/darwin-copy-metadata.adr.md for the vnode and race limits.
+pub(in crate::actions) fn verify_unpinned_at(
+    parent: &File,
+    name: &OsStr,
+    expected: &Metadata,
+    expected_links: u64,
+    ctime_changed: bool,
+    path: &Path,
+) -> Result<(), String> {
+    let st =
+        rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|e| e.to_string())?;
+    if st.st_dev as u64 != expected.dev()
+        || st.st_ino != expected.ino()
+        || u32::from(st.st_mode) != expected.mode()
+        || st.st_size as u64 != expected.len()
+        || u64::from(st.st_nlink) != expected_links
+        || (st.st_birthtime, st.st_birthtime_nsec)
+            != (expected.st_birthtime(), expected.st_birthtime_nsec())
+        || (st.st_mtime, st.st_mtime_nsec) != (expected.mtime(), expected.mtime_nsec())
+        || (!ctime_changed
+            && (st.st_ctime, st.st_ctime_nsec) != (expected.ctime(), expected.ctime_nsec()))
+    {
+        return Err(changed(path));
+    }
+    Ok(())
 }
 
 pub(in crate::actions) fn dir_path(dir: &File) -> Result<PathBuf, String> {

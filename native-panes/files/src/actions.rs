@@ -69,9 +69,10 @@ mod platform;
 pub(crate) use platform::TEST_SOURCE_GROUP;
 pub(crate) use platform::create_private_file;
 use platform::{
-    MountId, authorize_directory_removal, authorize_removal, check_copy_volume, copy_access,
-    copy_symlink_access, create_private_dir_at, create_staging, dir_path, fd_metadata, mount_id,
-    open_dir_nofollow, pin,
+    ConfirmedPin, MountId, authorize_directory_removal, authorize_removal, check_copy_volume,
+    check_unpinned_mount, confirm_pin, copy_access, copy_symlink_access, create_private_dir_at,
+    create_staging, dir_path, fd_metadata, mount_id, open_dir_nofollow, pin, pin_for_removal,
+    verify_confirmation, verify_unpinned_at,
 };
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -268,12 +269,25 @@ pub(crate) fn mount(dir: &std::fs::File) -> Result<(u64, Option<MountId>), Strin
 }
 fn check_mount(parent: &std::fs::File, child: &std::fs::File, path: &Path) -> Result<(), String> {
     if mount(parent)? != mount(child)? {
-        Err(format!(
-            "Cannot remove mount point: {}",
-            crate::data::single_line(path)
-        ))
+        Err(mount_point(path))
     } else {
         Ok(())
+    }
+}
+fn mount_point(path: &Path) -> String {
+    format!(
+        "Cannot remove mount point: {}",
+        crate::data::single_line(path)
+    )
+}
+fn check_removal_mount(
+    parent: &std::fs::File,
+    child: Option<&std::fs::File>,
+    path: &Path,
+) -> Result<(), String> {
+    match child {
+        Some(child) => check_mount(parent, child, path),
+        None => check_unpinned_mount(parent, path),
     }
 }
 pub(crate) fn checked_dir(
@@ -306,7 +320,8 @@ fn scan_removal(parent: &std::fs::File, path: &Path) -> Result<CopiedEntry, Stri
             )?);
         }
     } else {
-        check_mount(parent, &pin(&dir_path(parent)?.join(name))?, path)?;
+        let held = pin_for_removal(&dir_path(parent)?.join(name), &metadata)?;
+        check_removal_mount(parent, held.as_ref(), path)?;
     }
     Ok(CopiedEntry {
         path: path.to_owned(),
@@ -315,17 +330,12 @@ fn scan_removal(parent: &std::fs::File, path: &Path) -> Result<CopiedEntry, Stri
     })
 }
 pub struct Confirmed {
-    // Pin the inode for the lifetime of the dialog, including on filesystems
-    // that do not have birth times or have coarse timestamp resolution.
-    held: std::fs::File,
+    held: ConfirmedPin,
     metadata: std::fs::Metadata,
 }
 pub fn confirm(path: &Path) -> Result<Confirmed, String> {
-    let held = pin(path)?;
-    Ok(Confirmed {
-        metadata: fd_metadata(&held)?,
-        held,
-    })
+    let (held, metadata) = confirm_pin(path)?;
+    Ok(Confirmed { held, metadata })
 }
 pub fn remove_confirmed(src: &Path, confirmed: Confirmed) -> Result<(), String> {
     let parent = parent_dir(src)?;
@@ -336,11 +346,10 @@ pub fn remove_confirmed(src: &Path, confirmed: Confirmed) -> Result<(), String> 
         return Err(changed(src));
     }
     let tree = scan_removal(&parent, src)?;
-    if !same_entry(&tree.metadata, &confirmed.metadata)
-        || !same_entry(&fd_metadata(&confirmed.held)?, &confirmed.metadata)
-    {
+    if !same_entry(&tree.metadata, &confirmed.metadata) {
         return Err(changed(src));
     }
+    verify_confirmation(&confirmed.held, &parent, &confirmed.metadata, src)?;
     unlink_tree(&parent, &tree, &mut HashMap::new(), None)
 }
 fn changed(path: &Path) -> String {
@@ -447,24 +456,48 @@ fn cleanup_if(
     unlink_tree(&parent, entry, &mut HashMap::new(), Some(&before_unlink))
 }
 type CheckPublished<'a> = dyn Fn(&CopiedEntry) -> Result<(), String> + 'a;
+struct RemovedLink {
+    metadata: std::fs::Metadata,
+    // Without an inode descriptor we can predict the remaining link count
+    // but cannot observe the ctime after unlink.
+    unpinned_links: Option<u64>,
+}
 fn unlink_tree(
     parent: &std::fs::File,
     entry: &CopiedEntry,
-    links: &mut HashMap<(u64, u64), std::fs::Metadata>,
+    links: &mut HashMap<(u64, u64), RemovedLink>,
     check: Option<&CheckPublished<'_>>,
 ) -> Result<(), String> {
     if let Some(check) = check {
         check(entry)?;
     }
-    let path = dir_path(parent)?.join(entry.path.file_name().ok_or(NAME_ERROR)?);
+    let name = entry.path.file_name().ok_or(NAME_ERROR)?;
+    let path = dir_path(parent)?.join(name);
     let key = (entry.metadata.dev(), entry.metadata.ino());
-    let expected = links.get(&key).unwrap_or(&entry.metadata).clone();
-    let held = pin(&path)?;
-    if !same_entry(&fd_metadata(&held)?, &expected) {
+    let previous = links.get(&key);
+    let expected = previous
+        .map_or(&entry.metadata, |link| &link.metadata)
+        .clone();
+    let held = pin_for_removal(&path, &expected)?;
+    if let Some(held) = &held
+        && !same_entry(&fd_metadata(held)?, &expected)
+    {
         return Err(changed(&entry.path));
     }
     authorize_removal(parent, &entry.path, &expected)?;
-    check_mount(parent, &held, &entry.path)?;
+    check_removal_mount(parent, held.as_ref(), &entry.path)?;
+    let unpinned_links = previous.and_then(|link| link.unpinned_links);
+    let expected_links = unpinned_links.unwrap_or_else(|| expected.nlink());
+    if held.is_none() {
+        verify_unpinned_at(
+            parent,
+            name,
+            &expected,
+            expected_links,
+            unpinned_links.is_some(),
+            &entry.path,
+        )?;
+    }
     #[cfg(test)]
     if let Some(hook) = BEFORE_CLAIM.take() {
         hook(&path);
@@ -522,20 +555,38 @@ fn unlink_tree(
         .map_err(|e| e.to_string())?;
     let slot = claim.path();
     let result = (|| {
-        let actual = std::fs::symlink_metadata(slot).map_err(|e| e.to_string())?;
-        // Rename itself updates ctime. Compare to the still-open inode after
-        // the rename, and to the pre-rename snapshot for the stable fields.
-        if !same_entry(&actual, &fd_metadata(&held)?)
-            || actual.mode() != expected.mode()
-            || actual.len() != expected.len()
-            || (actual.mtime(), actual.mtime_nsec()) != (expected.mtime(), expected.mtime_nsec())
-        {
-            return Err(changed(&entry.path));
+        if let Some(held) = &held {
+            let actual = std::fs::symlink_metadata(slot).map_err(|e| e.to_string())?;
+            // The rename updates ctime, so compare against the still-open
+            // inode for ctime and the old snapshot for the stable fields.
+            if !same_entry(&actual, &fd_metadata(held)?)
+                || actual.mode() != expected.mode()
+                || actual.len() != expected.len()
+                || (actual.mtime(), actual.mtime_nsec())
+                    != (expected.mtime(), expected.mtime_nsec())
+            {
+                return Err(changed(&entry.path));
+            }
         }
         if let Some(check) = check {
             check(entry)?;
         }
-        std::fs::remove_file(slot).map_err(|e| e.to_string())
+        if held.is_some() {
+            std::fs::remove_file(slot).map_err(|e| e.to_string())?;
+        } else {
+            let slot_name = slot.file_name().ok_or(NAME_ERROR)?;
+            verify_unpinned_at(
+                parent,
+                slot_name,
+                &expected,
+                expected_links,
+                true,
+                &entry.path,
+            )?;
+            rustix::fs::unlinkat(parent, slot_name, rustix::fs::AtFlags::empty())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     })();
     if let Err(e) = result {
         return match rename_noreplace(slot, &path) {
@@ -556,16 +607,27 @@ fn unlink_tree(
     if let Some(stop) = AFTER_UNLINK.take() {
         stop(&path);
     }
-    if expected.nlink() > 1 {
-        let after = fd_metadata(&held)?;
-        if after.nlink() + 1 != expected.nlink()
-            || after.mode() != expected.mode()
-            || after.len() != expected.len()
-            || (after.mtime(), after.mtime_nsec()) != (expected.mtime(), expected.mtime_nsec())
-        {
-            return Err(changed(&entry.path));
-        }
-        links.insert(key, after);
+    if expected_links > 1 {
+        let link = if let Some(held) = &held {
+            let after = fd_metadata(held)?;
+            if after.nlink() + 1 != expected_links
+                || after.mode() != expected.mode()
+                || after.len() != expected.len()
+                || (after.mtime(), after.mtime_nsec()) != (expected.mtime(), expected.mtime_nsec())
+            {
+                return Err(changed(&entry.path));
+            }
+            RemovedLink {
+                metadata: after,
+                unpinned_links: None,
+            }
+        } else {
+            RemovedLink {
+                metadata: expected,
+                unpinned_links: Some(expected_links - 1),
+            }
+        };
+        links.insert(key, link);
     }
     Ok(())
 }

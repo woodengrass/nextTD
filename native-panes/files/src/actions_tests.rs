@@ -1440,7 +1440,7 @@ fn delete_unreadable_file_and_tree_with_unreadable_hardlinks()
     std::fs::create_dir(&tree)?;
     std::fs::hard_link(&file, tree.join("a"))?;
     std::fs::hard_link(&file, tree.join("b"))?;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0))?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))?;
     remove(&file)?;
     assert!(!file.exists());
     remove(&tree)?;

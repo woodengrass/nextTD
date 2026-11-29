@@ -1,4 +1,5 @@
-use super::super::Identity;
+use super::super::{Identity, changed, same_entry};
+use super::fd_metadata;
 use rustix::{
     fd::AsFd,
     fs::{AtFlags, Mode, OFlags, StatxFlags, statx},
@@ -19,6 +20,49 @@ pub(in crate::actions) fn pin(path: &Path) -> Result<File, String> {
     )
     .map(Into::into)
     .map_err(|e| e.to_string())
+}
+
+pub(in crate::actions) type ConfirmedPin = File;
+
+pub(in crate::actions) fn confirm_pin(path: &Path) -> Result<(ConfirmedPin, Metadata), String> {
+    let held = pin(path)?;
+    let metadata = fd_metadata(&held)?;
+    Ok((held, metadata))
+}
+
+pub(in crate::actions) fn verify_confirmation(
+    held: &ConfirmedPin,
+    _: &File,
+    expected: &Metadata,
+    path: &Path,
+) -> Result<(), String> {
+    if same_entry(&fd_metadata(held)?, expected) {
+        Ok(())
+    } else {
+        Err(changed(path))
+    }
+}
+
+pub(in crate::actions) fn pin_for_removal(
+    path: &Path,
+    _: &Metadata,
+) -> Result<Option<File>, String> {
+    pin(path).map(Some)
+}
+
+pub(in crate::actions) fn check_unpinned_mount(_: &File, path: &Path) -> Result<(), String> {
+    Err(changed(path))
+}
+
+pub(in crate::actions) fn verify_unpinned_at(
+    _: &File,
+    _: &OsStr,
+    _: &Metadata,
+    _: u64,
+    _: bool,
+    path: &Path,
+) -> Result<(), String> {
+    Err(changed(path))
 }
 
 pub(in crate::actions) fn dir_path(dir: &File) -> Result<PathBuf, String> {

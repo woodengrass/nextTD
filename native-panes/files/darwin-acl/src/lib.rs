@@ -1,6 +1,6 @@
 //! Darwin extended ACLs are opaque, ordered objects, separate from xattrs.
 //! Keep the native representation (including ACL-wide inheritance flags).
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, OsStr, c_char, c_int, c_ulong, c_void};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -18,6 +18,21 @@ unsafe extern "C" {
     fn filesec_free(sec: *mut c_void);
     fn filesec_set_property(sec: *mut c_void, property: c_int, value: *const c_void) -> c_int;
     fn mkdirx_np(path: *const c_char, sec: *mut c_void) -> c_int;
+    fn fgetattrlist(
+        fd: c_int,
+        attrs: *mut AttrList,
+        buffer: *mut c_void,
+        size: usize,
+        options: u32,
+    ) -> c_int;
+    fn getattrlistat(
+        fd: c_int,
+        name: *const c_char,
+        attrs: *mut AttrList,
+        buffer: *mut c_void,
+        size: usize,
+        options: c_ulong,
+    ) -> c_int;
 }
 
 pub struct Acl(NonNull<c_void>);
@@ -90,4 +105,57 @@ pub fn mkdir_private(path: &Path) -> io::Result<()> {
         filesec_free(sec.as_ptr());
         result
     }
+}
+
+#[repr(C)]
+struct AttrList {
+    count: u16,
+    reserved: u16,
+    common: u32,
+    volume: u32,
+    directory: u32,
+    file: u32,
+    fork: u32,
+}
+
+/// Compare the filesystem IDs of a directory and an entry without opening the
+/// entry or following a symlink. The kernel returns a length followed by fsid_t.
+pub fn same_filesystem_at(dir: impl AsFd, name: &OsStr) -> io::Result<bool> {
+    const ATTR_BIT_MAP_COUNT: u16 = 5;
+    const ATTR_CMN_FSID: u32 = 0x0000_0004;
+    const FSOPT_NOFOLLOW: c_ulong = 1;
+    let name = CString::new(name.as_bytes())?;
+    let fd = dir.as_fd();
+    let mut attrs = AttrList {
+        count: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        common: ATTR_CMN_FSID,
+        volume: 0,
+        directory: 0,
+        file: 0,
+        fork: 0,
+    };
+    let mut parent = [0u32; 3];
+    let mut entry = [0u32; 3];
+    let size = std::mem::size_of_val(&parent);
+    // Both calls borrow the same open directory and write to separate
+    // initialized buffers with space for the requested attribute.
+    unsafe {
+        if fgetattrlist(fd.as_raw_fd(), &mut attrs, parent.as_mut_ptr().cast(), size, 0) == -1
+            || getattrlistat(
+                fd.as_raw_fd(),
+                name.as_ptr(),
+                &mut attrs,
+                entry.as_mut_ptr().cast(),
+                size,
+                FSOPT_NOFOLLOW,
+            ) == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    if parent[0] as usize != size || entry[0] as usize != size {
+        return Err(io::Error::other("Filesystem ID unavailable"));
+    }
+    Ok(parent == entry)
 }

@@ -10,8 +10,9 @@ mod imp;
 #[cfg(test)]
 pub(super) use imp::visible_path;
 pub(super) use imp::{
-    MountId, authorize_directory_removal, check_copy_volume, copy_symlink_access, create_staging,
-    dir_path, mount_id, pin,
+    ConfirmedPin, MountId, authorize_directory_removal, check_copy_volume, check_unpinned_mount,
+    confirm_pin, copy_symlink_access, create_staging, dir_path, mount_id, pin, pin_for_removal,
+    verify_confirmation, verify_unpinned_at,
 };
 use imp::{copy_acl, is_acl_xattr};
 
