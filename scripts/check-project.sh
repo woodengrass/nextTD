@@ -183,6 +183,10 @@ fi
 test -x "${VENV}/bin/python" || { step "creating project-local env"; uv venv; }
 uv sync --locked
 
+CURRENT="check Files platform selectors"
+step "${CURRENT}"
+uv run python scripts/check-files-platform.py
+
 # 3. Rust crate discovery: launcher plus every shipped native pane.
 CURRENT="discover Rust crates"
 step "${CURRENT}"
