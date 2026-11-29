@@ -9,11 +9,13 @@ their processes and geometry across Settings navigation, and the unbound
 """
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import TypedDict
 
 from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
-from native_processes import tagged_processes
+from native_processes import process_arguments, tagged_processes
 from native_session import NativeSession, wait_for
 
 
@@ -42,16 +44,20 @@ def tiles(session: NativeSession) -> dict[int, Tile]:
     }
 
 
-def sleep_pids(session: NativeSession) -> list[int]:
-    marker = f"TDNEXT_TEST_SESSION={session.tmux_name}".encode()
-    found = []
-    for pid, environ, command in tagged_processes(session.tmux_name):
-        if marker not in environ:
-            continue
-        text = b" ".join(command)
-        if b"sleep" in text and b"1000" in text:
-            found.append(pid)
-    return sorted(found)
+# Darwin hides the environment of the system /bin/sleep from process inspection.
+SPLIT_COMMAND = (sys.executable, "-c", "import time; time.sleep(1000)")
+
+
+def split_pids(session: NativeSession) -> list[int]:
+    expected = list(map(os.fsencode, SPLIT_COMMAND))
+    return sorted(pid for pid, _, command in tagged_processes(session.tmux_name) if command == expected)
+
+
+def wait_for_monitor_tile(session: NativeSession) -> None:
+    pid = wait_for(session.btop_pid)
+    command, _ = process_arguments(pid)
+    btop = os.fsdecode(command[0])
+    wait_for(lambda: any(tile["cmd"] == btop for tile in tiles(session).values()))
 
 
 def files_tiles(session: NativeSession) -> dict[int, Tile]:
@@ -88,11 +94,11 @@ def test_user_splits_survive_settings_navigation(
     try:
         assert session.sessions() == {session.name}
         session.switch("Files")
-        session.action("new-pane", "--direction", "right", "--", "sleep", "1000")
+        session.action("new-pane", "--direction", "right", "--", *SPLIT_COMMAND)
         wait_for(lambda: len(files_tiles(session)) == 2 or None)
-        wait_for(lambda: any(tile["cmd"] == "/usr/bin/btop" for tile in tiles(session).values()) or None)
+        wait_for_monitor_tile(session)
         before = tiles(session)
-        pids_before = wait_for(lambda: sleep_pids(session) or None)
+        pids_before = wait_for(lambda: split_pids(session) or None)
         assert len(pids_before) == 1
         session.open_settings()
         session.back_to("Files")
@@ -101,7 +107,7 @@ def test_user_splits_survive_settings_navigation(
         for pane_id, geom in after.items():
             assert geom["cmd"] == before[pane_id]["cmd"], f"pane terminal_{pane_id} changed command"
             assert geom["tab"] == before[pane_id]["tab"], f"pane terminal_{pane_id} changed tab"
-        assert sleep_pids(session) == pids_before
+        assert split_pids(session) == pids_before
     finally:
         session.close()
 
@@ -115,20 +121,20 @@ def test_unbound_sidebar_key_leaves_layout_unchanged(
         session.switch("Files")
         content = content_pane(session, "Files")
         wait_for(lambda: content in session.action("list-clients"))
-        session.action("new-pane", "--direction", "right", "--", "sleep", "1000")
+        session.action("new-pane", "--direction", "right", "--", *SPLIT_COMMAND)
         wait_for(lambda: len(files_tiles(session)) == 2 or None)
-        wait_for(lambda: any(tile["cmd"] == "/usr/bin/btop" for tile in tiles(session).values()) or None)
+        wait_for_monitor_tile(session)
         before = tiles(session)
-        pids_before = wait_for(lambda: sleep_pids(session) or None)
+        pids_before = wait_for(lambda: split_pids(session) or None)
         session.send_key("F7")
         wait_for(lambda: session.active_tab() == session.tab_id("Files"))
         toggled = tiles(session)
         assert set(toggled) == set(before)
-        assert sleep_pids(session) == pids_before
+        assert split_pids(session) == pids_before
         session.send_key("F7")
         wait_for(lambda: session.active_tab() == session.tab_id("Files"))
         assert tiles(session) == before
-        assert sleep_pids(session) == pids_before
+        assert split_pids(session) == pids_before
         session.open_settings()
         session.back_to("Files")
     finally:
