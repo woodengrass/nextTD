@@ -104,23 +104,13 @@ if [[ -n "$DIGEST_FILE" ]]; then
 fi
 
 check_darwin_destination() {
-  local state
-  if [[ -n "${TDNEXT_STATE_DIR:-}" ]]; then
-    state="$TDNEXT_STATE_DIR"
-    # shellcheck disable=SC2088 # matching a literal leading ~ on purpose
-    [[ "$state" = "~" || "$state" = "~/"* ]] && state="$HOME${state:1}"
-  elif [[ "${XDG_DATA_HOME:-}" = /* ]]; then
-    state="$XDG_DATA_HOME/tdnext"
-  else
-    state="${HOME:-/root}/.local/share/tdnext"
-  fi
-  /usr/bin/perl -MCwd=getcwd -MEncode=decode -MErrno=ENOENT,ENOTDIR \
-    -MFile::Basename=dirname -MPOSIX -MUnicode::Normalize=NFD -e '
-    use feature "fc";
-
+  /usr/bin/perl -MCwd=getcwd -MErrno=ENOENT,ENOTDIR -MFile::Basename=dirname -e '
     sub resolve {
         my ($path) = @_;
-        $path = getcwd() . "/$path" unless $path =~ m{^/};
+        if ($path !~ m{^/}) {
+            my $cwd = getcwd() // die "cannot resolve the working directory: $!\n";
+            $path = "$cwd/$path";
+        }
         my @remaining = split m{/+}, $path;
         my @resolved;
         my $links = 0;
@@ -144,20 +134,41 @@ check_darwin_destination() {
             }
         }
 
-        # Compare existing directories by device/inode. Only the uncreated
-        # suffix needs name comparison under the parent filesystem rules.
         my @suffix;
         my $ancestor = "/" . join("/", @resolved);
         until (-d $ancestor) {
             unshift @suffix, pop @resolved;
             $ancestor = "/" . join("/", @resolved);
         }
-        if (@suffix) {
-            my $sensitive = POSIX::pathconf($ancestor, 11);  # Darwin _PC_CASE_SENSITIVE
-            die "pathconf $ancestor: $!\n" unless defined($sensitive) && $sensitive >= 0;
-            @suffix = map { NFD(fc(NFD(decode("UTF-8", $_)))) } @suffix unless $sensitive == 1;
+        return [$ancestor, \@suffix];
+    }
+
+    # Match native-manager/src/state_dir.rs for the executable being installed.
+    sub state_dir {
+        my ($dest) = @_;
+        my $home = $ENV{HOME} // "/root";
+        my $home_prefix = length($home) ? "$home/" : "";
+        if (exists $ENV{TDNEXT_STATE_DIR}) {
+            my $state = $ENV{TDNEXT_STATE_DIR};
+            return $home if $state eq "~";
+            $state =~ s{^~/+}{$home_prefix};
+            return $state;  # An empty or relative path resolves from cwd.
         }
-        return [$ancestor, join("", map { "$_/" } @suffix)];
+        my $dir = resolve("$dest/releases")->[0];
+        while (1) {
+            my $marker = "$dir/pyproject.toml";
+            if (-f $marker && -d "$dir/src/tdnext") {
+                open my $file, "<", $marker or die "open $marker: $!\n";
+                local $/;
+                my $contents = <$file>;
+                return "$dir/state" if defined($contents) && index($contents, "terminal-desktop-next") >= 0;
+            }
+            last if $dir eq "/";
+            $dir = dirname($dir);
+        }
+        my $xdg = $ENV{XDG_DATA_HOME} // "";
+        return "$xdg/tdnext" if $xdg =~ m{^/};
+        return "${home_prefix}.local/share/tdnext";
     }
 
     sub identity {
@@ -166,12 +177,27 @@ check_darwin_destination() {
         return "$entry[0]:$entry[1]";
     }
 
-    sub contains {
+    sub may_contain {
         my ($base, $path) = @_;
         my $base_id = identity($base->[0]);
         my $ancestor = $path->[0];
-        return index($path->[1], $base->[1]) == 0 if identity($ancestor) eq $base_id;
-        return 0 if length($base->[1]);
+        my ($prefix, $suffix) = ($base->[1], $path->[1]);
+        if (identity($ancestor) eq $base_id) {
+            return 0 if @$prefix > @$suffix;
+            # For missing entries only a distinct portable ASCII component
+            # proves disjointness. APFS Unicode lookup can differ from Perl
+            # case folding or normalization, even on case-sensitive volumes.
+            for my $i (0 .. $#$prefix) {
+                my ($left, $right) = ($prefix->[$i], $suffix->[$i]);
+                next unless $left =~ /\A[A-Za-z0-9._-]*[A-Za-z0-9_-]\z/
+                         && $right =~ /\A[A-Za-z0-9._-]*[A-Za-z0-9_-]\z/;
+                $left =~ tr/A-Z/a-z/;
+                $right =~ tr/A-Z/a-z/;
+                return 0 if $left ne $right;
+            }
+            return 1;
+        }
+        return 0 if @$prefix;
         while ($ancestor ne "/") {
             $ancestor = dirname($ancestor);
             return 1 if identity($ancestor) eq $base_id;
@@ -179,10 +205,13 @@ check_darwin_destination() {
         return 0;
     }
 
-    my ($dest, $state) = map { resolve($_) } @ARGV;
-    die "--dest $ARGV[0] overlaps the settings directory $ARGV[1]; choose another --dest\n"
-        if contains($dest, $state) || contains($state, $dest);
-  ' -- "$DEST" "$state"
+    my ($dest) = @ARGV;
+    my $state = state_dir($dest);
+    my ($dest_path, $state_path) = map { resolve($_) } ($dest, $state);
+    $state = getcwd() unless length($state);
+    die "--dest $dest potentially overlaps the settings directory $state; choose another --dest\n"
+        if may_contain($dest_path, $state_path) || may_contain($state_path, $dest_path);
+  ' -- "$DEST"
 }
 
 if [[ "$OS" = Darwin ]]; then

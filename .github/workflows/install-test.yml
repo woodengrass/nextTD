@@ -70,7 +70,7 @@ jobs:
           (
             cd "$HOME/cwd"
             if TDNEXT_STATE_DIR= bash /assets/install.sh --base-url file:///assets \
-                --dest programs >overlap.log 2>&1; then
+                --dest programs --bin-dir "$HOME/overlap-bin" >overlap.log 2>&1; then
               echo "installer accepted a destination inside the empty override's working directory" >&2
               exit 1
             fi

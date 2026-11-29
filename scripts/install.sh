@@ -50,12 +50,36 @@ need_arg() {
 # Settings directory as native-manager/src/state_dir.rs resolves it for an
 # installed binary.
 state_dir() {
-  local dir
-  if [[ -n "${TDNEXT_STATE_DIR:-}" ]]; then
-    dir="$TDNEXT_STATE_DIR"
-    # shellcheck disable=SC2088 # matching a literal leading ~ on purpose
-    [[ "$dir" = "~" || "$dir" = "~/"* ]] && dir="$HOME${dir:1}"
-  elif [[ "${XDG_DATA_HOME:-}" = /* ]]; then
+  local dir checkout marker
+  if [[ "${TDNEXT_STATE_DIR+x}" ]]; then
+    dir="${TDNEXT_STATE_DIR:-.}"
+    case "$dir" in
+      "~") dir="$HOME" ;;
+      "~/"*)
+        dir="${dir:2}"
+        while [[ "$dir" = /* ]]; do dir="${dir:1}"; done
+        dir="$HOME/$dir"
+        ;;
+    esac
+    realpath -m -- "$dir"
+    return
+  fi
+  checkout="$(realpath -m -- "$DEST/releases")"
+  while :; do
+    marker="${checkout%/}/pyproject.toml"
+    if [[ -f "$marker" && -d "${checkout%/}/src/tdnext" ]]; then
+      if grep -Fq 'terminal-desktop-next' "$marker"; then
+        realpath -m -- "${checkout%/}/state"
+        return
+      elif (($? != 1)); then
+        fail "cannot read $marker"
+      fi
+    fi
+    [[ "$checkout" = / ]] && break
+    checkout="${checkout%/*}"
+    checkout="${checkout:-/}"
+  done
+  if [[ "${XDG_DATA_HOME:-}" = /* ]]; then
     dir="$XDG_DATA_HOME/tdnext"
   else
     dir="$HOME/.local/share/tdnext"
