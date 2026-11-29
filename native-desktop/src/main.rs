@@ -5,7 +5,7 @@ mod render;
 
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -14,6 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use config::Config;
+use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
 #[derive(Debug, Parser)]
 #[command(about = "Standalone desktop for the patched tdnext Zellij core")]
@@ -160,13 +161,23 @@ fn main() -> ExitCode {
     let args = Args::parse();
     let result = if args.internal_empty_pane {
         (|| -> Result<ExitCode> {
+            let mut stdin = io::stdin().lock();
+            if stdin.is_terminal() {
+                // The empty pane discards input; its PTY should not display it either.
+                let mut termios = tcgetattr(&stdin).context("reading empty pane terminal modes")?;
+                termios
+                    .local_modes
+                    .remove(LocalModes::ECHO | LocalModes::ECHONL);
+                tcsetattr(&stdin, OptionalActions::Now, &termios)
+                    .context("disabling empty pane terminal echo")?;
+            }
             let mut stdout = io::stdout().lock();
             writeln!(
                 stdout,
                 "No views enabled. Enable a view and restart the desktop."
             )?;
             stdout.flush()?;
-            io::copy(&mut io::stdin().lock(), &mut io::sink())?;
+            io::copy(&mut stdin, &mut io::sink())?;
             Ok(ExitCode::SUCCESS)
         })()
     } else {
