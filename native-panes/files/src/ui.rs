@@ -5,11 +5,6 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Paragraph, Wrap},
 };
-use std::{
-    fs,
-    os::unix::fs::MetadataExt as _,
-    path::{Path, PathBuf},
-};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +46,6 @@ pub enum Hit {
     Submit,
 }
 pub struct Ui {
-    pub directory: PathBuf,
     pub listing: Listing,
     pub preview: Option<Preview>,
     pub row: usize,
@@ -147,7 +141,7 @@ impl TableScrollbar {
 pub fn table_scrollbar(ui: &Ui, w: u16, h: u16) -> Option<TableScrollbar> {
     let table = panes(w, h, ui)[1];
     let rows = table.height.saturating_sub(3);
-    let count = ui.listing.entries.len();
+    let count = ui.listing.entries().len();
     if table.width < 2 || rows == 0 || count <= usize::from(rows) {
         return None;
     }
@@ -274,27 +268,6 @@ fn modal(f: &mut Frame, d: &Dialog) {
         }
     }
 }
-fn breadcrumb(ui: &Ui) -> &Path {
-    let logical = &ui.directory;
-    let physical = &ui.listing.directory;
-    if logical == physical || physical.as_os_str().is_empty() {
-        return logical;
-    }
-    // A redraw can happen without a reload. Follow the logical spelling,
-    // but compare it to the physical directory without following a final link.
-    if fs::metadata(logical).is_ok_and(|logical| {
-        logical.is_dir()
-            && fs::symlink_metadata(physical).is_ok_and(|physical| {
-                physical.is_dir()
-                    && (logical.dev(), logical.ino()) == (physical.dev(), physical.ino())
-            })
-    }) {
-        logical
-    } else {
-        physical
-    }
-}
-
 pub fn draw(f: &mut Frame, ui: &Ui) {
     let a = f.area();
     f.render_widget(Block::default().style(style()), a);
@@ -302,7 +275,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f,
         inset(line(a, 1), 1),
         &ellipsis(
-            &format!("Files  /  {}", single_line(breadcrumb(ui))),
+            &format!("Files  /  {}", ui.listing.breadcrumb()),
             a.width.saturating_sub(2),
         ),
         style().bold(),
@@ -312,25 +285,26 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         heading(
             f,
             folders,
-            if ui.listing.neighbour_error.is_empty() {
+            if ui.listing.neighbour_error().is_empty() {
                 "FOLDERS"
             } else {
                 "FOLDERS (unavailable)"
             },
             ui.focus == Focus::Folders,
         );
-        let parent = usize::from(ui.listing.directory.parent().is_some());
+        let physical = ui.listing.directory().physical();
+        let parent = usize::from(physical.parent().is_some());
         for row in 0..folders.height.saturating_sub(2) {
             let i = ui.neighbour_top + usize::from(row);
             let label = if parent == 1 && i == 0 && !ui.loading {
                 "  ..  Parent".into()
             } else if let Some(p) = i
                 .checked_sub(parent)
-                .and_then(|i| ui.listing.neighbours.get(i))
+                .and_then(|i| ui.listing.neighbours().get(i))
             {
                 format!(
                     "{} {}",
-                    if p == &ui.listing.directory { ">" } else { " " },
+                    if p == physical { ">" } else { " " },
                     single_line(p.file_name().unwrap_or(p.as_os_str()))
                 )
             } else {
@@ -348,14 +322,14 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             )
         }
     }
-    let err = &ui.listing.error;
-    let empty = ui.listing.entries.is_empty();
+    let err = ui.listing.error();
+    let empty = ui.listing.entries().is_empty();
     if table.width > 0 {
         heading(
             f,
             table,
             &if !ui.loading && err.is_empty() {
-                format!("FILES  ·  {}", ui.listing.entries.len())
+                format!("FILES  ·  {}", ui.listing.entries().len())
             } else {
                 "FILES".into()
             },
@@ -374,7 +348,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         );
         for (n, e) in ui
             .listing
-            .entries
+            .entries()
             .iter()
             .skip(ui.top)
             .take(table.height.saturating_sub(3).into())
@@ -490,7 +464,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                 } else {
                     let name = ui
                         .listing
-                        .entries
+                        .entries()
                         .get(ui.row)
                         .and_then(|e| e.path.file_name())
                         .unwrap_or_default();
@@ -563,15 +537,15 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     }
     if table.contains(pt) && y >= table.y + 3 {
         let idx = ui.top + usize::from(y - table.y - 3);
-        if idx < ui.listing.entries.len() {
+        if idx < ui.listing.entries().len() {
             return Hit::Table(idx);
         }
     }
     if folder.contains(pt) && y >= folder.y + 2 {
         let idx = ui.neighbour_top + usize::from(y - folder.y - 2);
-        let parent = usize::from(ui.listing.directory.parent().is_some());
+        let parent = usize::from(ui.listing.directory().physical().parent().is_some());
         if (parent == 1 && idx == 0 && !ui.loading)
-            || (parent..parent + ui.listing.neighbours.len()).contains(&idx)
+            || (parent..parent + ui.listing.neighbours().len()).contains(&idx)
         {
             return Hit::Folder(idx);
         }
@@ -586,12 +560,13 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Directory;
     use ratatui::{Terminal, backend::TestBackend};
+    use std::path::Path;
 
     fn ui() -> Ui {
         Ui {
-            directory: PathBuf::from("/"),
-            listing: Listing::default(),
+            listing: Listing::empty(Directory::for_test(Path::new("/"))),
             preview: None,
             row: 0,
             top: 0,
@@ -660,7 +635,7 @@ mod tests {
     #[test]
     fn scrollbar_renders_and_captures_both_columns_at_every_track_row() {
         let mut ui = ui();
-        ui.listing.entries = (0..30)
+        *ui.listing.test_entries() = (0..30)
             .map(|i| crate::data::Entry {
                 path: format!("file{i}").into(),
                 ..Default::default()
@@ -693,7 +668,7 @@ mod tests {
         ui.top = 20;
         let bottom = table_scrollbar(&ui, 80, 15).unwrap();
         assert_eq!(bottom.thumb.bottom(), bottom.track.bottom());
-        ui.listing.entries.truncate(10);
+        ui.listing.test_entries().truncate(10);
         assert!(table_scrollbar(&ui, 80, 15).is_none());
     }
 
@@ -802,7 +777,7 @@ mod tests {
     #[test]
     fn terminal_defaults_and_semantic_selection_are_used_for_table_and_preview() {
         let mut ui = ui();
-        ui.listing.entries.push(crate::data::Entry {
+        ui.listing.test_entries().push(crate::data::Entry {
             path: "file".into(),
             ..Default::default()
         });
@@ -923,7 +898,7 @@ mod tests {
         let filename = "[bold]literal.txt";
         std::fs::write(tmp.path().join(filename), b"contents").unwrap();
         let mut ui = ui();
-        ui.listing = crate::data::list(tmp.path(), tmp.path(), false);
+        ui.listing = crate::data::list(Directory::for_test(tmp.path()), false);
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let rows = rows_rect(&ui, 120, 30);
@@ -1005,8 +980,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("missing");
         let mut ui = ui();
-        ui.directory = missing.clone();
-        ui.listing = crate::data::list(&missing, &missing, false);
+        ui.listing = crate::data::list(Directory::for_test(&missing), false);
         let mut terminal = Terminal::new(TestBackend::new(50, 24)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -1024,7 +998,7 @@ mod tests {
             "資料報告書-完整的檔案名稱-2026.txt",
         ] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with(name, "12,345 B", "2023-11-14 22:13")];
+            *ui.listing.test_entries() = vec![entry_with(name, "12,345 B", "2023-11-14 22:13")];
             let (w, h) = (200, 30);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1091,7 +1065,7 @@ mod tests {
     fn compact_widths_give_remaining_cells_to_filename() {
         for (w, name) in [(30u16, "a".repeat(22)), (50u16, "b".repeat(27))] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with(&name, "5 B", "2023-11-14 22:13")];
+            *ui.listing.test_entries() = vec![entry_with(&name, "5 B", "2023-11-14 22:13")];
             let h = 24u16;
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1118,7 +1092,7 @@ mod tests {
     #[test]
     fn resize_moves_modified_column_right_and_keeps_selection() {
         let mut ui = ui();
-        ui.listing.entries = vec![
+        *ui.listing.test_entries() = vec![
             entry_with("a-first.txt", "1 B", "2023-11-14 22:13"),
             entry_with("b-second-longer-than-twenty.txt", "2 B", "2023-11-14 22:13"),
         ];
@@ -1177,7 +1151,7 @@ mod tests {
     #[test]
     fn scrollbar_leaves_complete_modified_date_visible() {
         let mut ui = ui();
-        ui.listing.entries = (0..40)
+        *ui.listing.test_entries() = (0..40)
             .map(|i| entry_with(&format!("file-{i:02}.txt"), "4 B", "2023-11-14 22:13"))
             .collect();
         let (w, h) = (180, 24);
@@ -1209,7 +1183,7 @@ mod tests {
     #[test]
     fn scrollbar_appearance_shrinks_name_column_and_keeps_selection() {
         let mut ui = ui();
-        ui.listing.entries = (0..40)
+        *ui.listing.test_entries() = (0..40)
             .map(|i| entry_with(&format!("file-{i:02}.txt"), "4 B", "2023-11-14 22:13"))
             .collect();
         ui.row = 1;
@@ -1268,7 +1242,8 @@ mod tests {
     fn size_units_fit_inside_size_column_without_clipping() {
         for visible in ["999,999 B", "977 KiB", "1.2 MiB"] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with("sparse-file", visible, "2023-11-14 22:13")];
+            *ui.listing.test_entries() =
+                vec![entry_with("sparse-file", visible, "2023-11-14 22:13")];
             let (w, h) = (180, 24);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1295,7 +1270,8 @@ mod tests {
             let mut snapshots = Vec::new();
             for focus in [Focus::Table, Focus::Folders, Focus::Preview] {
                 let mut ui = ui();
-                ui.listing.entries = vec![entry_with("file.txt", "4 B", "2023-11-14 22:13")];
+                *ui.listing.test_entries() =
+                    vec![entry_with("file.txt", "4 B", "2023-11-14 22:13")];
                 ui.focus = focus;
                 let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
                 terminal.draw(|frame| draw(frame, &ui)).unwrap();

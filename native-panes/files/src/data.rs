@@ -1,9 +1,10 @@
 use chrono::{Local, TimeZone};
 use std::{
-    fs,
+    ffi::OsStr,
+    fmt, fs,
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use unicase::UniCase;
 use unicode_general_category::{GeneralCategory as G, get_general_category};
@@ -15,13 +16,165 @@ pub struct Entry {
     pub size: String,
     pub modified: String,
 }
-#[derive(Default, Debug)]
+#[derive(Clone, Debug)]
+pub struct Directory {
+    // Operations never resolve their target through the breadcrumb spelling.
+    physical: PathBuf,
+    logical: PathBuf,
+}
+impl Directory {
+    pub fn open(target: &Path, logical: Option<PathBuf>) -> io::Result<Self> {
+        let physical = target.canonicalize()?;
+        Ok(Self {
+            physical,
+            logical: logical.unwrap_or_else(|| target.to_owned()),
+        }
+        .refreshed())
+    }
+
+    #[cfg(test)]
+    pub fn for_test(physical: &Path) -> Self {
+        Self {
+            physical: physical.to_owned(),
+            logical: physical.to_owned(),
+        }
+    }
+
+    pub fn physical(&self) -> &Path {
+        &self.physical
+    }
+
+    #[cfg(test)]
+    pub fn accepted_spelling(&self) -> &Path {
+        &self.logical
+    }
+
+    pub fn refreshed(mut self) -> Self {
+        if self.logical != self.physical {
+            let mut shortened = PathBuf::new();
+            for part in self.logical.components() {
+                if part == Component::ParentDir {
+                    shortened.pop();
+                } else {
+                    shortened.push(part);
+                }
+            }
+            // Shortening `..` can change the meaning after a symlink.
+            if shortened
+                .canonicalize()
+                .is_ok_and(|path| path == self.physical)
+            {
+                self.logical = shortened;
+            } else {
+                self.logical.clone_from(&self.physical);
+            }
+        }
+        self
+    }
+
+    fn breadcrumb_path(&self) -> &Path {
+        if self.logical == self.physical {
+            return self.physical();
+        }
+        // Follow the logical spelling, without following a final link on the
+        // physical side. Redraws can happen without refreshing the listing.
+        if fs::metadata(&self.logical).is_ok_and(|logical| {
+            logical.is_dir()
+                && fs::symlink_metadata(&self.physical).is_ok_and(|physical| {
+                    physical.is_dir()
+                        && (logical.dev(), logical.ino()) == (physical.dev(), physical.ino())
+                })
+        }) {
+            &self.logical
+        } else {
+            self.physical()
+        }
+    }
+
+    pub fn child(&self, name: &OsStr) -> io::Result<Self> {
+        Self::open(&self.physical.join(name), Some(self.logical.join(name)))
+    }
+
+    pub fn neighbour(&self, path: &Path) -> io::Result<Self> {
+        let logical = if path == self.physical {
+            self.logical.clone()
+        } else if let (Some(parent), Some(name)) = (self.logical.parent(), path.file_name()) {
+            parent.join(name)
+        } else {
+            path.to_owned()
+        };
+        Self::open(path, Some(logical))
+    }
+
+    pub fn parent(&self) -> Option<io::Result<Self>> {
+        let parent = self.physical.parent()?;
+        let logical = self.logical.parent().unwrap_or(parent).to_owned();
+        Some(Self::open(parent, Some(logical)))
+    }
+
+    pub fn go_prefill(&self) -> String {
+        // Keep the accepted spelling in the editable input even if the
+        // breadcrumb now falls back to the physical directory.
+        single_line(&self.logical)
+    }
+
+    pub fn go_to(&self, path: &Path) -> Result<Self, String> {
+        let target = self.physical.join(path);
+        let logical = self.logical.join(path);
+        if !target.is_dir() {
+            return Err(format!("Not a directory: {}", single_line(&logical)));
+        }
+        Self::open(&target, Some(logical)).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug)]
 pub struct Listing {
-    pub directory: PathBuf,
-    pub entries: Vec<Entry>,
-    pub neighbours: Vec<PathBuf>,
-    pub error: String,
-    pub neighbour_error: String,
+    directory: Directory,
+    entries: Vec<Entry>,
+    neighbours: Vec<PathBuf>,
+    error: String,
+    neighbour_error: String,
+}
+impl Listing {
+    pub fn empty(directory: Directory) -> Self {
+        Self {
+            directory,
+            entries: Vec::new(),
+            neighbours: Vec::new(),
+            error: String::new(),
+            neighbour_error: String::new(),
+        }
+    }
+
+    pub fn directory(&self) -> &Directory {
+        &self.directory
+    }
+
+    pub fn breadcrumb(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(|f| f.write_str(&single_line(self.directory.breadcrumb_path())))
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    #[cfg(test)]
+    pub fn test_entries(&mut self) -> &mut Vec<Entry> {
+        &mut self.entries
+    }
+
+    pub fn neighbours(&self) -> &[PathBuf] {
+        &self.neighbours
+    }
+
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+
+    pub fn neighbour_error(&self) -> &str {
+        &self.neighbour_error
+    }
 }
 #[derive(Default, Debug)]
 pub struct Preview {
@@ -141,7 +294,9 @@ fn sort_name(p: &Path) -> (UniCase<String>, std::ffi::OsString) {
         name.to_owned(),
     )
 }
-pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
+pub fn list(directory: Directory, hidden: bool) -> Listing {
+    let mut out = Listing::empty(directory);
+    let working_directory = out.directory.physical();
     let scan = || -> io::Result<Vec<Entry>> {
         let mut out = Vec::new();
         for p in paths(working_directory, hidden)? {
@@ -165,21 +320,16 @@ pub fn list(dir: &Path, working_directory: &Path, hidden: bool) -> Listing {
         out.sort_by_cached_key(|e| (!e.directory, sort_name(&e.path)));
         Ok(out)
     };
-    let entries = match scan() {
-        Ok(v) => v,
+    match scan() {
+        Ok(entries) => out.entries = entries,
         Err(e) => {
-            return Listing {
-                directory: working_directory.to_owned(),
-                error: format!("Cannot read directory: {}", os_error(&e, dir)),
-                ..Listing::default()
-            };
+            out.error = format!(
+                "Cannot read directory: {}",
+                os_error(&e, &out.directory.logical)
+            );
+            return out;
         }
-    };
-    let mut out = Listing {
-        directory: working_directory.to_owned(),
-        entries,
-        ..Listing::default()
-    };
+    }
     if let Some(parent) = working_directory.parent() {
         let siblings = || -> io::Result<Vec<PathBuf>> {
             let mut v = Vec::new();
@@ -372,7 +522,7 @@ pub fn preview(path: &Path) -> Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{list, preview};
+    use super::{Directory, list, preview};
     use std::{fs, os::unix::fs::symlink, path::Path};
 
     #[test]
@@ -382,7 +532,7 @@ mod tests {
         fs::write(tmp.path().join("a-file"), "a").unwrap();
         fs::write(tmp.path().join(".hidden"), "h").unwrap();
         let names = |hidden| {
-            list(tmp.path(), tmp.path(), hidden)
+            list(Directory::for_test(tmp.path()), hidden)
                 .entries
                 .into_iter()
                 .map(|entry| {
@@ -401,7 +551,7 @@ mod tests {
 
     #[test]
     fn root_listing_has_only_root_as_neighbour() {
-        let result = list(Path::new("/"), Path::new("/"), false);
+        let result = list(Directory::for_test(Path::new("/")), false);
         assert!(result.error.is_empty());
         assert_eq!(result.neighbours, [Path::new("/")]);
     }
@@ -415,7 +565,7 @@ mod tests {
                 .set_len(size)
                 .unwrap();
         }
-        let entries = list(tmp.path(), tmp.path(), false).entries;
+        let entries = list(Directory::for_test(tmp.path()), false).entries;
         let sizes: Vec<_> = entries.iter().map(|entry| entry.size.as_str()).collect();
         assert_eq!(sizes, ["999,999 B", "977 KiB", "1.2 MiB"]);
     }
