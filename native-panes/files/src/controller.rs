@@ -25,7 +25,7 @@ enum Name {
     /// Rename target plus the exact dialog value it opened with, so an
     /// unchanged non-UTF8 name (shown lossy) is recognised as untouched.
     Rename(PathBuf, String),
-    Go,
+    Go(String),
 }
 enum Reply {
     List(Listing, Option<PathBuf>),
@@ -144,10 +144,7 @@ pub struct Controller {
 impl Controller {
     pub fn open(path: PathBuf, label: Option<PathBuf>) -> io::Result<Self> {
         let resolved = path.canonicalize()?;
-        Ok(Self::new_at(
-            directory_label(label.unwrap_or(path), &resolved),
-            resolved,
-        ))
+        Ok(Self::new_at(label.unwrap_or(path), resolved))
     }
     #[cfg(test)]
     fn new(dir: PathBuf) -> Self {
@@ -353,6 +350,12 @@ impl Controller {
         usize::from(self.working_directory.parent().is_some())
     }
     fn reload(&mut self, s: Option<PathBuf>) {
+        if self.ui.directory != self.working_directory {
+            self.ui.directory = directory_label(
+                std::mem::take(&mut self.ui.directory),
+                &self.working_directory,
+            );
+        }
         self.drag = None;
         self.ui.loading = true;
         self.ui.listing = Listing::default();
@@ -599,7 +602,7 @@ impl Controller {
     fn navigate(&mut self, label: PathBuf, target: &Path, select: Option<&std::ffi::OsStr>) {
         match target.canonicalize() {
             Ok(resolved) => {
-                self.ui.directory = directory_label(label, &resolved);
+                self.ui.directory = label;
                 self.working_directory = resolved;
                 self.reload(select.map(|name| self.working_directory.join(name)));
             }
@@ -704,7 +707,7 @@ impl Controller {
     }
     fn submit(&mut self, s: String) {
         let kind = self.name.take();
-        if !matches!(kind, Some(Name::Go) | None) && self.mutation_busy() {
+        if !matches!(kind, Some(Name::Go(_)) | None) && self.mutation_busy() {
             return;
         }
         let result = match kind {
@@ -721,7 +724,11 @@ impl Controller {
                 }
                 actions::rename(&p, data::edited_name(&s))
             }
-            Some(Name::Go) => {
+            Some(Name::Go(initial)) => {
+                if s == initial {
+                    self.reload(None);
+                    return;
+                }
                 let p = if s == "~" || s.starts_with("~/") {
                     std::env::var_os("HOME")
                         .map(PathBuf::from)
@@ -1030,11 +1037,10 @@ impl Controller {
                         K::Char('f') if self.permitted() && !self.mutation_busy() => {
                             self.name(Name::File, "New file name", String::new())
                         }
-                        K::Char('g') => self.name(
-                            Name::Go,
-                            "Go to folder",
-                            data::single_line(&self.ui.directory),
-                        ),
+                        K::Char('g') => {
+                            let initial = data::single_line(&self.ui.directory);
+                            self.name(Name::Go(initial.clone()), "Go to folder", initial)
+                        }
                         K::Char('r') => {
                             if let Some(p) = self.target() {
                                 let initial = data::single_line(p.file_name().unwrap_or_default());
