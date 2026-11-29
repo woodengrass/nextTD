@@ -1,7 +1,14 @@
 import os
+import sys
 from pathlib import Path
 
 import pytest
+
+# Collect only tests for the platform's PTY signalling API. Apply this to
+# the reference collection too, so the gate still rejects every skip.
+collect_ignore = [
+    "test_shell_cleanup_safety.py" if sys.platform == "darwin" else "test_shell_cleanup_safety_darwin.py"
+]
 
 
 def pytest_collection_modifyitems(
