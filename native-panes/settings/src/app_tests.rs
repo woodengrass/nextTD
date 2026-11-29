@@ -235,6 +235,60 @@ fn widening_the_scrolled_plugin_list_shows_all_rows_that_fit() {
 }
 
 #[test]
+fn plugin_detail_uses_the_last_cell_for_an_ellipsis_only_when_clipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.plugins.push(Plugin {
+        id: "settings".into(),
+        name: "Settings".into(),
+        description: "Manage installed and enabled plugins".into(),
+        role: "desktop.view".into(),
+        installed: true,
+        enabled: true,
+        missing: false,
+    });
+    app.protected.insert("settings".into());
+    let detail = |app: &mut App, width, height, prefix: &str| {
+        let (buffer, _) = settings_frame(app, width, height);
+        (0..height)
+            .map(|y| {
+                (1..width - 1)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .find(|line| line.starts_with(prefix))
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    assert_eq!(
+        detail(&mut app, 58, 19, "Protected"),
+        "Protected (running Desktop / Settings): Manage installe…"
+    );
+    assert_eq!(
+        detail(&mut app, 98, 33, "Protected"),
+        "Protected (running Desktop / Settings): Manage installed and enabled plugins"
+    );
+    app.plugins[0].description = "xxxxxxxxxxxxxx界ending".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Protected"),
+        "Protected (running Desktop / Settings): xxxxxxxxxxxxxx …"
+    );
+    app.protected.clear();
+    app.plugins[0].description = "Optional compatibility text and Nerd Font Codicons service".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Optional"),
+        "Optional compatibility text and Nerd Font Codicons serv…"
+    );
+    app.plugins[0].description = "Browse and manage local files".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Browse"),
+        "Browse and manage local files"
+    );
+}
+
+#[test]
 fn feedback_renders_each_line_of_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = general_app(dir.path());
