@@ -1,4 +1,4 @@
-use super::{App, Focus, Section};
+use super::{App, Focus, Plugin, Section};
 use crate::preferences::{self, Appearance, IconMode};
 use crate::ui::{Hit, Targets};
 use crossterm::event::{
@@ -80,6 +80,79 @@ fn settings_frame(app: &mut App, width: u16, height: u16) -> (Buffer, Targets) {
         .draw(|frame| targets = crate::ui::draw(frame, app))
         .unwrap();
     (frame.buffer.clone(), targets)
+}
+
+#[test]
+fn general_mouse_wheel_reaches_editor_and_returns_to_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+    for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+        let control = match kind {
+            MouseEventKind::ScrollDown => Focus::Editor,
+            _ => Focus::Provider,
+        };
+        for _ in 0..13 {
+            crate::input::handle(
+                &mut app,
+                Event::Mouse(MouseEvent {
+                    kind,
+                    column: 22,
+                    row: 10,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &targets,
+            );
+            (_, targets) = settings_frame(&mut app, 58, 19);
+        }
+        assert!(
+            targets
+                .0
+                .iter()
+                .any(|(_, hit)| matches!(hit, Hit::Focus(focus) if *focus == control)),
+            "{kind:?} did not reveal the requested dropdown"
+        );
+    }
+}
+
+#[test]
+fn compact_plugins_keeps_a_clickable_row_when_feedback_needs_two_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.plugins.push(Plugin {
+        id: "monitor".into(),
+        name: "Monitor".into(),
+        description: "Launch the real btop system monitor".into(),
+        role: "desktop.view".into(),
+        installed: true,
+        enabled: false,
+        missing: false,
+    });
+    app.feedback = "Disable: monitor; affected: monitor. Restart desktop to apply.".into();
+    let (buffer, targets) = settings_frame(&mut app, 58, 19);
+    let row = (0..19).find(|&y| {
+        let line: String = (0..58).map(|x| buffer[(x, y)].symbol()).collect();
+        line.contains("Monitor  Installed")
+    });
+    assert!(
+        row.is_some_and(|y| matches!(targets.at(5, y), Some(Hit::Row(0)))),
+        "the installed Monitor row should remain visible and clickable beside feedback"
+    );
+}
+
+#[test]
+fn feedback_renders_each_line_of_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.feedback = "monitor\nRestart desktop to apply plugin changes.".into();
+    let (buffer, _) = settings_frame(&mut app, 98, 33);
+    let line = |y| {
+        let cells: String = (2..96).map(|x| buffer[(x, y)].symbol()).collect();
+        cells.trim_end().to_owned()
+    };
+    assert_eq!(line(30), "monitor");
+    assert_eq!(line(31), "Restart desktop to apply plugin changes.");
 }
 
 #[test]
