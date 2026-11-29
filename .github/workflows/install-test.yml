@@ -108,4 +108,31 @@ jobs:
           "$bin/tdnext" list | grep -Eq '^files +enabled'
           bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" --bin-dir "$bin"
           test "$(readlink "$bin/tdnext")" = "$dest/current/tdnext"
+
+          reject_overlap() {
+            local state="$1" overlap="$2"
+            shift 2
+            if TDNEXT_STATE_DIR="$state" "$@" --dest "$overlap" >"$work/overlap.log" 2>&1; then
+              echo "installer accepted overlapping paths: $state and $overlap" >&2
+              return 1
+            fi
+            grep -Fq 'overlaps the settings directory' "$work/overlap.log" || {
+              cat "$work/overlap.log" >&2
+              return 1
+            }
+            test ! -e "$overlap/releases"
+          }
+          mkdir "$work/Settings"
+          echo keep >"$work/Settings/plugins.json"
+          test "$work/Settings" -ef "$work/settings"
+          archive="$assets/tdnext-macos-arm64.tar.gz"
+          reject_overlap "$work/Settings" "$work/settings" \
+            bash "$assets/install.sh" --base-url "file://$assets" --bin-dir "$work/overlap-bin"
+          reject_overlap "$work/Settings" "$work/settings/programs" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
+          reject_overlap "$work/Settings/future" "$work/settings" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
+          reject_overlap "$work/Uncreated/settings" "$work/uncreated" \
+            bash "$assets/install-verified-dist.sh" --archive "$archive" --digest-file "$archive.sha256"
+          test "$(cat "$work/Settings/plugins.json")" = keep
           EOF
