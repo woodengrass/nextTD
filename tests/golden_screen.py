@@ -36,6 +36,7 @@ import re
 import subprocess
 import time
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 __all__ = ["ANSI16_DIR", "GOLDEN_DIR", "assert_frame", "assert_frame_in", "capture_frame", "wait_for_frame"]
@@ -54,6 +55,14 @@ _SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
 _HEADER_RE = re.compile(r"# golden-screen v1 cols=(\d+) rows=(\d+)")
 _TIMEOUT = 10.0
 _DIFF_CONTEXT = 300
+
+
+@dataclass(frozen=True)
+class CellRect:
+    x: int
+    y: int
+    cols: int
+    rows: int
 
 
 def _plain_width(text: str) -> int:
@@ -247,7 +256,9 @@ def wait_for_frame(name: str, socket: Path, target: str, cols: int, rows: int, *
         time.sleep(min(0.1, remaining))
 
 
-def assert_frame(name: str, actual: str, *, golden_dir: Path | None = None) -> None:
+def assert_frame(
+    name: str, actual: str, *, golden_dir: Path | None = None, ignore_styles_in: CellRect | None = None,
+) -> None:
     """Compare a captured frame against its golden fixture.
 
     Args:
