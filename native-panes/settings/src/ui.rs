@@ -171,18 +171,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
     } else {
         Style::default()
     };
-    frame.render_widget(
+    let confirmation = match &app.dialog {
+        Some(Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. }) => {
+            Some((text, *yes))
+        }
+        _ => None,
+    };
+    let block = Block::bordered().border_style(Style::default().fg(Color::Gray));
+    let inner = block.inner(feedback);
+    let message =
         Paragraph::new(Text::raw(app.feedback.as_str()).style(Style::default().fg(Color::White)))
             .wrap(Wrap { trim: false })
-            .scroll((app.feedback_top, 0))
-            .style(feedback_style)
-            .block(Block::bordered().border_style(Style::default().fg(Color::Gray))),
-        feedback,
-    );
+            .style(feedback_style);
+    let top = if confirmation.is_some() {
+        // While a confirmation is open, the offset belongs to its message.
+        0
+    } else {
+        let max_top = message
+            .line_count(inner.width)
+            .saturating_sub(usize::from(inner.height));
+        app.feedback_top = app
+            .feedback_top
+            .min(u16::try_from(max_top).unwrap_or(u16::MAX));
+        app.feedback_top
+    };
+    frame.render_widget(message.scroll((top, 0)).block(block), feedback);
     targets.0.push((feedback, Hit::Focus(Focus::Feedback)));
-    if let Some(Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. }) = &app.dialog
-    {
-        draw_confirmation(frame, app, text, *yes, &mut targets);
+    if let Some((text, yes)) = confirmation {
+        draw_confirmation(frame, app, text, yes, &mut targets);
     }
     targets
 }
@@ -472,6 +488,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     if app.row >= app.list_top.saturating_add(visible) {
         app.list_top = app.row.saturating_add(1).saturating_sub(visible);
     }
+    app.list_top = app.list_top.min(app.plugins.len().saturating_sub(visible));
     for (index, plugin) in app
         .plugins
         .iter()
