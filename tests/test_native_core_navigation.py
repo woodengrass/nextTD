@@ -97,6 +97,24 @@ def settings_open(session: NativeSession, dest: int, sightings: list[str]) -> bo
     return all(part in capture(session) for part in SETTINGS_PARTS)
 
 
+def test_core_quits_with_ctrl_q_from_a_non_latin_keyboard(
+    tmp_path: Path, core_native: tuple[dict[str, str], str],
+) -> None:
+    env, core = core_native
+    session = NativeSession(tmp_path, env, core)
+    try:
+        # Ghostty with alternate-key reporting: Ctrl+ㄆ, base-layout Ctrl+q.
+        # Pipe directly into the PTY so tmux does not encode the keystroke.
+        subprocess.run(
+            ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name,
+             r"printf '\033[12550::113;5u'"],
+            env=env, capture_output=True, check=True, timeout=5,
+        )
+        wait_for(lambda: session.name not in session.sessions(), timeout=3)
+    finally:
+        session.close()
+
+
 def test_core_keyboard_open_return_reopen_with_modal_escape_precedence(
     tmp_path: Path, core_native: tuple[dict[str, str], str]
 ) -> None:
