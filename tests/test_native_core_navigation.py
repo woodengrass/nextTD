@@ -112,7 +112,10 @@ def test_core_quits_with_ctrl_q_from_a_non_latin_keyboard(
         )
         wait_for(lambda: session.name not in session.sessions(), timeout=3)
     finally:
-        session.close()
+        if session.name in session.sessions():
+            session.close()
+        else:
+            session.stop_tmux()
 
 
 def test_core_keyboard_open_return_reopen_with_modal_escape_precedence(

@@ -1,3 +1,95 @@
+diff --git a/zellij-client/src/lib.rs b/zellij-client/src/lib.rs
+index ef41e96..9ca32ef 100644
+--- a/zellij-client/src/lib.rs
++++ b/zellij-client/src/lib.rs
+@@ -56,6 +56,8 @@ const DISABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004l";
+ const RESET_STYLE: &str = "\u{1b}[m";
+ const SHOW_CURSOR: &str = "\u{1b}[?25h";
+ const ENTER_KITTY_KEYBOARD_MODE: &str = "\u{1b}[>1u";
++// Native desktop shortcuts also use Kitty's base-layout key reporting (bit 4).
++const ENTER_TDNEXT_KITTY_KEYBOARD_MODE: &str = "\u{1b}[>5u";
+ const EXIT_KITTY_KEYBOARD_MODE: &str = "\u{1b}[<1u";
+ const CLEAR_CLIENT_TERMINAL_ATTRIBUTES: &str = "\u{1b}[?1l\u{1b}=\u{1b}[r\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1005l\u{1b}[?1006l\u{1b}[?12l";
+ /// Subscribe to host color-palette theme notifications (CSI 2031). Hosts
+@@ -975,9 +977,12 @@ pub fn start_client(
+             .write_all(CLEAR_CLIENT_TERMINAL_ATTRIBUTES.as_bytes())
+             .unwrap();
+         if !explicitly_disable_kitty_keyboard_protocol {
+-            stdout
+-                .write_all(ENTER_KITTY_KEYBOARD_MODE.as_bytes())
+-                .unwrap();
++            let keyboard_mode = if std::env::var_os("TDNEXT_CHROME_FILE").is_some() {
++                ENTER_TDNEXT_KITTY_KEYBOARD_MODE
++            } else {
++                ENTER_KITTY_KEYBOARD_MODE
++            };
++            stdout.write_all(keyboard_mode.as_bytes()).unwrap();
+         }
+         // Subscribe to host CSI 2031 theme notifications and query the
+         // current mode. Sent right after CLEAR_CLIENT_TERMINAL_ATTRIBUTES
+diff --git a/zellij-utils/src/data.rs b/zellij-utils/src/data.rs
+index b3c84bd..2809a7f 100644
+--- a/zellij-utils/src/data.rs
++++ b/zellij-utils/src/data.rs
+@@ -468,8 +468,9 @@ impl KeyWithModifier {
+         self
+     }
+     pub fn from_bytes_with_u(number_bytes: &[u8], modifier_bytes: &[u8]) -> Option<Self> {
+-        // CSI number ; modifiers u
+-        let bare_key = BareKey::from_bytes_with_u(number_bytes);
++        // CSI key[:shifted[:base]] ; modifiers u. Keep the active-layout key
++        // for pane input; shortcut matching can fall back to the base key.
++        let bare_key = BareKey::from_bytes_with_u(number_bytes.split(|&b| b == b':').next()?);
+         match bare_key {
+             Some(bare_key) => {
+                 let key_modifiers = KeyModifier::from_bytes(modifier_bytes);
+diff --git a/zellij-utils/src/input/keybinds.rs b/zellij-utils/src/input/keybinds.rs
+index 2cbdeee..5ef636b 100644
+--- a/zellij-utils/src/input/keybinds.rs
++++ b/zellij-utils/src/input/keybinds.rs
+@@ -48,7 +48,17 @@ impl Keybinds {
+                 if raw_bytes == &[10] {
+                     handle_ctrl_j(&mode_keybindings, &raw_bytes, key_is_kitty_protocol)
+                 } else {
+-                    mode_keybindings.get(key_with_modifier).cloned()
++                    mode_keybindings
++                        .get(key_with_modifier)
++                        .or_else(|| {
++                            let base_key = kitty_base_layout_key(
++                                key_with_modifier,
++                                &raw_bytes,
++                                key_is_kitty_protocol,
++                            )?;
++                            mode_keybindings.get(&base_key)
++                        })
++                        .cloned()
+                 }
+             })
+             .unwrap_or_else(|| {
+@@ -116,6 +126,23 @@ impl Keybinds {
+     }
+ }
+
++// Use the base-layout key only for shortcut lookup. An explicit binding in
++// the active layout takes precedence, and unbound keys retain their raw bytes.
++fn kitty_base_layout_key(
++    key: &KeyWithModifier,
++    raw_bytes: &[u8],
++    key_is_kitty_protocol: bool,
++) -> Option<KeyWithModifier> {
++    if !key_is_kitty_protocol {
++        return None;
++    }
++    let parameters = raw_bytes.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
++    let key_codes = parameters.split(|&b| b == b';').next()?;
++    let base_code = key_codes.splitn(3, |&b| b == b':').nth(2)?;
++    let bare_key = BareKey::from_bytes_with_u(base_code)?;
++    Some(KeyWithModifier::new_with_modifiers(bare_key, key.key_modifiers.clone()))
++}
++
+ const MAX_SHORTCUT_SEARCH_DEPTH: usize = 4;
+
+ pub fn shortcut_for_action(
 diff --git a/src/main.rs b/src/main.rs
 index 15ed027..3c4cdee 100644
 --- a/src/main.rs
