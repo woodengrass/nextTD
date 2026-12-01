@@ -73,6 +73,11 @@ fn selected(focus: bool) -> Style {
 fn text(f: &mut Frame, r: Rect, s: &str, st: Style) {
     f.render_widget(Paragraph::new(s).style(st), r.intersection(f.area()))
 }
+fn wrapped_notice(s: &str) -> Paragraph<'_> {
+    Paragraph::new(s)
+        .wrap(Wrap { trim: true })
+        .style(style().dim())
+}
 fn line(r: Rect, n: u16) -> Rect {
     Rect::new(r.x, r.y + n, r.width, u16::from(n < r.height))
 }
@@ -385,11 +390,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         }
     }
     let err = ui.listing.error();
-    let directory_error = (!ui.loading && !err.is_empty()).then(|| {
-        Paragraph::new(err)
-            .wrap(Wrap { trim: true })
-            .style(style().dim())
-    });
+    let directory_error = (!ui.loading && !err.is_empty()).then_some(err);
     let empty = ui.listing.entries().is_empty();
     if table.width > 0 {
         heading(
@@ -446,7 +447,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             }
         }
         if empty {
-            if let Some(error) = &directory_error {
+            if let Some(error) = directory_error {
+                let error = wrapped_notice(error);
                 let height = error
                     .line_count(table.width)
                     .min(usize::from(table.height.saturating_sub(3)))
@@ -471,6 +473,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     if prev.width > 0 {
         heading(f, prev, "PREVIEW", ui.focus == Focus::Preview);
         let r = inset(prev, 1);
+        let preview_notice = directory_error.or((!ui.loading && empty)
+            .then_some("This folder is empty. Press n or f to create an item."));
         if let Some(p) = &ui.preview {
             for (i, s) in p.meta.iter().enumerate() {
                 text(
@@ -524,9 +528,9 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                     line(r, 5 + i as u16),
                 )
             }
-        } else if let Some(error) = &directory_error {
-            let message = Rect::new(r.x, r.y + 2, r.width, r.height.saturating_sub(2));
-            f.render_widget(error, message);
+        } else if let Some(notice) = preview_notice {
+            let body = Rect::new(r.x, r.y + 2, r.width, r.height.saturating_sub(2));
+            f.render_widget(wrapped_notice(notice), body);
         } else {
             let loading_preview;
             text(
@@ -534,8 +538,6 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                 line(r, 2),
                 if ui.loading {
                     "Loading folder…"
-                } else if empty {
-                    "This folder is empty. Press n or f to create an item."
                 } else {
                     let name = ui
                         .listing
