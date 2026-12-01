@@ -692,6 +692,30 @@ mod tests {
     }
 
     #[test]
+    fn empty_folder_preview_shows_the_full_message() {
+        let ui = ui();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let preview = panes(80, 24, &ui)[2];
+        let message = (preview.y + 2..preview.bottom())
+            .map(|y| {
+                (preview.x + 1..preview.right() - 1)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .filter(|row| !row.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            message,
+            "This folder is empty. Press n or f to create an item."
+        );
+    }
+
+    #[test]
     fn name_modal_survives_tiny_terminal() {
         let mut ui = ui();
         ui.dialog = Some(Dialog::Name {
