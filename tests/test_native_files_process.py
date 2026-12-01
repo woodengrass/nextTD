@@ -12,11 +12,10 @@ without the built Files binary aborts with guidance.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from native_environment import native_env_without_btop as native_env_without_btop
-from native_processes import exe_matches_expected, pane_id_of, process_arguments, tagged_processes
+from native_processes import exe_matches_expected, executable_path, pane_id_of, process_arguments, tagged_processes
 from native_session import NativeSession, wait_for
 
 
@@ -84,8 +83,13 @@ def test_files_pane_runs_expected_rust_binary_and_answers_file_dialog(
 
         decoy_env = dict(os.environ)
         decoy_env["TDNEXT_TEST_SESSION"] = session.tmux_name
+        # Invoke the running interpreter directly: a macOS framework launcher
+        # replaces argv[0] when it execs the actual interpreter.
+        interpreter = executable_path(os.getpid())
+        assert interpreter is not None, "cannot resolve the running Python executable"
         decoy = subprocess.Popen(
-            ["bash", "-c", f"exec -a tdnext-files {sys.executable} -u -c 'import time; time.sleep(30)'"],
+            ["tdnext-files", "-u", "-c", "import time; time.sleep(30)"],
+            executable=interpreter,
             env=decoy_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         def decoy_argv() -> bytes | None:

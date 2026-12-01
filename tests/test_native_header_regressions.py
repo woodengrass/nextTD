@@ -133,6 +133,8 @@ def test_native_numeric_shortcuts_follow_three_sidebar_views(
     env, binary = native_env
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    prompt = "TDNEXT_THIRD_PROMPT>"
+    (home / ".bashrc").write_text(f"PS1='{prompt} '\n", encoding="utf-8")
     env.update({"HOME": str(home), "SHELL": "/bin/bash", "HISTFILE": "/dev/null", "INPUTRC": "/dev/null"})
     env.pop("BASH_ENV", None)
     plugin = tmp_path / "state" / "plugins" / "third"
@@ -162,12 +164,13 @@ def test_native_numeric_shortcuts_follow_three_sidebar_views(
         def third_pane() -> dict[str, object] | None:
             panes = json.loads(session.action("list-panes", "--all", "--json"))
             return next(
-                (pane for pane in panes if "tdnext.pane view third" in (pane.get("pane_command") or "")),
+                (pane for pane in panes if "tdnext.pane view third" in (pane.get("terminal_command") or "")),
                 None,
             )
 
         third = wait_for(third_pane)
         pane_id = f"terminal_{third['id']}"
+        wait_for(lambda: prompt in session.action("dump-screen", "--pane-id", pane_id))
         session.send_key("printf 'THIRD_%s\\n' READY; read -r answer; printf 'THIRD_RESULT:%s\\n' \"$answer\"")
         session.send_key("Enter")
         wait_for(lambda: "THIRD_READY" in session.action("dump-screen", "--pane-id", pane_id))

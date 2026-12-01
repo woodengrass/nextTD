@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
-from native_processes import process_arguments, tagged_processes
+from native_processes import exe_matches_expected, executable_path, process_arguments, tagged_processes
 from native_session import NativeSession, wait_for
 
 
@@ -49,8 +49,13 @@ SPLIT_COMMAND = (sys.executable, "-c", "import time; time.sleep(1000)")
 
 
 def split_pids(session: NativeSession) -> list[int]:
-    expected = list(map(os.fsencode, SPLIT_COMMAND))
-    return sorted(pid for pid, _, command in tagged_processes(session.tmux_name) if command == expected)
+    interpreter = executable_path(os.getpid())
+    assert interpreter is not None, "cannot resolve the running Python executable"
+    expected_args = list(map(os.fsencode, SPLIT_COMMAND[1:]))
+    return sorted(
+        pid for pid, _, command in tagged_processes(session.tmux_name)
+        if command[1:] == expected_args and exe_matches_expected(pid, interpreter)
+    )
 
 
 def wait_for_monitor_tile(session: NativeSession) -> None:

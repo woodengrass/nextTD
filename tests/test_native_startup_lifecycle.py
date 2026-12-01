@@ -1,6 +1,5 @@
 import os
 import select
-import shutil
 import signal
 import socket
 import subprocess
@@ -45,21 +44,29 @@ def test_monitor_pid_does_not_confuse_a_probe_for_monitor(tmp_path: Path) -> Non
     session.tmux_name = f"tmux-{session.name}"
     # A real executable named btop, with a flag distinguishing the probe.
     stub = tmp_path / "btop"
-    shutil.copy("/bin/cat", stub)
-    if sys.platform == "darwin":
-        # A copy of the sealed system executable needs its own signature.
-        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", stub], check=True, capture_output=True)
+    # Compile a native stub so the test can run independently of the system cat's signature.
+    subprocess.run(
+        ["cc", "-x", "c", "-o", stub, "-"],
+        input=(
+            "#include <stdio.h>\n"
+            "int main(void) {\n"
+            '    puts("ready");\n'
+            "    fflush(stdout);\n"
+            "    getchar();\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        text=True, check=True,
+    )
     env = {**os.environ, "ZELLIJ_SESSION_NAME": session.name, "TDNEXT_TEST_SESSION": session.tmux_name}
     with subprocess.Popen(
-        [stub, "-u"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+        [stub, "--version"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
     ) as probe, subprocess.Popen(
         [stub], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
     ) as monitor:
         try:
             for process in (probe, monitor):
-                assert process.stdin is not None and process.stdout is not None
-                process.stdin.write("ready\n")
-                process.stdin.flush()
+                assert process.stdout is not None
                 assert select.select([process.stdout], [], [], 5)[0]
                 assert process.stdout.readline().strip() == "ready"
             assert session.btop_pid() == monitor.pid
