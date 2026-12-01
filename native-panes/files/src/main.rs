@@ -5,7 +5,11 @@ mod ansi_output;
 mod controller;
 mod data;
 mod desktop_ui;
+#[path = "../../../native-common/logical_path.rs"]
+mod logical_path;
 mod terminal;
+#[cfg(test)]
+mod test_dirs;
 mod ui;
 
 use controller::{Controller, Effect};
@@ -13,11 +17,15 @@ use crossterm::event;
 use std::{env, io, path::PathBuf, sync::mpsc};
 
 fn main() -> io::Result<()> {
-    let dir = env::args_os()
-        .nth(1)
-        .or_else(|| env::var_os("TDNEXT_DIRECTORY"));
-    let dir = dir.map_or_else(env::current_dir, |dir| PathBuf::from(dir).canonicalize())?;
-    let mut app = Controller::new(dir);
+    let (requested, label) = match (env::args_os().nth(1), env::var_os("TDNEXT_DIRECTORY")) {
+        (Some(arg), _) => (PathBuf::from(arg), None),
+        (None, Some(dir)) => (
+            PathBuf::from(dir),
+            env::var_os("TDNEXT_LOGICAL_DIRECTORY").map(PathBuf::from),
+        ),
+        (None, None) => (PathBuf::from("."), None),
+    };
+    let mut app = Controller::open(logical_path::absolute(&requested)?, label)?;
     let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         signal_hook::flag::register(signal, closing.clone())?;

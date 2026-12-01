@@ -5,7 +5,6 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Paragraph, Wrap},
 };
-use std::path::PathBuf;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +46,6 @@ pub enum Hit {
     Submit,
 }
 pub struct Ui {
-    pub directory: PathBuf,
     pub listing: Listing,
     pub preview: Option<Preview>,
     pub row: usize,
@@ -74,6 +72,11 @@ fn selected(focus: bool) -> Style {
 }
 fn text(f: &mut Frame, r: Rect, s: &str, st: Style) {
     f.render_widget(Paragraph::new(s).style(st), r.intersection(f.area()))
+}
+fn wrapped_notice(s: &str) -> Paragraph<'_> {
+    Paragraph::new(s)
+        .wrap(Wrap { trim: true })
+        .style(style().dim())
 }
 fn line(r: Rect, n: u16) -> Rect {
     Rect::new(r.x, r.y + n, r.width, u16::from(n < r.height))
@@ -143,7 +146,7 @@ impl TableScrollbar {
 pub fn table_scrollbar(ui: &Ui, w: u16, h: u16) -> Option<TableScrollbar> {
     let table = panes(w, h, ui)[1];
     let rows = table.height.saturating_sub(3);
-    let count = ui.listing.entries.len();
+    let count = ui.listing.entries().len();
     if table.width < 2 || rows == 0 || count <= usize::from(rows) {
         return None;
     }
@@ -187,14 +190,31 @@ fn table_row(f: &mut Frame, r: Rect, cols: [&str; 3], st: Style) {
         x += w + 2
     }
 }
+fn help_text() -> Paragraph<'static> {
+    Paragraph::new(concat!(
+        "File shortcuts\n",
+        "Arrows/j/k: select   Enter/l: open   Backspace/h: parent\n",
+        "v: preview / list   b: folders   Tab: desktop focus   g: go to path\n",
+        "n: new folder   f: new file   r: rename   e: edit\n",
+        "y: copy   x: cut   p: paste   d: delete permanently\n",
+        ".: hidden files   Ctrl+r: refresh\n\n",
+        "Escape: close",
+    ))
+    .wrap(Wrap { trim: false })
+    .style(style())
+}
+
 pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
+    let width_limit = (u32::from(area.width) * 9 / 10) as u16;
     let (w, h) = match d {
-        Dialog::Help => (68, 11),
-        Dialog::Name { .. } => (60, 11),
-        Dialog::Delete { .. } => (64, 9),
+        Dialog::Help => {
+            let w = 68.min(width_limit);
+            (w, help_text().line_count(w.saturating_sub(4)) + 2)
+        }
+        Dialog::Name { .. } => (60.min(width_limit), 11),
+        Dialog::Delete { .. } => (64.min(width_limit), 9),
     };
-    let w = w.min((u32::from(area.width) * 9 / 10) as u16);
-    let h = h.min(area.height);
+    let h = h.min(usize::from(area.height)) as u16;
     let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
     let body = Rect::new(r.x + 2, r.y + 1, w.saturating_sub(4), h.saturating_sub(2));
     let input = Rect::new(body.x, body.y + 2, body.width, 3);
@@ -240,31 +260,76 @@ fn button(f: &mut Frame, r: Rect, s: &str, primary: bool, enabled: bool, focus: 
 fn modal(f: &mut Frame, d: &Dialog) {
     let (body, input, cancel, submit) = dialogs(f.area(), d);
     match d {
-        Dialog::Help => f.render_widget(Paragraph::new("File shortcuts\nArrows/j/k: select   Enter/l: open   Backspace/h: parent\nv: preview / list   b: folders   Tab: desktop focus   g: go to path\nn: new folder   f: new file   r: rename   e: edit\ny: copy   x: cut   p: paste   d: delete permanently\n.: hidden files   Ctrl+r: refresh\n\nEscape: close").wrap(Wrap{trim:false}).style(style()),body.intersection(f.area())),
-        Dialog::Name { title, value, cursor, selected, button: b } => {
+        Dialog::Help => f.render_widget(help_text(), body.intersection(f.area())),
+        Dialog::Name {
+            title,
+            value,
+            cursor,
+            selected,
+            button: b,
+        } => {
             text(f, line(body, 0), title, style());
-            let border = if *b == 0 { style().bold() } else { style().dim() };
+            let border = if *b == 0 {
+                style().bold()
+            } else {
+                style().dim()
+            };
             for y in 0..input.height {
-                let middle = match y { 0 => "▔", 2 => "▁", _ => " " };
+                let middle = match y {
+                    0 => "▔",
+                    2 => "▁",
+                    _ => " ",
+                };
                 let edge = format!("▊{}▎", middle.repeat(input.width.saturating_sub(2).into()));
                 text(f, line(input, y), &edge, border);
-                if input.width > 0 { text(f, Rect::new(input.x, input.y + y, 1, 1), "▊", border.reversed()); }
+                if input.width > 0 {
+                    text(
+                        f,
+                        Rect::new(input.x, input.y + y, 1, 1),
+                        "▊",
+                        border.reversed(),
+                    );
+                }
             }
             let r = inset(line(input, 1), 3);
             let x = value.chars().take(*cursor).collect::<String>().width();
             let off = x.saturating_sub(r.width.saturating_sub(1).into());
-            f.render_widget(Paragraph::new(value.as_str()).scroll((0, off.min(65535) as u16)).style(if *selected { style().reversed() } else { style() }), r.intersection(f.area()));
+            f.render_widget(
+                Paragraph::new(value.as_str())
+                    .scroll((0, off.min(65535) as u16))
+                    .style(if *selected {
+                        style().reversed()
+                    } else {
+                        style()
+                    }),
+                r.intersection(f.area()),
+            );
             let cursor = (r.x + (x - off) as u16, r.y);
             if *b == 0 && r.width > 0 && r.height > 0 && f.area().contains(cursor.into()) {
-                f.buffer_mut()[cursor].set_style(if *selected { style().remove_modifier(Modifier::REVERSED) } else { style().reversed() });
+                f.buffer_mut()[cursor].set_style(if *selected {
+                    style().remove_modifier(Modifier::REVERSED)
+                } else {
+                    style().reversed()
+                });
             }
             button(f, cancel, "Cancel", false, true, *b == 1);
             button(f, submit, "Continue", true, true, *b == 2);
         }
-        Dialog::Delete { name, button: b, ready } => {
+        Dialog::Delete {
+            name,
+            button: b,
+            ready,
+        } => {
             text(f, line(body, 0), "Delete permanently?", style());
             text(f, line(body, 1), name, style());
-            if *ready { text(f, line(body, 2), "Directories and their contents will be removed.", style()) }
+            if *ready {
+                text(
+                    f,
+                    line(body, 2),
+                    "Directories and their contents will be removed.",
+                    style(),
+                )
+            }
             button(f, cancel, "Cancel", false, true, *b == 0);
             button(f, submit, "Delete", true, *ready, *b == 1);
         }
@@ -277,7 +342,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f,
         inset(line(a, 1), 1),
         &ellipsis(
-            &format!("Files  /  {}", single_line(&ui.directory)),
+            &format!("Files  /  {}", ui.listing.breadcrumb()),
             a.width.saturating_sub(2),
         ),
         style().bold(),
@@ -287,25 +352,26 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         heading(
             f,
             folders,
-            if ui.listing.neighbour_error.is_empty() {
+            if ui.listing.neighbour_error().is_empty() {
                 "FOLDERS"
             } else {
                 "FOLDERS (unavailable)"
             },
             ui.focus == Focus::Folders,
         );
-        let parent = usize::from(ui.directory.parent().is_some());
+        let physical = ui.listing.directory().physical();
+        let parent = usize::from(physical.parent().is_some());
         for row in 0..folders.height.saturating_sub(2) {
             let i = ui.neighbour_top + usize::from(row);
             let label = if parent == 1 && i == 0 && !ui.loading {
                 "  ..  Parent".into()
             } else if let Some(p) = i
                 .checked_sub(parent)
-                .and_then(|i| ui.listing.neighbours.get(i))
+                .and_then(|i| ui.listing.neighbours().get(i))
             {
                 format!(
                     "{} {}",
-                    if p == &ui.directory { ">" } else { " " },
+                    if p == physical { ">" } else { " " },
                     single_line(p.file_name().unwrap_or(p.as_os_str()))
                 )
             } else {
@@ -323,14 +389,15 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             )
         }
     }
-    let err = &ui.listing.error;
-    let empty = ui.listing.entries.is_empty();
+    let err = ui.listing.error();
+    let directory_error = (!ui.loading && !err.is_empty()).then_some(err);
+    let empty = ui.listing.entries().is_empty();
     if table.width > 0 {
         heading(
             f,
             table,
             &if !ui.loading && err.is_empty() {
-                format!("FILES  ·  {}", ui.listing.entries.len())
+                format!("FILES  ·  {}", ui.listing.entries().len())
             } else {
                 "FILES".into()
             },
@@ -349,7 +416,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         );
         for (n, e) in ui
             .listing
-            .entries
+            .entries()
             .iter()
             .skip(ui.top)
             .take(table.height.saturating_sub(3).into())
@@ -380,24 +447,34 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             }
         }
         if empty {
-            let status = if ui.loading {
-                "Loading folder…"
-            } else if !err.is_empty() {
-                err
+            if let Some(error) = directory_error {
+                let error = wrapped_notice(error);
+                let height = error
+                    .line_count(table.width)
+                    .min(usize::from(table.height.saturating_sub(3)))
+                    as u16;
+                let status = Rect::new(table.x, table.bottom() - height, table.width, height);
+                f.render_widget(error, status);
             } else {
-                "Empty folder — n: folder, f: file"
-            };
-            text(
-                f,
-                line(table, table.height.saturating_sub(1)),
-                status,
-                style().dim(),
-            )
+                let status = if ui.loading {
+                    "Loading folder…"
+                } else {
+                    "Empty folder — n: folder, f: file"
+                };
+                text(
+                    f,
+                    line(table, table.height.saturating_sub(1)),
+                    status,
+                    style().dim(),
+                )
+            }
         }
     }
     if prev.width > 0 {
         heading(f, prev, "PREVIEW", ui.focus == Focus::Preview);
         let r = inset(prev, 1);
+        let preview_notice = directory_error.or((!ui.loading && empty)
+            .then_some("This folder is empty. Press n or f to create an item."));
         if let Some(p) = &ui.preview {
             for (i, s) in p.meta.iter().enumerate() {
                 text(
@@ -451,6 +528,9 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                     line(r, 5 + i as u16),
                 )
             }
+        } else if let Some(notice) = preview_notice {
+            let body = Rect::new(r.x, r.y + 2, r.width, r.height.saturating_sub(2));
+            f.render_widget(wrapped_notice(notice), body);
         } else {
             let loading_preview;
             text(
@@ -458,14 +538,10 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                 line(r, 2),
                 if ui.loading {
                     "Loading folder…"
-                } else if !err.is_empty() {
-                    err
-                } else if empty {
-                    "This folder is empty. Press n or f to create an item."
                 } else {
                     let name = ui
                         .listing
-                        .entries
+                        .entries()
                         .get(ui.row)
                         .and_then(|e| e.path.file_name())
                         .unwrap_or_default();
@@ -538,13 +614,16 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     }
     if table.contains(pt) && y >= table.y + 3 {
         let idx = ui.top + usize::from(y - table.y - 3);
-        if idx < ui.listing.entries.len() {
+        if idx < ui.listing.entries().len() {
             return Hit::Table(idx);
         }
     }
     if folder.contains(pt) && y >= folder.y + 2 {
         let idx = ui.neighbour_top + usize::from(y - folder.y - 2);
-        if idx < ui.listing.neighbours.len() + usize::from(ui.directory.parent().is_some()) {
+        let parent = usize::from(ui.listing.directory().physical().parent().is_some());
+        if (parent == 1 && idx == 0 && !ui.loading)
+            || (parent..parent + ui.listing.neighbours().len()).contains(&idx)
+        {
             return Hit::Folder(idx);
         }
     }
@@ -558,12 +637,13 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::Directory;
     use ratatui::{Terminal, backend::TestBackend};
+    use std::path::Path;
 
     fn ui() -> Ui {
         Ui {
-            directory: PathBuf::from("/"),
-            listing: Listing::default(),
+            listing: Listing::empty(Directory::for_test(Path::new("/"))),
             preview: None,
             row: 0,
             top: 0,
@@ -614,6 +694,30 @@ mod tests {
     }
 
     #[test]
+    fn empty_folder_preview_shows_the_full_message() {
+        let ui = ui();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let preview = panes(80, 24, &ui)[2];
+        let message = (preview.y + 2..preview.bottom())
+            .map(|y| {
+                (preview.x + 1..preview.right() - 1)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .filter(|row| !row.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            message,
+            "This folder is empty. Press n or f to create an item."
+        );
+    }
+
+    #[test]
     fn name_modal_survives_tiny_terminal() {
         let mut ui = ui();
         ui.dialog = Some(Dialog::Name {
@@ -632,7 +736,7 @@ mod tests {
     #[test]
     fn scrollbar_renders_and_captures_both_columns_at_every_track_row() {
         let mut ui = ui();
-        ui.listing.entries = (0..30)
+        *ui.listing.test_entries() = (0..30)
             .map(|i| crate::data::Entry {
                 path: format!("file{i}").into(),
                 ..Default::default()
@@ -665,7 +769,7 @@ mod tests {
         ui.top = 20;
         let bottom = table_scrollbar(&ui, 80, 15).unwrap();
         assert_eq!(bottom.thumb.bottom(), bottom.track.bottom());
-        ui.listing.entries.truncate(10);
+        ui.listing.test_entries().truncate(10);
         assert!(table_scrollbar(&ui, 80, 15).is_none());
     }
 
@@ -774,7 +878,7 @@ mod tests {
     #[test]
     fn terminal_defaults_and_semantic_selection_are_used_for_table_and_preview() {
         let mut ui = ui();
-        ui.listing.entries.push(crate::data::Entry {
+        ui.listing.test_entries().push(crate::data::Entry {
             path: "file".into(),
             ..Default::default()
         });
@@ -842,6 +946,43 @@ mod tests {
             .map(|x| buffer[(x, y)].symbol().to_owned())
             .collect()
     }
+
+    #[test]
+    fn help_displays_every_shortcut_in_compact_desktop_pane() {
+        let mut ui = ui();
+        ui.dialog = Some(Dialog::Help);
+        let (w, h) = (58, 19);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|frame| draw(frame, &ui)).unwrap();
+        let screen = (0..h)
+            .map(|y| buffer_row(terminal.backend().buffer(), y, 0, w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        for shortcut in [
+            "Arrows/j/k: select",
+            "Enter/l: open",
+            "Backspace/h: parent",
+            "v: preview / list",
+            "b: folders",
+            "Tab: desktop focus",
+            "g: go to path",
+            "n: new folder",
+            "f: new file",
+            "r: rename",
+            "e: edit",
+            "y: copy",
+            "x: cut",
+            "p: paste",
+            "d: delete permanently",
+            ".: hidden files",
+            "Ctrl+r: refresh",
+            "Escape: close",
+        ] {
+            assert!(words.contains(shortcut), "{shortcut} is missing: {words}");
+        }
+    }
+
     fn rows_rect(ui: &Ui, w: u16, h: u16) -> Rect {
         let table = panes(w, h, ui)[1];
         let shrink = u16::from(table_scrollbar(ui, w, h).is_some()) * 2;
@@ -895,7 +1036,7 @@ mod tests {
         let filename = "[bold]literal.txt";
         std::fs::write(tmp.path().join(filename), b"contents").unwrap();
         let mut ui = ui();
-        ui.listing = crate::data::list(tmp.path(), false);
+        ui.listing = crate::data::list(Directory::for_test(tmp.path()), false);
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let rows = rows_rect(&ui, 120, 30);
@@ -973,20 +1114,34 @@ mod tests {
     }
 
     #[test]
-    fn missing_directory_error_is_visible_in_narrow_table() {
+    fn directory_error_is_readable_in_full_in_table_and_preview() {
         let tmp = tempfile::tempdir().unwrap();
-        let missing = tmp.path().join("missing");
+        let missing = tmp.path().join("missing-directory-with-a-long-name");
         let mut ui = ui();
-        ui.directory = missing.clone();
-        ui.listing = crate::data::list(&missing, false);
-        let mut terminal = Terminal::new(TestBackend::new(50, 24)).unwrap();
-        terminal.draw(|frame| draw(frame, &ui)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let screen = (0..24)
-            .map(|y| buffer_row(buffer, y, 0, 50))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(screen.contains("Cannot read directory"), "{screen}");
+        ui.listing = crate::data::list(Directory::for_test(&missing), false);
+        let error = ui.listing.error();
+        assert!(error.starts_with("Cannot read directory: "), "{error}");
+        let expected = error.split_whitespace().collect::<String>();
+
+        for (w, h, compact_preview) in [(58, 19, false), (58, 19, true), (98, 33, false)] {
+            ui.compact_preview = compact_preview;
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| draw(frame, &ui)).unwrap();
+            let [_, table, preview] = panes(w, h, &ui);
+            for pane in [table, preview].into_iter().filter(|pane| pane.width > 0) {
+                let screen = (pane.y + 2..pane.bottom())
+                    .map(|y| buffer_row(terminal.backend().buffer(), y, pane.x, pane.right()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    screen
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(&expected),
+                    "expected {error:?} in pane {pane:?}:\n{screen}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -996,7 +1151,7 @@ mod tests {
             "資料報告書-完整的檔案名稱-2026.txt",
         ] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with(name, "12,345 B", "2023-11-14 22:13")];
+            *ui.listing.test_entries() = vec![entry_with(name, "12,345 B", "2023-11-14 22:13")];
             let (w, h) = (200, 30);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1063,7 +1218,7 @@ mod tests {
     fn compact_widths_give_remaining_cells_to_filename() {
         for (w, name) in [(30u16, "a".repeat(22)), (50u16, "b".repeat(27))] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with(&name, "5 B", "2023-11-14 22:13")];
+            *ui.listing.test_entries() = vec![entry_with(&name, "5 B", "2023-11-14 22:13")];
             let h = 24u16;
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1090,7 +1245,7 @@ mod tests {
     #[test]
     fn resize_moves_modified_column_right_and_keeps_selection() {
         let mut ui = ui();
-        ui.listing.entries = vec![
+        *ui.listing.test_entries() = vec![
             entry_with("a-first.txt", "1 B", "2023-11-14 22:13"),
             entry_with("b-second-longer-than-twenty.txt", "2 B", "2023-11-14 22:13"),
         ];
@@ -1149,7 +1304,7 @@ mod tests {
     #[test]
     fn scrollbar_leaves_complete_modified_date_visible() {
         let mut ui = ui();
-        ui.listing.entries = (0..40)
+        *ui.listing.test_entries() = (0..40)
             .map(|i| entry_with(&format!("file-{i:02}.txt"), "4 B", "2023-11-14 22:13"))
             .collect();
         let (w, h) = (180, 24);
@@ -1181,7 +1336,7 @@ mod tests {
     #[test]
     fn scrollbar_appearance_shrinks_name_column_and_keeps_selection() {
         let mut ui = ui();
-        ui.listing.entries = (0..40)
+        *ui.listing.test_entries() = (0..40)
             .map(|i| entry_with(&format!("file-{i:02}.txt"), "4 B", "2023-11-14 22:13"))
             .collect();
         ui.row = 1;
@@ -1240,7 +1395,8 @@ mod tests {
     fn size_units_fit_inside_size_column_without_clipping() {
         for visible in ["999,999 B", "977 KiB", "1.2 MiB"] {
             let mut ui = ui();
-            ui.listing.entries = vec![entry_with("sparse-file", visible, "2023-11-14 22:13")];
+            *ui.listing.test_entries() =
+                vec![entry_with("sparse-file", visible, "2023-11-14 22:13")];
             let (w, h) = (180, 24);
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1267,7 +1423,8 @@ mod tests {
             let mut snapshots = Vec::new();
             for focus in [Focus::Table, Focus::Folders, Focus::Preview] {
                 let mut ui = ui();
-                ui.listing.entries = vec![entry_with("file.txt", "4 B", "2023-11-14 22:13")];
+                *ui.listing.test_entries() =
+                    vec![entry_with("file.txt", "4 B", "2023-11-14 22:13")];
                 ui.focus = focus;
                 let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
                 terminal.draw(|frame| draw(frame, &ui)).unwrap();

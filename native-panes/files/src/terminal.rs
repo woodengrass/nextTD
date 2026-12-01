@@ -45,7 +45,9 @@ fn enter() -> io::Result<()> {
 
 pub fn hung_up(tty: &impl AsFd) -> io::Result<bool> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let mut fd = [PollFd::new(tty, PollFlags::empty())];
+    // Darwin reports a PTY hangup when input is requested. Readability by
+    // itself is normal; only the disconnect flags below terminate the pane.
+    let mut fd = [PollFd::new(tty, PollFlags::IN)];
     match poll(&mut fd, Some(&Timespec::default())) {
         Ok(_) => Ok(fd[0]
             .revents()

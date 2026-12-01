@@ -1,11 +1,11 @@
-# Tagged release for the Linux x86_64 desktop.
+# Tagged release for Linux x86-64 and macOS Apple Silicon.
 #
-# Runs only on `v*` tags. One job runs the project check entry `make check`
+# Runs only on `v*` tags. Each platform runs the project check entry `make check`
 # exactly once (the same closure as `ci`, no duplicated build); the check
 # stages, archives, and verifies the distribution itself, then exports the
 # tested archive bytes plus `<archive>.sha256` (sha256sum text format) via
 # ARCHIVE_OUT. install-test.yml then installs those bytes with the two
-# install scripts on clean distributions. Only after both pass does publish
+# install scripts on clean runners. Only after both platforms pass does publish
 # attest (GitHub build provenance) and release exactly those files; it never
 # rebuilds, re-archives, or re-verifies. Nothing touches branch protection.
 #
@@ -32,12 +32,22 @@ defaults:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     outputs:
       commit: ${{ steps.source.outputs.commit }}
     timeout-minutes: 120
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            archive: tdnext-linux-x86_64.tar.gz
+            artifact: verified-dist
+          - runner: macos-15
+            archive: tdnext-macos-arm64.tar.gz
+            artifact: verified-dist-macos
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,17 +60,26 @@ jobs:
           commit=$(git rev-parse --verify 'HEAD^{commit}')
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      - name: Install system dependencies
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             attr btop build-essential libssl-dev musl-tools neovim pkg-config tmux vim
 
+      - name: Install macOS system dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install btop neovim openssl@3 pkg-config tmux
+          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "${GITHUB_ENV}"
+
       - name: Install the toolchain from rust-toolchain.toml
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           test -n "${channel}"
-          rustup toolchain install --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-musl
+          args=()
+          if [[ "$RUNNER_OS" = Linux ]]; then args+=(--target x86_64-unknown-linux-musl); fi
+          rustup toolchain install "${channel}" --profile minimal --component rustfmt,clippy ${args[@]+"${args[@]}"}
           case "$(rustc --version)" in
             "rustc ${channel}."*) ;;
             *) echo "error: expected rustc ${channel}.x, got: $(rustc --version)" >&2; exit 1 ;;
@@ -91,14 +110,15 @@ jobs:
           echo "ZELLIJ_SRC=${RUNNER_TEMP}/zellij-ci" >> "${GITHUB_ENV}"
 
       - name: Run the project check entry point (exports the tested archive)
-        run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/tdnext-linux-x86_64.tar.gz"
+        run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/${{ matrix.archive }}"
 
       - name: Add the install scripts from the verified commit
-        run: install -m 0755 scripts/install.sh scripts/install-verified-dist.sh "${RUNNER_TEMP}/dist/"
+        if: runner.os == 'Linux'
+        run: bash scripts/prepare-installers.sh "${RUNNER_TEMP}/dist/"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-dist
+          name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: ${{ runner.temp }}/dist/
 
@@ -133,29 +153,41 @@ jobs:
           name: verified-dist
           path: assets
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-dist-macos
+          path: assets
+
       - name: Check the downloaded bytes against the verified digest
         working-directory: assets
         run: |
-          test "$(ls | LC_ALL=C sort | tr '\n' ' ')" = "install-verified-dist.sh install.sh tdnext-linux-x86_64.tar.gz tdnext-linux-x86_64.tar.gz.sha256 "
-          sha256sum tdnext-linux-x86_64.tar.gz | cmp - tdnext-linux-x86_64.tar.gz.sha256
+          diff -u <(printf '%s\n' install-verified-dist.sh install.sh \
+            tdnext-linux-x86_64.tar.gz tdnext-linux-x86_64.tar.gz.sha256 \
+            tdnext-macos-arm64.tar.gz tdnext-macos-arm64.tar.gz.sha256) <(LC_ALL=C ls -A)
+          for asset in tdnext-linux-x86_64.tar.gz tdnext-macos-arm64.tar.gz; do
+            sha256sum "$asset" | cmp - "$asset.sha256"
+          done
 
       - name: Attest build provenance for the published files
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             assets/tdnext-linux-x86_64.tar.gz
+            assets/tdnext-macos-arm64.tar.gz
             assets/install.sh
             assets/install-verified-dist.sh
 
-      - name: Publish the tested native archive and installer
+      - name: Publish the tested native archives and installer
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: assets
         run: |
-          asset=tdnext-linux-x86_64.tar.gz
-          sha256sum "$asset" | cmp - "$asset.sha256"
+          assets=(tdnext-linux-x86_64.tar.gz tdnext-macos-arm64.tar.gz)
+          for asset in "${assets[@]}"; do
+            sha256sum "$asset" | cmp - "$asset.sha256"
+          done
           git -C ../history fetch --no-tags origin "$GITHUB_REF"
           test "$(git -C ../history rev-parse 'FETCH_HEAD^{commit}')" = "$VERIFIED_COMMIT"
           gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" \
             --verify-tag --target "$VERIFIED_COMMIT" --generate-notes \
-            "$asset" "$asset.sha256" install.sh install-verified-dist.sh
+            "${assets[@]}" "${assets[@]/%/.sha256}" install.sh install-verified-dist.sh

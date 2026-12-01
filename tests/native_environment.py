@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -30,7 +31,7 @@ def resolve_core() -> str:
 
 
 def resolve_desktop() -> str:
-    desktop = ROOT / "native-desktop" / "target" / "release" / "tdnext-desktop"
+    desktop = Path(os.environ.get("TDNEXT_DESKTOP_BINARY") or ROOT / "native-desktop/target/release/tdnext-desktop")
     if desktop.is_file() and os.access(desktop, os.X_OK):
         return str(desktop)
     raise pytest.skip.Exception(f"native test requires the built desktop at {desktop}")
@@ -49,15 +50,15 @@ def resolve_files() -> str:
     )
 
 
-@pytest.fixture
-def native_env(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+@contextmanager
+def _native_env(tmp_path: Path, *, require_btop: bool) -> Iterator[tuple[dict[str, str], str]]:
     core = resolve_core()
     desktop = resolve_desktop()
     files = resolve_files()
     python = sys.executable
     if not shutil.which("tmux"):
         pytest.skip("native test requires tmux")
-    if shutil.which("btop") is None:
+    if require_btop and shutil.which("btop") is None:
         pytest.skip("native test requires btop")
     version = subprocess.run([core, "--tdnext-chrome-version"], capture_output=True, text=True, check=True, timeout=5)
     assert version.stdout.strip() == "1", f"incompatible native chrome: {core}"
@@ -66,7 +67,7 @@ def native_env(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
     StateStore(state / "plugins.json").write(PluginState(installed=ids, enabled=ids))
     excluded = {"ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID"}
     env = {key: value for key, value in os.environ.items() if key not in excluded}
-    with TemporaryDirectory(prefix="tdn-") as socket:
+    with TemporaryDirectory(prefix="tdn-", dir="/tmp" if sys.platform == "darwin" else None) as socket:
         env.update({
             "TERM": "xterm-256-color", "TDNEXT_STATE_DIR": str(state), "ZELLIJ_SOCKET_DIR": socket,
             "TDNEXT_TEST_TMUX_SOCKET": str(Path(socket) / "tmux.sock"),
@@ -78,3 +79,15 @@ def native_env(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
             "PATH": f"{Path(core).parent}:{Path(python).parent}:{Path(desktop).parent}:{env['PATH']}",
         })
         yield env, core
+
+
+@pytest.fixture
+def native_env(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+    with _native_env(tmp_path, require_btop=True) as env:
+        yield env
+
+
+@pytest.fixture
+def native_env_without_btop(tmp_path: Path) -> Iterator[tuple[dict[str, str], str]]:
+    with _native_env(tmp_path, require_btop=False) as env:
+        yield env

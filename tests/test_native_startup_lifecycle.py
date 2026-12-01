@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from native_environment import native_env as native_env
+from native_environment import native_env_without_btop as native_env_without_btop
 from native_session import NativeSession
 
 
@@ -17,9 +17,9 @@ class StopBeforeLaunch(Exception):
 
 
 def test_native_startup_does_not_unlink_an_in_progress_peer_socket(
-    tmp_path: Path, native_env: tuple[dict[str, str], str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, binary = native_env
+    env, binary = native_env_without_btop
     socket_dir = Path(env["ZELLIJ_SOCKET_DIR"]) / "contract_version_1"
     socket_dir.mkdir()
     peer_path = socket_dir / "peer-starting"
@@ -38,27 +38,44 @@ def test_native_startup_does_not_unlink_an_in_progress_peer_socket(
             NativeSession(tmp_path, env, binary)
 
 
-def test_monitor_pid_does_not_confuse_version_probe_for_monitor() -> None:
+def test_monitor_pid_does_not_confuse_a_probe_for_monitor(tmp_path: Path) -> None:
     session = NativeSession.__new__(NativeSession)
     session.name = f"pid-probe-{uuid.uuid4().hex}"
     session.tmux_name = f"tmux-{session.name}"
-    code = (
-        "import ctypes, os; "
-        "assert ctypes.CDLL(None).prctl(15, ctypes.c_char_p(b'btop'), 0, 0, 0) == 0; "
-        "print('ready', flush=True); os.read(0, 1)"
+    # A real executable named btop, with a flag distinguishing the probe.
+    stub = tmp_path / "btop"
+    # Compile a native stub so the test can run independently of the system cat's signature.
+    subprocess.run(
+        ["cc", "-x", "c", "-o", stub, "-"],
+        input=(
+            "#include <stdio.h>\n"
+            "int main(void) {\n"
+            '    puts("ready");\n'
+            "    fflush(stdout);\n"
+            "    getchar();\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        text=True, check=True,
     )
+    env = {**os.environ, "ZELLIJ_SESSION_NAME": session.name, "TDNEXT_TEST_SESSION": session.tmux_name}
     with subprocess.Popen(
-        [sys.executable, "-c", code, "--version"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True,
-        env={**os.environ, "ZELLIJ_SESSION_NAME": session.name, "TDNEXT_TEST_SESSION": session.tmux_name},
-    ) as probe:
+        [stub, "--version"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+    ) as probe, subprocess.Popen(
+        [stub], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+    ) as monitor:
         try:
-            assert probe.stdout is not None
-            assert select.select([probe.stdout], [], [], 5)[0]
-            assert probe.stdout.readline().strip() == "ready"
+            for process in (probe, monitor):
+                assert process.stdout is not None
+                assert select.select([process.stdout], [], [], 5)[0]
+                assert process.stdout.readline().strip() == "ready"
+            assert session.btop_pid() == monitor.pid
+            monitor.terminate()
+            monitor.wait(timeout=5)
             assert session.btop_pid() is None
         finally:
             probe.terminate()
+            monitor.terminate()
 
 
 def test_cleanup_terminates_only_the_exact_tagged_session(monkeypatch: pytest.MonkeyPatch) -> None:

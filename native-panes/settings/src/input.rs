@@ -33,6 +33,7 @@ fn cycle(app: &mut App, reverse: bool) {
         .position(|focus| *focus == app.focus)
         .unwrap_or(0);
     app.focus = order[(index + if reverse { order.len() - 1 } else { 1 }) % order.len()];
+    app.general_follow_focus = true;
     if matches!(app.focus, Focus::Provider | Focus::Style | Focus::Editor) {
         app.refresh();
     }
@@ -44,16 +45,20 @@ fn activate(app: &mut App, focus: Focus) {
         Focus::General => {
             app.section = Section::General;
             app.focus = Focus::Provider;
+            app.general_follow_focus = true;
+            app.feedback_top = 0;
             app.feedback = "Icons: restart. Editor: next file open.".into();
             app.refresh();
         }
         Focus::Plugins => {
             app.section = Section::Plugins;
             app.focus = Focus::List;
+            app.feedback_top = 0;
             app.feedback = "Changes apply after restarting the desktop.".into();
             app.refresh();
         }
         Focus::Provider | Focus::Style | Focus::Editor => {
+            app.general_follow_focus = true;
             app.refresh();
             if (focus == Focus::Editor && app.editor.is_none())
                 || (focus != Focus::Editor && app.appearance.is_none())
@@ -213,22 +218,27 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                     }
                 }
             }
-            MouseEventKind::ScrollUp => {
-                if app.dialog.is_some() || app.focus == Focus::Feedback {
-                    app.feedback_top = app.feedback_top.saturating_sub(1);
-                } else if app.section == Section::Plugins {
-                    app.row = app.row.saturating_sub(1);
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let step = if mouse.kind == MouseEventKind::ScrollDown {
+                    1
                 } else {
-                    app.general_top = app.general_top.saturating_sub(1);
-                }
-            }
-            MouseEventKind::ScrollDown => {
-                if app.dialog.is_some() || app.focus == Focus::Feedback {
-                    app.feedback_top = app.feedback_top.saturating_add(1);
+                    -1
+                };
+                if app.dialog.is_some()
+                    || matches!(
+                        targets.at(mouse.column, mouse.row),
+                        Some(Hit::Focus(Focus::Feedback))
+                    )
+                {
+                    app.feedback_top = app.feedback_top.saturating_add_signed(step);
                 } else if app.section == Section::Plugins {
-                    app.row = (app.row + 1).min(app.plugins.len().saturating_sub(1));
+                    app.row = app
+                        .row
+                        .saturating_add_signed(isize::from(step))
+                        .min(app.plugins.len().saturating_sub(1));
                 } else {
-                    app.general_top = app.general_top.saturating_add(1);
+                    app.general_follow_focus = false;
+                    app.general_top = app.general_top.saturating_add_signed(isize::from(step));
                 }
             }
             _ => {}

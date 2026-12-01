@@ -167,13 +167,14 @@ pub fn spawn_for(root: &Path, spec: &ViewSpec, directory: Option<&OsStr>) -> Res
     }
     if spec.id == "monitor" {
         let btop = root.join("btop");
+        let config = btop.join("config");
+        // btop needs XDG_CONFIG_HOME to exist before it creates its own subdirectory.
+        std::fs::create_dir_all(&config)
+            .with_context(|| format!("cannot create btop config directory {}", config.display()))?;
         return Ok(Spawn {
             workdir: None,
             extra_env: vec![
-                (
-                    OsString::from("XDG_CONFIG_HOME"),
-                    btop.join("config").into_os_string(),
-                ),
+                (OsString::from("XDG_CONFIG_HOME"), config.into_os_string()),
                 (
                     OsString::from("XDG_DATA_HOME"),
                     btop.join("data").into_os_string(),
@@ -455,31 +456,27 @@ mod tests {
 
     #[test]
     fn monitor_gets_an_isolated_xdg_environment() -> Result<()> {
-        let spawn = spawn_for(
-            Path::new("/state"),
-            &spec("monitor", Some("btop"), &[]),
-            None,
-        )?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let spawn = spawn_for(root, &spec("monitor", Some("btop"), &[]), None)?;
         assert!(spawn.workdir.is_none());
         assert!(!spawn.restore_env);
         let collected: std::collections::BTreeMap<_, _> = spawn.extra_env.into_iter().collect();
         assert_eq!(
-            collected
-                .get(&OsString::from("XDG_CONFIG_HOME"))
-                .map(|value| value.to_string_lossy().into_owned()),
-            Some("/state/btop/config".to_string())
+            collected.get(&OsString::from("XDG_CONFIG_HOME")),
+            Some(&root.join("btop/config").into_os_string())
+        );
+        assert!(
+            root.join("btop/config").is_dir(),
+            "btop needs its isolated XDG_CONFIG_HOME to exist on first launch"
         );
         assert_eq!(
-            collected
-                .get(&OsString::from("XDG_DATA_HOME"))
-                .map(|value| value.to_string_lossy().into_owned()),
-            Some("/state/btop/data".to_string())
+            collected.get(&OsString::from("XDG_DATA_HOME")),
+            Some(&root.join("btop/data").into_os_string())
         );
         assert_eq!(
-            collected
-                .get(&OsString::from("XDG_CACHE_HOME"))
-                .map(|value| value.to_string_lossy().into_owned()),
-            Some("/state/btop/cache".to_string())
+            collected.get(&OsString::from("XDG_CACHE_HOME")),
+            Some(&root.join("btop/cache").into_os_string())
         );
         Ok(())
     }

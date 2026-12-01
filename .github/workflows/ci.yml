@@ -1,4 +1,4 @@
-# Continuous integration for the Linux x86_64 desktop.
+# Continuous integration for Linux x86-64 and macOS Apple Silicon.
 #
 # Runs on pull requests and pushes to main. Setup installs toolchains from
 # the project's own files (rust-toolchain.toml, .python-version) and then
@@ -38,28 +38,49 @@ defaults:
 
 jobs:
   ci:
-    name: ci
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ci
+            runner: ubuntu-24.04
+            archive: tdnext-linux-x86_64.tar.gz
+            artifact: verified-dist
+          - name: ci-macos
+            runner: macos-15
+            archive: tdnext-macos-arm64.tar.gz
+            artifact: verified-dist-macos
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install system dependencies
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
         working-directory: ${{ github.workspace }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             attr btop build-essential libssl-dev musl-tools neovim pkg-config tmux vim
 
+      - name: Install macOS system dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install btop neovim openssl@3 pkg-config tmux
+          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "${GITHUB_ENV}"
+
       - name: Install the toolchain from rust-toolchain.toml
         working-directory: ${{ github.workspace }}
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           test -n "${channel}"
-          rustup toolchain install --profile minimal --component rustfmt,clippy --target x86_64-unknown-linux-musl
+          args=()
+          if [[ "$RUNNER_OS" = Linux ]]; then args+=(--target x86_64-unknown-linux-musl); fi
+          rustup toolchain install "${channel}" --profile minimal --component rustfmt,clippy ${args[@]+"${args[@]}"}
           case "$(rustc --version)" in
             "rustc ${channel}."*) ;;
             *) echo "error: expected rustc ${channel}.x, got: $(rustc --version)" >&2; exit 1 ;;
@@ -92,15 +113,16 @@ jobs:
 
       - name: Run the project check entry point (exports the tested archive)
         working-directory: ${{ github.workspace }}
-        run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/tdnext-linux-x86_64.tar.gz"
+        run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/${{ matrix.archive }}"
 
       - name: Add the install scripts a release publishes
+        if: runner.os == 'Linux'
         working-directory: ${{ github.workspace }}
-        run: install -m 0755 scripts/install.sh scripts/install-verified-dist.sh "${RUNNER_TEMP}/dist/"
+        run: bash scripts/prepare-installers.sh "${RUNNER_TEMP}/dist/"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-dist
+          name: ${{ matrix.artifact }}
           if-no-files-found: error
           path: ${{ runner.temp }}/dist/
 

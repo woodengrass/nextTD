@@ -1,7 +1,7 @@
 """Runtime proof that the live desktop runs the Rust Files binary for its pane.
 
 B1: The Files tab runs the expected ``tdnext-files`` binary for its own
-pane ID in this tagged session (``/proc/PID/exe`` is the same file as the
+pane ID in this tagged session (the process executable is the same file as the
 expected binary, not an argv match), renders the Rust UI, answers ``f``
 with ``New file name``, and closes it with ``Esc``. An argv-only decoy
 named ``tdnext-files`` is rejected by the same exe check.
@@ -12,11 +12,10 @@ without the built Files binary aborts with guidance.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
-from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
-from native_processes import exe_matches_expected, pane_id_of, tagged_processes
+from native_environment import native_env_without_btop as native_env_without_btop
+from native_processes import exe_matches_expected, executable_path, pane_id_of, process_arguments, tagged_processes
 from native_session import NativeSession, wait_for
 
 
@@ -59,12 +58,12 @@ def python_files_pids(tag: str) -> list[int]:
 
 
 def test_files_pane_runs_expected_rust_binary_and_answers_file_dialog(
-    tmp_path: Path, native_env: tuple[dict[str, str], str]
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str]
 ) -> None:
     from tdnext.core.models import PluginState
     from tdnext.core.state import StateStore
 
-    env, binary = native_env
+    env, binary = native_env_without_btop
     ids = frozenset({"desktop", "files"})
     StateStore(tmp_path / "state" / "plugins.json").write(PluginState(installed=ids, enabled=ids))
     session = NativeSession(tmp_path, env, binary, expected_tabs=1)
@@ -84,16 +83,21 @@ def test_files_pane_runs_expected_rust_binary_and_answers_file_dialog(
 
         decoy_env = dict(os.environ)
         decoy_env["TDNEXT_TEST_SESSION"] = session.tmux_name
+        # Invoke the running interpreter directly: a macOS framework launcher
+        # replaces argv[0] when it execs the actual interpreter.
+        interpreter = executable_path(os.getpid())
+        assert interpreter is not None, "cannot resolve the running Python executable"
         decoy = subprocess.Popen(
-            ["bash", "-c", f"exec -a tdnext-files {sys.executable} -u -c 'import time; time.sleep(30)'"],
+            ["tdnext-files", "-u", "-c", "import time; time.sleep(30)"],
+            executable=interpreter,
             env=decoy_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         def decoy_argv() -> bytes | None:
             try:
-                data = Path(f"/proc/{decoy.pid}/cmdline").read_bytes()
+                command, _environ = process_arguments(decoy.pid)
             except OSError:
                 return None
-            return data if b"tdnext-files" in data else None
+            return command[0] if command and command[0] == b"tdnext-files" else None
 
         decoy_argv_value = wait_for(decoy_argv)
         assert b"tdnext-files" in decoy_argv_value, decoy_argv_value
@@ -120,12 +124,12 @@ def test_files_pane_runs_expected_rust_binary_and_answers_file_dialog(
 
 
 def test_harness_aborts_when_files_binary_is_missing(
-    tmp_path: Path, native_env: tuple[dict[str, str], str]
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str]
 ) -> None:
     """Harness prerequisite: the session drive needs the built Files binary."""
     import pytest
 
-    env, binary = native_env
+    env, binary = native_env_without_btop
     env = dict(env)
     env["TDNEXT_FILES_BINARY"] = str(tmp_path / "missing-tdnext-files")
     with pytest.raises(RuntimeError, match="Rust Files binary is missing"):

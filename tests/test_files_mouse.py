@@ -32,7 +32,10 @@ def mouse_root(tmp_path: Path) -> dict[str, Path]:
 
 def start_files(mouse_root: dict[str, Path]) -> FilesPty:
     binary = require_files_binary()
-    editor = shlex.join(["ln", "-s", "-t", str(mouse_root["opened"])])
+    script = mouse_root["state"] / "record-file"
+    script.write_text('#!/bin/sh\nexec /bin/ln -s "$2" "$1/"\n', encoding="utf-8")
+    script.chmod(0o755)
+    editor = shlex.join([str(script), str(mouse_root["opened"])])
     pty = FilesPty(
         binary,
         mouse_root["folder"],

@@ -64,7 +64,7 @@ pub enum Message {
     Back,
     Consent(String, Sender<bool>),
     Changed(Action, String, BTreeSet<String>),
-    Done(Result<Vec<String>, String>),
+    Done(Result<String, String>),
 }
 
 pub struct App {
@@ -78,6 +78,7 @@ pub struct App {
     pub list_top: usize,
     pub general_top: usize,
     pub general_size: (u16, u16),
+    pub general_follow_focus: bool,
     pub feedback: String,
     pub feedback_top: u16,
     pub dialog: Option<Dialog>,
@@ -114,6 +115,7 @@ impl App {
             list_top: 0,
             general_top: 0,
             general_size: (0, 0),
+            general_follow_focus: true,
             feedback: error.unwrap_or_else(|| "Icons: restart. Editor: next file open.".into()),
             feedback_top: 0,
             dialog: None,
@@ -354,6 +356,7 @@ impl App {
 
     pub fn start(&mut self, action: Action, id: String, preview: Option<BTreeSet<String>>) {
         self.busy = true;
+        self.feedback_top = 0;
         self.feedback = format!("Working on {id}... (operations cannot run concurrently)");
         let tx = self.tx.clone();
         let protected = self.protected.clone();
@@ -372,7 +375,16 @@ impl App {
                     Ok(changed) => Message::Changed(action, id, changed.0),
                     Err(error) => Message::Done(Err(format!("{error:#}"))),
                 },
-                Ok(lines) => Message::Done(Ok(lines)),
+                Ok(affected) => {
+                    let names = if affected.is_empty() {
+                        "none".into()
+                    } else {
+                        affected.join(", ")
+                    };
+                    Message::Done(Ok(format!(
+                        "{action:?}: {id}; affected: {names}. Restart desktop to apply."
+                    )))
+                }
             };
             if let Err(error) = tx.send(message) {
                 eprintln!("Cannot deliver operation result: {error}");
@@ -419,11 +431,9 @@ impl App {
                 Message::Done(result) => {
                     self.busy = false;
                     self.refresh();
+                    self.feedback_top = 0;
                     self.feedback = match result {
-                        Ok(lines) => format!(
-                            "{}\nRestart desktop to apply plugin changes.",
-                            lines.join("\n")
-                        ),
+                        Ok(text) => text,
                         Err(error) => format!("Operation failed: {error}"),
                     };
                 }

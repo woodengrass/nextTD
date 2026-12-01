@@ -1,10 +1,12 @@
 import os
 import shlex
+import sys
 from pathlib import Path
 
 import anyio
 import pytest
 from ghostty_textual import TerminalView
+from native_processes import executable_path
 from test_settings_ui import make_app
 from textual.widgets import Static
 
@@ -69,10 +71,10 @@ async def test_terminal_forwards_tab_and_control_keys_without_stealing_focus(
     async with app.run_test(size=(100, 30)) as pilot:
         _view, terminal, session = await focus_shell(app, pilot)
         command = (
-            b"python3 -c 'import sys; print(\"GO\"+\"ING\", flush=True); "
-            b"print(\"READ:\"+repr(sys.stdin.readline()), flush=True)'\n"
+            f"{shlex.quote(sys.executable)} -c "
+            """'import sys; print("GO"+"ING", flush=True); print("READ:"+repr(sys.stdin.readline()), flush=True)'\n"""
         )
-        await session.send(command)
+        await session.send(command.encode())
         await wait_for(lambda: "GOING" in screen_text(terminal))
         await pilot.press("a", "tab", "b", "ctrl+t", "enter")
         await wait_for(lambda: "READ:'a\\tb\\x14\\n'" in screen_text(terminal))
@@ -96,7 +98,7 @@ async def test_fullscreen_curses_program_receives_a_key_and_returns_to_shell(
     )
     async with app.run_test(size=(100, 30)) as pilot:
         _view, terminal, session = await focus_shell(app, pilot)
-        await session.send(f"python3 {shlex.quote(str(program))}\n".encode())
+        await session.send(f"{shlex.quote(sys.executable)} {shlex.quote(str(program))}\n".encode())
         await wait_for(lambda: "CURSES_READY" in screen_text(terminal))
         await pilot.press("z")
         await wait_for(lambda: "CURSES_RESULT:z" in screen_text(terminal))
@@ -151,11 +153,11 @@ async def test_closing_pane_reaps_the_shell_and_foreground_job(
         foreground = os.tcgetpgrp(session.master)
         assert foreground > 0
         await wait_for(
-            lambda: Path(f"/proc/{foreground}/cmdline").read_bytes().split(b"\0")[0].endswith(b"sleep")
+            lambda: Path(executable_path(foreground) or "").name == "sleep"
         )
     assert session.process.poll() is not None
-    process_stat = Path(f"/proc/{foreground}/stat")
-    assert not process_stat.exists(), process_stat.read_text(encoding="utf-8")
+    with pytest.raises(ProcessLookupError):
+        os.kill(foreground, 0)
     with pytest.raises(ProcessLookupError):
         os.killpg(foreground, 0)
 
@@ -168,16 +170,17 @@ async def test_closing_pane_terminates_a_foreground_job_ignoring_hangup(
     async with app.run_test(size=(100, 30)) as pilot:
         _view, terminal, session = await focus_shell(app, pilot)
         command = (
-            b"python3 -c 'import signal,time; signal.signal(signal.SIGHUP,signal.SIG_IGN); "
-            b"print(\"STUBBORN_\"+\"READY\",flush=True); time.sleep(60)'\n"
+            f"{shlex.quote(sys.executable)} -c "
+            """'import signal,time; signal.signal(signal.SIGHUP,signal.SIG_IGN); """
+            """print("STUBBORN_"+"READY",flush=True); time.sleep(60)'\n"""
         )
-        await session.send(command)
+        await session.send(command.encode())
         await wait_for(lambda: "STUBBORN_READY" in screen_text(terminal))
         assert session.master is not None
         foreground = os.tcgetpgrp(session.master)
         assert foreground > 0 and foreground != session.process.pid
     assert session.process.poll() is not None
-    process_stat = Path(f"/proc/{foreground}/stat")
-    assert not process_stat.exists(), process_stat.read_text(encoding="utf-8")
+    with pytest.raises(ProcessLookupError):
+        os.kill(foreground, 0)
     with pytest.raises(ProcessLookupError):
         os.killpg(foreground, 0)

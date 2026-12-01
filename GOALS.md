@@ -13,4 +13,4 @@
 ## Constraints
 - 保留既有使用者設定與工作階段；VM 是獨立副本，也不得刪除或覆寫其中的設定與 session。
 - 插件提供的外部工具自動安裝須先取得使用者確認；允許使用者自行安裝。
-- 第一版正式支援 Linux x86-64。
+- 正式支援 Linux x86-64 與 macOS Apple Silicon（arm64）。

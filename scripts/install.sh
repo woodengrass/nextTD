@@ -17,12 +17,11 @@
 # ${XDG_DATA_HOME:-~/.local/share}/tdnext), so removing DEST never removes
 # settings. An existing BIN_DIR/tdnext that is not this installation's
 # symlink is never replaced. No root, no Python, no settings or sessions are
-# touched. Needs bash, curl, tar, gzip, coreutils, findutils, diffutils, awk.
+# touched. Uses GNU tools on Linux and stock system tools on macOS.
 set -euo pipefail
 
 PROG="tdnext-install"
 REPO="woodengrass/nextTD"
-ASSET="tdnext-linux-x86_64.tar.gz"
 ACTIVATOR="install-verified-dist.sh"
 SIGNER_WORKFLOW="$REPO/.github/workflows/release-smoke.yml"
 
@@ -48,22 +47,6 @@ need_arg() {
   (($# >= 2)) && [[ -n "$2" ]] || fail "$1 needs a value (see --help)"
 }
 
-# Settings directory as native-manager/src/state_dir.rs resolves it for an
-# installed binary.
-state_dir() {
-  local dir
-  if [[ -n "${TDNEXT_STATE_DIR:-}" ]]; then
-    dir="$TDNEXT_STATE_DIR"
-    # shellcheck disable=SC2088 # matching a literal leading ~ on purpose
-    [[ "$dir" = "~" || "$dir" = "~/"* ]] && dir="$HOME${dir:1}"
-  elif [[ "${XDG_DATA_HOME:-}" = /* ]]; then
-    dir="$XDG_DATA_HOME/tdnext"
-  else
-    dir="$HOME/.local/share/tdnext"
-  fi
-  realpath -m -- "$dir"
-}
-
 # The whole script is one function so a piped or partly downloaded script
 # never runs a prefix of itself.
 main() {
@@ -84,19 +67,28 @@ main() {
   done
 
   [[ -n "${HOME:-}" ]] || fail "HOME is not set"
-  DEST="${DEST:-$HOME/.local/opt/tdnext}"
-  BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
-  STATE="$(state_dir)"
-  DEST_ABS="$(realpath -m -- "$DEST")"
-  if [[ "$DEST_ABS" = "$STATE" || "$DEST_ABS/" = "$STATE/"* || "$STATE/" = "$DEST_ABS/"* ]]; then
-    fail "--dest $DEST_ABS overlaps the settings directory $STATE; choose another --dest"
-  fi
-  [[ "$(uname -s)" = Linux && "$(uname -m)" = x86_64 ]] \
-    || fail "only Linux x86-64 is supported (this is $(uname -s) $(uname -m))"
-  for tool in curl tar gzip sha256sum find cmp awk realpath; do
+  PLATFORM="$(uname -s):$(uname -m)"
+  case "$PLATFORM" in
+    Linux:x86_64)
+      ASSET="tdnext-linux-x86_64.tar.gz"
+      platform_tools=(sha256sum)
+      ;;
+    Darwin:arm64)
+      ASSET="tdnext-macos-arm64.tar.gz"
+      platform_tools=(shasum perl)
+      ;;
+    *) fail "supported platforms are Linux x86-64 and macOS Apple Silicon (this is $(uname -sm))" ;;
+  esac
+  for tool in curl tar gzip find cmp awk "${platform_tools[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool '$tool' not found on PATH"
   done
-
+  DEST="${DEST:-$HOME/.local/opt/tdnext}"
+  BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+  if [[ "$PLATFORM" = Linux:x86_64 ]]; then
+    # A version-pinned release can provide an older activator without this check.
+    source "$(dirname "$0")/install-linux-destination.sh"
+    check_linux_destination "$DEST"
+  fi
   if [[ -z "$BASE_URL" ]]; then
     if [[ "$VERSION" = latest ]]; then
       BASE_URL="https://github.com/$REPO/releases/latest/download"
@@ -106,7 +98,7 @@ main() {
   fi
   BASE_URL="${BASE_URL%/}"
 
-  WORK="$(mktemp -d -t tdnext-install-XXXXXX)"
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/tdnext-install.XXXXXX")"
   trap 'rm -rf -- "$WORK"' EXIT
 
   for name in "$ASSET" "$ASSET.sha256" "$ACTIVATOR"; do

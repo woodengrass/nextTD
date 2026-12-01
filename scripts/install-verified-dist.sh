@@ -32,8 +32,8 @@
 # and modes byte-match the candidate. A tampered release is refused, never
 # activated.
 #
-# Runtime: digest mode needs only bash, tar, sha256sum, ln, mv, stat and
-# mktemp (no Python). --verify additionally needs the verification
+# Runtime: digest mode uses GNU tools on Linux and stock tools on macOS
+# (no Python). --verify additionally needs the verification
 # workstation: this repo checkout with its Python/venv toolchain, because it
 # runs the real verifier.
 set -euo pipefail
@@ -42,6 +42,7 @@ PROG="install-verified-dist"
 EXPECTED_TOP="tdnext"
 EXPECTED_MEMBERS="tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core LICENSE.zellij-0.45.1"
 BINARIES="tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core"
+OS="$(uname -s)"
 
 fail() {
   echo "$PROG: error: $1" >&2
@@ -102,6 +103,128 @@ if [[ -n "$DIGEST_FILE" ]]; then
   test -f "$DIGEST_FILE" || fail "digest file not found: $DIGEST_FILE"
 fi
 
+check_darwin_destination() {
+  /usr/bin/perl -MCwd=getcwd -MErrno=ENOENT,ENOTDIR -MFile::Basename=dirname -e '
+    sub resolve {
+        my ($path) = @_;
+        if ($path !~ m{^/}) {
+            my $cwd = getcwd() // die "cannot resolve the working directory: $!\n";
+            $path = "$cwd/$path";
+        }
+        my @remaining = split m{/+}, $path;
+        my @resolved;
+        my $links = 0;
+        while (@remaining) {
+            my $part = shift @remaining;
+            next if $part eq "" || $part eq ".";
+            if ($part eq "..") {
+                pop @resolved;
+                next;
+            }
+            my $candidate = "/" . join("/", @resolved, $part);
+            my @entry = lstat $candidate;
+            die "lstat $candidate: $!\n" if !@entry && $! != ENOENT && $! != ENOTDIR;
+            if (@entry && -l _) {
+                die "too many symlinks resolving $path\n" if ++$links > 40;
+                my $target = readlink $candidate // die "readlink $candidate: $!\n";
+                @resolved = () if $target =~ m{^/};
+                unshift @remaining, split m{/+}, $target;
+            } else {
+                push @resolved, $part;
+            }
+        }
+
+        my @suffix;
+        my $ancestor = "/" . join("/", @resolved);
+        until (-d $ancestor) {
+            unshift @suffix, pop @resolved;
+            $ancestor = "/" . join("/", @resolved);
+        }
+        return [$ancestor, \@suffix];
+    }
+
+    # Match native-manager/src/state_dir.rs for the executable being installed.
+    sub state_dir {
+        my ($dest) = @_;
+        my $home = $ENV{HOME} // "/root";
+        my $home_prefix = length($home) ? "$home/" : "";
+        if (exists $ENV{TDNEXT_STATE_DIR}) {
+            my $state = $ENV{TDNEXT_STATE_DIR};
+            return $home if $state eq "~";
+            $state =~ s{^~/+}{$home_prefix};
+            return $state;  # An empty or relative path resolves from cwd.
+        }
+        my $dir = resolve("$dest/releases")->[0];
+        while (1) {
+            my $marker = "$dir/pyproject.toml";
+            if (-f $marker && -d "$dir/src/tdnext") {
+                open my $file, "<", $marker or die "open $marker: $!\n";
+                local $/;
+                my $contents = <$file>;
+                return "$dir/state" if defined($contents) && index($contents, "terminal-desktop-next") >= 0;
+            }
+            last if $dir eq "/";
+            $dir = dirname($dir);
+        }
+        my $xdg = $ENV{XDG_DATA_HOME} // "";
+        return "$xdg/tdnext" if $xdg =~ m{^/};
+        return "${home_prefix}.local/share/tdnext";
+    }
+
+    sub identity {
+        my ($path) = @_;
+        my @entry = stat $path or die "stat $path: $!\n";
+        return "$entry[0]:$entry[1]";
+    }
+
+    sub may_contain {
+        my ($base, $path) = @_;
+        my $base_id = identity($base->[0]);
+        my $ancestor = $path->[0];
+        my ($prefix, $suffix) = ($base->[1], $path->[1]);
+        if (identity($ancestor) eq $base_id) {
+            return 0 if @$prefix > @$suffix;
+            # For missing entries only a distinct portable ASCII component
+            # proves disjointness. APFS Unicode lookup can differ from Perl
+            # case folding or normalization, even on case-sensitive volumes.
+            for my $i (0 .. $#$prefix) {
+                my ($left, $right) = ($prefix->[$i], $suffix->[$i]);
+                next unless $left =~ /\A[A-Za-z0-9._-]*[A-Za-z0-9_-]\z/
+                         && $right =~ /\A[A-Za-z0-9._-]*[A-Za-z0-9_-]\z/;
+                $left =~ tr/A-Z/a-z/;
+                $right =~ tr/A-Z/a-z/;
+                return 0 if $left ne $right;
+            }
+            return 1;
+        }
+        return 0 if @$prefix;
+        while ($ancestor ne "/") {
+            $ancestor = dirname($ancestor);
+            return 1 if identity($ancestor) eq $base_id;
+        }
+        return 0;
+    }
+
+    my ($dest) = @ARGV;
+    my $state = state_dir($dest);
+    my ($dest_path, $state_path) = map { resolve($_) } ($dest, $state);
+    $state = getcwd() unless length($state);
+    die "--dest $dest potentially overlaps the settings directory $state; choose another --dest\n"
+        if may_contain($dest_path, $state_path) || may_contain($state_path, $dest_path);
+  ' -- "$DEST"
+}
+
+check_destination() {
+  if [[ "$OS" = Darwin ]]; then
+    check_darwin_destination || fail "installation destination rejected"
+  else
+    source "$(dirname "$0")/install-linux-destination.sh"
+    check_linux_destination "$DEST"
+  fi
+}
+
+check_destination
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 WORK=""
@@ -116,22 +239,25 @@ trap 'exit 143' TERM
 
 [[ ! -L "$DEST/releases" ]] || fail "releases must be a real directory"
 if ((DRY_RUN)); then
-  WORK="$(mktemp -d -t tdnext-install-XXXXXX)"
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/tdnext-install.XXXXXX")"
 else
   mkdir -p -- "$DEST/releases"
   WORK="$(mktemp -d -- "$DEST/releases/.stage.XXXXXX")"
-  WORK="$(realpath -- "$WORK")"
+  WORK="$(cd -- "$WORK" && pwd -P)"
 fi
 
 # Always install from a private immutable copy, so the hashed bytes and the
 # unpacked bytes are provably the same even if the source path changes.
 COPY="$WORK/archive.tar.gz"
 cp -- "$ARCHIVE" "$COPY"
-chmod 444 -- "$COPY"
+chmod 444 "$COPY"
 
-ACTUAL="$(sha256sum < "$COPY")"
+if [[ "$OS" = Darwin ]]; then
+  ACTUAL="$(shasum -a 256 < "$COPY")"
+else
+  ACTUAL="$(sha256sum < "$COPY")"
+fi
 ACTUAL="${ACTUAL%% *}"
-ACTUAL="${ACTUAL,,}"
 
 read_digest() {
   local file="$1" record hex basename
@@ -148,7 +274,7 @@ read_digest() {
       fail "digest record basename '$basename' does not match archive basename '$2'"
     fi
   fi
-  printf '%s\n' "${hex,,}"
+  printf '%s\n' "$hex" | tr 'A-F' 'a-f'
 }
 
 if ((VERIFY == 1)); then
@@ -172,24 +298,29 @@ else
     || fail "digest mismatch: archive sha256 $ACTUAL != trusted $EXPECTED; no activation"
 fi
 
-# GNU tar: keep absolute names intact and escape embedded newlines. Compare
+# Keep absolute names intact and escape embedded newlines. Compare
 # the complete sorted listing (including types and duplicates) before extract.
 export LC_ALL=C
-tar --absolute-names --numeric-owner --quoting-style=escape -tvzf "$COPY" |
-  awk '{type=substr($0,1,1); if (!sub(/^[^ ]+ +[0-9]+\/[0-9]+ +[0-9]+ [^ ]+ [^ ]+ /,"")) exit 1;
-        print type, $0}' | sort >"$WORK/members.txt"
+if [[ "$OS" = Darwin ]]; then
+  /usr/bin/tar -P --numeric-owner -tvzf "$COPY" |
+    awk '{type=substr($0,1,1); if (!sub(/^[^ ]+ +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +[^ ]+ +[0-9]+ +[^ ]+ /,"")) exit 1;
+          print type, $0}' | sort >"$WORK/members.txt"
+else
+  tar --absolute-names --numeric-owner --quoting-style=escape -tvzf "$COPY" |
+    awk '{type=substr($0,1,1); if (!sub(/^[^ ]+ +[0-9]+\/[0-9]+ +[0-9]+ [^ ]+ [^ ]+ /,"")) exit 1;
+          print type, $0}' | sort >"$WORK/members.txt"
+fi
 {
   echo "d $EXPECTED_TOP/"
   for name in $EXPECTED_MEMBERS; do echo "- $EXPECTED_TOP/$name"; done
 } | sort | cmp -s - "$WORK/members.txt" || fail "unexpected archive layout"
 mkdir "$WORK/stage"
-(umask 022; tar --no-same-owner --no-same-permissions -xzf "$COPY" -C "$WORK/stage")
+(umask 022; COPYFILE_DISABLE=1 tar --no-same-owner --no-same-permissions -xzf "$COPY" -C "$WORK/stage")
 
-mapfile -t TOPS < <(find "$WORK/stage" -mindepth 1 -maxdepth 1)
-if ((${#TOPS[@]} != 1)) || [[ "${TOPS[0]}" != "$WORK/stage/$EXPECTED_TOP" ]]; then
+if [[ "$(find "$WORK/stage" -mindepth 1 -maxdepth 1)" != "$WORK/stage/$EXPECTED_TOP" ]]; then
   fail "archive must contain exactly one top-level $EXPECTED_TOP/ directory; no activation"
 fi
-CANDIDATE="${TOPS[0]}"
+CANDIDATE="$WORK/stage/$EXPECTED_TOP"
 test -d "$CANDIDATE" && ! test -L "$CANDIDATE" \
   || fail "top-level $EXPECTED_TOP/ is not a real directory; no activation"
 
@@ -213,7 +344,7 @@ check_exact_layout() {
 compare_release() {
   local old="$1" new="$2" name om nm
   [[ -d "$old" && ! -L "$old" ]] || { echo "not a real release directory"; return 1; }
-  [[ "$(find "$old" -mindepth 1 -maxdepth 1 -printf . | wc -c)" -eq 7 ]] \
+  [[ "$(find "$old" -mindepth 1 -maxdepth 1 -exec printf . \; | wc -c)" -eq 7 ]] \
     || { echo "existing release has wrong number of members"; return 1; }
   [[ -f "$old/digest.sha256" && ! -L "$old/digest.sha256" ]] \
     || { echo "existing digest.sha256 is not a regular file"; return 1; }
@@ -222,7 +353,11 @@ compare_release() {
   for name in $EXPECTED_MEMBERS; do
     test -f "$old/$name" && ! test -L "$old/$name" \
       || { echo "existing member $name is missing or not a regular file"; return 1; }
-    om="$(stat -c %a -- "$old/$name")"; nm="$(stat -c %a -- "$new/$name")"
+    if [[ "$OS" = Darwin ]]; then
+      om="$(stat -f %Lp "$old/$name")"; nm="$(stat -f %Lp "$new/$name")"
+    else
+      om="$(stat -c %a -- "$old/$name")"; nm="$(stat -c %a -- "$new/$name")"
+    fi
     test "$om" = "$nm" || { echo "mode mismatch on $name ($om != $nm)"; return 1; }
     cmp -s -- "$old/$name" "$new/$name" \
       || { echo "content mismatch on $name"; return 1; }
@@ -233,8 +368,8 @@ compare_release() {
 LAYOUT_ERR=""
 LAYOUT_ERR="$(check_exact_layout "$CANDIDATE" 2>&1)" \
   || fail "package layout rejected ($LAYOUT_ERR); no activation"
-for name in $BINARIES; do chmod 0755 -- "$CANDIDATE/$name"; done
-chmod 0644 -- "$CANDIDATE/LICENSE.zellij-0.45.1"
+for name in $BINARIES; do chmod 0755 "$CANDIDATE/$name"; done
+chmod 0644 "$CANDIDATE/LICENSE.zellij-0.45.1"
 
 RELEASE="$DEST/releases/$ACTUAL"
 printf '%s  %s\n' "$ACTUAL" "${ARCHIVE##*/}" >"$CANDIDATE/digest.sha256"
@@ -248,7 +383,12 @@ fi
 
 if ((!DRY_RUN)) && [[ ! -e "$RELEASE" && ! -L "$RELEASE" ]]; then
   # No clobber or nesting: a concurrent winner leaves our candidate in place.
-  mv -nT -- "$CANDIDATE" "$RELEASE" || [[ -e "$RELEASE" || -L "$RELEASE" ]] \
+  if [[ "$OS" = Darwin ]]; then
+    # A concurrent install creates a nonempty directory, which rename cannot replace.
+    /usr/bin/perl -e 'exit !rename($ARGV[0], $ARGV[1])' -- "$CANDIDATE" "$RELEASE"
+  else
+    mv -nT -- "$CANDIDATE" "$RELEASE"
+  fi || [[ -e "$RELEASE" || -L "$RELEASE" ]] \
     || fail "cannot commit release $RELEASE"
 fi
 if [[ -d "$CANDIDATE" && ( -e "$RELEASE" || -L "$RELEASE" ) ]]; then
@@ -277,6 +417,10 @@ LINK_TMP="$DEST/.current.new.$$"
 ln -s "releases/$ACTUAL" "$LINK_TMP"
 # Same directory, so rename(2) is atomic: readers see the old or the new
 # release, never a half switch. Old releases are kept for rollback.
-mv -T -- "$LINK_TMP" "$DEST/current"
+if [[ "$OS" = Darwin ]]; then
+  /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' -- "$LINK_TMP" "$DEST/current"
+else
+  mv -T -- "$LINK_TMP" "$DEST/current"
+fi
 LINK_TMP=""
 echo "$PROG: activated: current -> releases/$ACTUAL (sha256 $ACTUAL)."

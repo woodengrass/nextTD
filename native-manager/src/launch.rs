@@ -62,6 +62,7 @@ pub fn launch(launch: &Launch) -> Result<()> {
         .arg(&launch.core_bin)
         .args(["--config"])
         .arg(&launch.config_path)
+        .arg("--")
         .arg(&launch.directory)
         .env_clear()
         .envs(&vars)

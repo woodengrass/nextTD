@@ -38,9 +38,9 @@ pub fn desktop(manager: &Manager, directory: &Path) -> Result<()> {
             desktop_bin.display()
         );
     }
-    let directory = std::fs::canonicalize(directory)
+    let resolved = std::fs::canonicalize(directory)
         .with_context(|| format!("opening directory {}", directory.display()))?;
-    if !directory.is_dir() {
+    if !resolved.is_dir() {
         anyhow::bail!("{} is not a directory", directory.display());
     }
     let tdnext_exe = current_exe
@@ -60,7 +60,7 @@ pub fn desktop(manager: &Manager, directory: &Path) -> Result<()> {
         desktop_bin,
         core_bin,
         config_path,
-        directory,
+        directory: directory.to_owned(),
         host_id: session.host_id,
         protected,
         root: manager.root.clone(),

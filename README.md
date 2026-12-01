@@ -12,9 +12,11 @@ a compatibility probe, not a build-identity check; stock Zellij is not used.
 
 ## Requirements
 
-- Linux x86-64 (the first officially supported platform). The release
+- Linux x86-64. The release
   executables are statically linked, so any distribution works regardless
   of its glibc or OpenSSL version.
+- macOS on Apple Silicon (arm64). The release uses only macOS system libraries;
+  Homebrew and Xcode are not needed to install or run it. Intel Macs are unsupported.
 - A terminal; a Nerd Font only if you select Codicons (see Icons below)
 
 The project does not require root access or modify existing user settings or
@@ -33,8 +35,8 @@ This puts the programs in `~/.local/opt/tdnext` and links `tdnext` into
 `~/.local/bin`; running it again updates to the latest release and keeps
 the previous ones. Pass options to `install.sh`, for example
 `bash install.sh --version v0.1.0`; `--help` lists `--dest` and `--bin-dir`. The
-installer needs `bash`, `curl`, `tar`, `gzip` and the standard GNU
-coreutils, findutils, diffutils and awk.
+installer uses standard GNU shell tools on Linux and the tools already
+included in macOS, including its Bash 3.2.
 
 Each release is built and attested by this repository's release workflow.
 When the [GitHub CLI](https://cli.github.com/) is logged in, the installer
@@ -44,6 +46,8 @@ not a tampered release. To check a downloaded archive yourself:
 
 ```sh
 gh attestation verify tdnext-linux-x86_64.tar.gz --repo woodengrass/nextTD
+# On an Apple Silicon Mac:
+gh attestation verify tdnext-macos-arm64.tar.gz --repo woodengrass/nextTD
 ```
 
 To uninstall, remove `~/.local/bin/tdnext` and `~/.local/opt/tdnext`. Your
@@ -55,13 +59,17 @@ settings stay in the state directory (`~/.local/share/tdnext` by default).
 make dist DIST=/path/to/dist ZELLIJ_SRC=/path/to/pinned-zellij
 ```
 
-`DIST` must be a new directory. Building requires Rust 1.95 with the
-`x86_64-unknown-linux-musl` target (rustup installs it from
-`rust-toolchain.toml`), a C compiler, `musl-gcc` (Ubuntu/Debian:
-`musl-tools`), `perl`, `make`, `pkg-config` and a local `ZELLIJ_SRC`
-checkout at the pinned commit. `make check` also needs OpenSSL development
-headers for the core's host test suites. Move the resulting directory as a unit; it needs
-neither the source tree nor those build tools to run.
+`DIST` must be a new directory. Building requires Rust (1.95 is pinned in
+`rust-toolchain.toml`), a C compiler, Perl, make, pkg-config and a local
+`ZELLIJ_SRC` checkout at the pinned commit.
+
+- Linux: install `musl-gcc` (Ubuntu/Debian: `musl-tools`). With rustup,
+  staging adds the `x86_64-unknown-linux-musl` target when missing.
+- macOS: use native arm64 Rust and the Xcode Command Line Tools (`xcode-select
+  --install`); the native Rust target is already available.
+
+Move the resulting directory as a unit; it needs neither the source tree nor
+the build tools to run.
 
 ## Installing a verified distribution (operator-local)
 
@@ -81,7 +89,7 @@ Choose exactly one trust option:
   trusted channel. A checksum supplied inside the archive is not evidence
   of verification. A digest mismatch leaves `current` untouched.
 
-Digest mode uses standard Linux shell tools and needs no Python. `--verify`
+Digest mode uses standard Linux or macOS shell tools and needs no Python. `--verify`
 needs the verification workstation with this checkout's Python environment:
 
 ```sh
@@ -177,6 +185,14 @@ Keys:
   sidebar, and `Ctrl+q` to close the desktop session.
 - In Files, use the arrow keys and Enter to navigate; press `?` for file
   operations.
+- macOS: terminals send Option+key as a typed character by default, so the
+  `Alt` shortcuts above do nothing until Option is set to act as Alt. In
+  Ghostty, add `macos-option-as-alt = true` to its config; in Terminal.app,
+  enable Settings → Profiles → Keyboard → "Use Option as Meta key"; in iTerm2,
+  set Settings → Profiles → Keys → Left Option key to "Esc+".
+- Use an English (Latin) input source for desktop shortcuts. With an input
+  source such as Zhuyin, single-key shortcuts after a prefix (for example `n`
+  after `Ctrl+p`) are not recognized.
 
 ## Development (Python, dev only)
 
@@ -187,6 +203,12 @@ Python. To run the full development gate:
 ```sh
 make check ZELLIJ_SRC=/path/to/pinned-zellij
 ```
+
+`make check` requires the pinned Rust 1.95 toolchain with rustfmt and clippy,
+uv with Python 3.12, tmux, btop, Neovim, vi and OpenSSL development headers
+for the core's host tests. On macOS, install the developer dependencies
+with `brew install btop neovim openssl@3 pkg-config tmux` and set
+`OPENSSL_DIR="$(brew --prefix openssl@3)"` for `make check`.
 
 The bundled icon provider uses Microsoft Codicons, licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via the

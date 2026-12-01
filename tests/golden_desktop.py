@@ -16,8 +16,8 @@ drives focused keyboard input, waits on visible readiness text (never exact
 ANSI sequences), and then verifies that the operations actually persisted:
 renamed/deleted files on disk, the new provider in ``appearance.json``,
 and the toggled plugin in ``plugins.json``. The golden frame itself is
-captured before any mutating keystroke, so full-cell appearance equality
-is preserved without masks.
+captured before any mutating keystroke. Only btop's content styles are
+excluded from comparison, as recorded in frozen-release-verification.adr.md.
 
 The distribution under test arrives exclusively through the
 ``TDNEXT_VERIFIED_DIST_ROOT`` environment variable, set by
@@ -32,14 +32,15 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from golden_screen import ANSI16_DIR, wait_for_frame
-from native_processes import tagged_processes, terminate_tagged
+from golden_screen import ANSI16_DIR, CellRect, wait_for_frame
+from native_processes import exe_matches_expected, tagged_processes, terminate_tagged
 
 DIST_ENV = 'TDNEXT_VERIFIED_DIST_ROOT'
 WORK_ROOT = Path('/tmp/tdnext-golden-screen')
@@ -132,6 +133,8 @@ def child_env(home: Path, state: Path, tag: str, term: str) -> dict[str, str]:
     for key in [key for key in env if key.startswith(('UV_', 'CONDA_', 'VIRTUALENV_'))]:
         env.pop(key, None)
     env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+    if sys.platform == 'darwin':
+        env['PATH'] = '/opt/homebrew/bin:' + env['PATH']
     return env
 
 
@@ -171,15 +174,16 @@ def poll_state(timeout: float, description: str, check: Callable[[], bool]) -> N
         time.sleep(_POLL_INTERVAL)
 
 
-def verify_dist_panes(tag: str, dist: Path) -> None:
+def verify_dist_panes(tag: str, dist: Path) -> dict[str, str]:
     """Prove the panes run archive executables, not text or Python.
 
     Every tagged process must be free of Python interpreters, source-tree
     paths, and test-override variables, and the real archived Files pane
-    binary must be observed among them.
+    binary must be observed among them. Return its live pane environment
+    so geometry queries address the same private core session.
     """
     files_binary = dist / 'tdnext-files'
-    saw_files = False
+    files_env = None
     for pid, entries, command in tagged_processes(tag):
         if not command or not command[0]:
             continue
@@ -193,16 +197,38 @@ def verify_dist_panes(tag: str, dist: Path) -> None:
         for banned in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV'):
             if banned in process_env:
                 raise AssertionError(f'archive pane leaks {banned}: pid={pid} {command!r}')
-        try:
-            if os.path.samefile(f'/proc/{pid}/exe', files_binary):
-                saw_files = True
-        except OSError:
-            continue
-    if not saw_files:
+        if exe_matches_expected(pid, files_binary):
+            files_env = process_env
+    if files_env is None:
         raise AssertionError(
             f'archived tdnext-files pane not observed for tag {tag!r}; '
             'the scene must run the archive executables, not just their text'
         )
+    return files_env
+
+
+def monitor_content(dist: Path, env: dict[str, str], files_env: dict[str, str], cols: int, rows: int) -> CellRect:
+    core_env = dict(env, ZELLIJ_SOCKET_DIR=files_env['ZELLIJ_SOCKET_DIR'])
+    result = subprocess.run(
+        [dist / 'tdnext-core', '--session', files_env['ZELLIJ_SESSION_NAME'],
+         'action', 'list-panes', '--all', '--json'],
+        env=core_env, check=True, capture_output=True, text=True, timeout=10,
+    )
+    panes = json.loads(result.stdout)
+    monitor_panes = [
+        pane for pane in panes
+        if pane['tab_name'] == 'Monitor' and not pane['is_plugin'] and not pane['is_suppressed']
+        and not pane['is_floating'] and Path(pane.get('pane_command', '')).name == 'btop'
+    ]
+    assert len(monitor_panes) == 1, f'expected one tiled Monitor btop pane, got:\n{result.stdout}'
+    pane = monitor_panes[0]
+    content = CellRect(pane['pane_content_x'], pane['pane_content_y'],
+                       pane['pane_content_columns'], pane['pane_content_rows'])
+    assert (
+        0 <= content.x < content.x + content.cols <= cols
+        and 0 <= content.y < content.y + content.rows <= rows
+    ), f'invalid Monitor content bounds for {cols}x{rows}: {content}'
+    return content
 
 
 @contextmanager
@@ -222,7 +248,10 @@ def desktop(name: str, term: str):
             example = work / 'example.txt'
             example.write_text('golden example\n', encoding='utf-8')
             os.utime(example, (946684800, 946684800))
-            with tempfile.TemporaryDirectory(prefix='tdnext-golden-') as tmp:
+            with tempfile.TemporaryDirectory(
+                prefix='tdn-' if sys.platform == 'darwin' else 'tdnext-golden-',
+                dir='/tmp' if sys.platform == 'darwin' else None,
+            ) as tmp:
                 home = Path(tmp)
                 (home / 'runtime').mkdir(mode=0o700)
                 state = home / 'state'
@@ -320,7 +349,7 @@ def disable_codicons_plugin(socket: Path, env: dict[str, str]) -> None:
     tmux(socket, 'send-keys', '-t', 'golden', 'Down')
     tmux(socket, 'send-keys', '-t', 'golden', 'Down')
     tmux(socket, 'send-keys', '-t', 'golden', 'd')
-    wait_text(socket, 'Restart desktop to apply plugin changes.')
+    wait_text(socket, 'Disable: icons; affected: icons. Restart desktop to apply.')
 
     assert listed_plugins(env) == (installed, enabled - {'icons'})
 
@@ -355,8 +384,10 @@ def scene(name: str, term: str) -> str:
             wait_text(socket, '$')
             tmux(socket, 'send-keys', '-t', 'golden', "printf 'GOLDEN_RESULT:%s\\n' hello", 'Enter')
             wait_text(socket, 'GOLDEN_RESULT:hello')
-        verify_dist_panes(tag, dist_root())
-        frame = wait_for_frame(name, socket, 'golden', cols, rows, golden_dir=ANSI16_DIR)
+        dist = dist_root()
+        files_env = verify_dist_panes(tag, dist)
+        content = monitor_content(dist, env, files_env, cols, rows) if name.startswith('monitor_') else None
+        frame = wait_for_frame(name, socket, 'golden', cols, rows, golden_dir=ANSI16_DIR, ignore_styles_in=content)
         # The golden frame above is the frozen contract. Only now, with
         # equality already proven, complete the operation the dialog offered
         # and verify it persisted through the real archive panes.

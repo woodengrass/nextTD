@@ -12,10 +12,13 @@ pub type Screen = Terminal<CrosstermBackend<AnsiOutput>>;
 
 pub fn hung_up() -> io::Result<bool> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    Ok(poll(
-        &mut [PollFd::new(&io::stdin(), PollFlags::empty())],
-        Some(&Timespec::default()),
-    )? != 0)
+    let stdin = io::stdin();
+    // Darwin reports PTY hangup only when polling for input.
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+    poll(&mut fds, Some(&Timespec::default()))?;
+    Ok(fds[0]
+        .revents()
+        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
 }
 
 pub fn is_terminal_disconnect(error: &io::Error) -> bool {

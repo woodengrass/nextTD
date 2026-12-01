@@ -32,13 +32,16 @@ fn make_executable(path: &Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn make_fifo(path: &Path) -> Result<(), String> {
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        path,
-        rustix::fs::Mode::from_bits_truncate(0o644),
-    )
-    .map_err(|error| error.to_string())
+pub(crate) fn make_fifo(path: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("mkfifo: {status}"))
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -330,7 +333,18 @@ fn paste_copies_symlink_as_symlink() -> Result<(), String> {
     std::fs::create_dir(&dest_dir).map_err(|error| error.to_string())?;
     let source = root.path().join("link");
     std::os::unix::fs::symlink("note.txt", &source).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["-h", "+a", "user:nobody deny read"])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
     let target = paste(&source, &dest_dir, false)?;
+    #[cfg(target_os = "macos")]
+    assert_eq!(acl_lines(&source).unwrap(), acl_lines(&target).unwrap());
     if std::fs::read_link(&target).map_err(|error| error.to_string())? != Path::new("note.txt") {
         return Err("symlink target was not preserved".to_string());
     }
@@ -1042,7 +1056,7 @@ fn cross_device_fifo_move_preserves_source_and_creates_no_destination() -> Resul
     use std::os::unix::fs::FileTypeExt as _;
 
     let source_dir = dir()?;
-    let destination = tempfile::TempDir::new_in("/dev/shm").map_err(|error| error.to_string())?;
+    let destination = crate::test_dirs::scratch_dir(true).map_err(|error| error.to_string())?;
     let source_device = source_dir
         .path()
         .metadata()
@@ -1130,6 +1144,30 @@ fn atomic_copy_rejects_existing_file_directory_and_symlink_destinations() -> Res
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn set_acl(path: &Path, entry: &str) -> std::io::Result<()> {
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", entry])
+            .arg(path)
+            .status()?
+            .success()
+    );
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn acl_lines(path: &Path) -> std::io::Result<Vec<String>> {
+    let ls = std::process::Command::new("/bin/ls")
+        .arg("-lde")
+        .arg(path)
+        .output()?;
+    assert!(ls.status.success());
+    Ok(String::from_utf8_lossy(&ls.stdout)
+        .lines()
+        .skip(1)
+        .map(String::from)
+        .collect())
+}
 #[test]
 fn copied_tree_drops_inherited_acls() -> Result<(), Box<dyn std::error::Error>> {
     let root = dir()?;
@@ -1138,42 +1176,62 @@ fn copied_tree_drops_inherited_acls() -> Result<(), Box<dyn std::error::Error>> 
     std::fs::create_dir(&tree)?;
     std::fs::create_dir(&dst)?;
     write(&tree.join("file"), b"data")?;
-    // Linux POSIX ACL xattr, granting an additional named user read access.
-    let mut acl = 2u32.to_le_bytes().to_vec();
-    for (tag, perm, id) in [
-        (1u16, 7u16, u32::MAX),
-        (2, 4, 65534),
-        (4, 0, u32::MAX),
-        (16, 4, u32::MAX),
-        (32, 0, u32::MAX),
-    ] {
-        acl.extend(tag.to_le_bytes());
-        acl.extend(perm.to_le_bytes());
-        acl.extend(id.to_le_bytes());
-    }
-    match std::process::Command::new("setfacl")
-        .args(["-m", "d:u:65534:r--"])
-        .arg(&dst)
-        .status()
+    #[cfg(target_os = "linux")]
     {
-        Ok(status) => assert!(status.success()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => rustix::fs::setxattr(
-            &dst,
-            "system.posix_acl_default",
-            &acl,
-            rustix::fs::XattrFlags::empty(),
-        )?,
-        Err(e) => return Err(e.into()),
+        // Linux POSIX ACL xattr, granting an additional named user read access.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (1u16, 7u16, u32::MAX),
+            (2, 4, 65534),
+            (4, 0, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perm.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        match std::process::Command::new("setfacl")
+            .args(["-m", "d:u:65534:r--"])
+            .arg(&dst)
+            .status()
+        {
+            Ok(status) => assert!(status.success()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => rustix::fs::setxattr(
+                &dst,
+                "system.posix_acl_default",
+                &acl,
+                rustix::fs::XattrFlags::empty(),
+            )?,
+            Err(e) => return Err(e.into()),
+        }
+        let result = paste(&tree, &dst, false)?;
+        for (path, attr) in [
+            (&result, "system.posix_acl_default"),
+            (&result, "system.posix_acl_access"),
+            (&result.join("file"), "system.posix_acl_access"),
+        ] {
+            assert_eq!(
+                rustix::fs::getxattr_query(path, attr),
+                Err(rustix::io::Errno::NODATA)
+            );
+        }
     }
-    let result = paste(&tree, &dst, false)?;
-    for (path, attr) in [
-        (&result, "system.posix_acl_default"),
-        (&result, "system.posix_acl_access"),
-        (&result.join("file"), "system.posix_acl_access"),
-    ] {
+    #[cfg(target_os = "macos")]
+    {
+        set_acl(&dst, "everyone allow read,file_inherit,directory_inherit")?;
+        set_acl(&tree, "user:nobody deny execute")?;
+        crate::actions::BEFORE_RECORD.set(Some(Box::new(|path| {
+            assert!(
+                acl_lines(path.parent().unwrap()).unwrap().is_empty(),
+                "the staging directory must not inherit an allow ACL"
+            );
+        })));
+        let result = paste(&tree, &dst, false)?;
+        assert_eq!(acl_lines(&result)?, acl_lines(&tree)?);
         assert_eq!(
-            rustix::fs::getxattr_query(path, attr),
-            Err(rustix::io::Errno::NODATA)
+            acl_lines(&result.join("file"))?,
+            acl_lines(&tree.join("file"))?
         );
     }
     Ok(())
@@ -1183,7 +1241,7 @@ fn copied_tree_drops_inherited_acls() -> Result<(), Box<dyn std::error::Error>> 
 fn copy_separates_linked_names_while_cross_device_move_preserves_them()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = dir()?;
-    let dst = tempfile::tempdir_in("/dev/shm")?;
+    let dst = crate::test_dirs::scratch_dir(true)?;
     let tree = root.path().join("src");
     std::fs::create_dir(&tree)?;
     write(&tree.join("a"), b"linked")?;
@@ -1205,17 +1263,23 @@ fn copy_separates_linked_names_while_cross_device_move_preserves_them()
 #[test]
 fn nested_bind_mount_blocks_all_unlinks() -> Result<(), Box<dyn std::error::Error>> {
     // Probe the live namespace read-only; never run deletion against /proc.
+    #[cfg(target_os = "linux")]
     let proc = Path::new("/proc");
+    #[cfg(target_os = "macos")]
+    let proc = Path::new("/dev");
     let root = std::fs::File::open("/")?;
-    use std::os::fd::AsRawFd;
-    let fdinfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", root.as_raw_fd()))?;
-    let kernel_id: u64 = fdinfo
-        .lines()
-        .find_map(|l| l.strip_prefix("mnt_id:"))
-        .unwrap()
-        .trim()
-        .parse()?;
-    assert_eq!(crate::actions::mount(&root)?.1, kernel_id);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fdinfo = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", root.as_raw_fd()))?;
+        let kernel_id: u64 = fdinfo
+            .lines()
+            .find_map(|l| l.strip_prefix("mnt_id:"))
+            .unwrap()
+            .trim()
+            .parse()?;
+        assert_eq!(crate::actions::mount(&root)?.1, Some(kernel_id));
+    }
     assert_ne!(
         crate::actions::mount(&root)?.1,
         crate::actions::mount(&std::fs::File::open(proc)?)?.1
@@ -1223,7 +1287,7 @@ fn nested_bind_mount_blocks_all_unlinks() -> Result<(), Box<dyn std::error::Erro
     assert!(
         crate::actions::checked_dir(&root, proc, crate::actions::identity(proc)?)
             .unwrap_err()
-            .contains("mount point: /proc")
+            .contains(&format!("mount point: {}", proc.display()))
     );
     let tmp = dir()?;
     let tree = tmp.path().join("tree");
@@ -1258,7 +1322,7 @@ fn nested_bind_mount_blocks_all_unlinks() -> Result<(), Box<dyn std::error::Erro
 fn late_rival_and_foreign_staging_entry_survive_failed_commit()
 -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
-    let dst = tempfile::tempdir_in("/dev/shm")?;
+    let dst = crate::test_dirs::scratch_dir(true)?;
     let tree = src.path().join("tree");
     std::fs::create_dir(&tree)?;
     write(&tree.join("payload"), b"old")?;
@@ -1312,7 +1376,7 @@ fn copy_accepts_destination_timestamp_rounding() -> Result<(), Box<dyn std::erro
 #[test]
 fn moved_source_survives_replacement_of_published_path() -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
-    let dst = tempfile::tempdir_in("/dev/shm")?;
+    let dst = crate::test_dirs::scratch_dir(true)?;
     let file = src.path().join("a");
     write(&file, b"original")?;
     let target = dst.path().join("a");
@@ -1353,6 +1417,53 @@ fn confirmed_unlink_restores_rival_claimed_after_check() -> Result<(), Box<dyn s
     })));
     assert!(remove(&file).is_err());
     assert_eq!(read(&file)?, b"replacement");
+    Ok(())
+}
+
+#[test]
+fn delete_live_socket() -> Result<(), Box<dyn std::error::Error>> {
+    let src = tempfile::tempdir_in("/tmp")?;
+    let socket = src.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    remove(&socket)?;
+    assert!(!socket.exists());
+    Ok(())
+}
+
+#[test]
+fn delete_unreadable_file_and_tree_with_unreadable_hardlinks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let src = dir()?;
+    let file = src.path().join("unreadable");
+    write(&file, b"owned")?;
+    let tree = src.path().join("tree");
+    std::fs::create_dir(&tree)?;
+    std::fs::hard_link(&file, tree.join("a"))?;
+    std::fs::hard_link(&file, tree.join("b"))?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))?;
+    remove(&file)?;
+    assert!(!file.exists());
+    remove(&tree)?;
+    assert!(!tree.exists());
+    Ok(())
+}
+
+#[test]
+fn confirmed_socket_removal_does_not_unlink_replacement_symlink()
+-> Result<(), Box<dyn std::error::Error>> {
+    let src = tempfile::tempdir_in("/tmp")?;
+    let socket = src.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let target = src.path().join("target");
+    write(&target, b"unrelated")?;
+    crate::actions::BEFORE_CLAIM.set(Some(Box::new(|path| {
+        std::fs::rename(path, path.with_file_name("original")).unwrap();
+        std::os::unix::fs::symlink("target", path).unwrap();
+    })));
+    let error = remove(&socket).unwrap_err();
+    assert!(error.contains("Source changed:"), "{error}");
+    assert_eq!(std::fs::read_link(&socket)?, Path::new("target"));
+    assert_eq!(read(&target)?, b"unrelated");
     Ok(())
 }
 #[test]
@@ -1400,86 +1511,106 @@ fn setgid_destination_does_not_gain_source_group_permissions()
     }
     let folder = src.path().join("folder");
     std::fs::create_dir(&folder)?;
-    let mut acl = 2u32.to_le_bytes().to_vec();
-    for (tag, id) in [
-        (1u16, u32::MAX),
-        (4, u32::MAX),
-        (8, 65534),
-        (16, u32::MAX),
-        (32, u32::MAX),
-    ] {
-        acl.extend(tag.to_le_bytes());
-        acl.extend(
-            match tag {
-                1 | 16 => 7u16,
-                32 => 4,
-                _ => 5,
-            }
-            .to_le_bytes(),
-        );
-        acl.extend(id.to_le_bytes());
+    #[cfg(target_os = "macos")]
+    {
+        set_acl(&folder, "user:nobody deny read")?;
+        let result = paste(&folder, dst.path(), false);
+        crate::actions::TEST_SOURCE_GROUP.set(None);
+        if restricted.metadata()?.gid() != group {
+            assert!(result.unwrap_err().contains("Cannot preserve ACL"));
+            assert!(!dst.path().join("folder").exists());
+        } else {
+            assert_eq!(acl_lines(&result?)?, acl_lines(&folder)?);
+        }
     }
-    for key in ["system.posix_acl_access", "system.posix_acl_default"] {
-        rustix::fs::setxattr(&folder, key, &acl, rustix::fs::XattrFlags::empty())?;
-    }
-    let copy = paste(&folder, dst.path(), false)?;
-    crate::actions::TEST_SOURCE_GROUP.set(None);
-    if copy.metadata()?.gid() != group {
-        assert_eq!(copy.metadata()?.mode() & 0o077, 0o44);
-        for key in ["system.posix_acl_access", "system.posix_acl_default"] {
-            let stored = get_xattr(&copy, key)?;
-            for record in stored[4..].chunks_exact(8) {
-                if matches!(u16::from_le_bytes([record[0], record[1]]), 4 | 8 | 16 | 32) {
-                    assert_eq!(&record[2..4], &[4, 0]);
+    #[cfg(target_os = "linux")]
+    {
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, id) in [
+            (1u16, u32::MAX),
+            (4, u32::MAX),
+            (8, 65534),
+            (16, u32::MAX),
+            (32, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(
+                match tag {
+                    1 | 16 => 7u16,
+                    32 => 4,
+                    _ => 5,
                 }
-            }
+                .to_le_bytes(),
+            );
+            acl.extend(id.to_le_bytes());
         }
-    }
-    // The inherited owning GID has an explicit denial in the source ACL.
-    let contractor = dst.path().metadata()?.gid();
-    let denied = src.path().join("denied");
-    std::fs::create_dir(&denied)?;
-    let rules = format!("g::r--,g:{contractor}:---,m::r--,o::r--");
-    for default in [false, true] {
-        let mut cmd = std::process::Command::new("setfacl");
-        if default {
-            cmd.arg("-d");
+        for key in ["system.posix_acl_access", "system.posix_acl_default"] {
+            rustix::fs::setxattr(&folder, key, &acl, rustix::fs::XattrFlags::empty())?;
         }
-        match cmd.args(["-m", &rules]).arg(&denied).status() {
-            Ok(status) => assert!(status.success()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut denied_acl = acl.clone();
-                for record in denied_acl[4..].chunks_exact_mut(8) {
-                    let tag = u16::from_le_bytes([record[0], record[1]]);
-                    record[2] = match tag {
-                        1 => 7,
-                        8 => 0,
-                        _ => 4,
-                    };
-                    if tag == 8 {
-                        record[4..].copy_from_slice(&contractor.to_le_bytes());
+        let copy = paste(&folder, dst.path(), false)?;
+        crate::actions::TEST_SOURCE_GROUP.set(None);
+        if copy.metadata()?.gid() != group {
+            assert_eq!(copy.metadata()?.mode() & 0o077, 0o44);
+            for key in ["system.posix_acl_access", "system.posix_acl_default"] {
+                let stored = get_xattr(&copy, key)?;
+                for record in stored[4..].as_chunks::<8>().0 {
+                    if matches!(u16::from_le_bytes([record[0], record[1]]), 4 | 8 | 16 | 32) {
+                        assert_eq!(&record[2..4], &[4, 0]);
                     }
                 }
-                let name = if default {
-                    "system.posix_acl_default"
-                } else {
-                    "system.posix_acl_access"
-                };
-                rustix::fs::setxattr(&denied, name, &denied_acl, rustix::fs::XattrFlags::empty())?;
             }
-            Err(e) => return Err(e.into()),
         }
-    }
-    crate::actions::TEST_SOURCE_GROUP.set(Some(group));
-    let copy = paste(&denied, dst.path(), false)?;
-    crate::actions::TEST_SOURCE_GROUP.set(None);
-    if copy.metadata()?.gid() != group {
-        assert_eq!(copy.metadata()?.gid(), contractor);
-        for name in ["system.posix_acl_access", "system.posix_acl_default"] {
-            let stored = get_xattr(&copy, name)?;
-            for record in stored[4..].chunks_exact(8) {
-                if matches!(u16::from_le_bytes([record[0], record[1]]), 4 | 8 | 16 | 32) {
-                    assert_eq!(record[2], 0, "{name}: named group denied read");
+        // The inherited owning GID has an explicit denial in the source ACL.
+        let contractor = dst.path().metadata()?.gid();
+        let denied = src.path().join("denied");
+        std::fs::create_dir(&denied)?;
+        let rules = format!("g::r--,g:{contractor}:---,m::r--,o::r--");
+        for default in [false, true] {
+            let mut cmd = std::process::Command::new("setfacl");
+            if default {
+                cmd.arg("-d");
+            }
+            match cmd.args(["-m", &rules]).arg(&denied).status() {
+                Ok(status) => assert!(status.success()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut denied_acl = acl.clone();
+                    for record in denied_acl[4..].as_chunks_mut::<8>().0 {
+                        let tag = u16::from_le_bytes([record[0], record[1]]);
+                        record[2] = match tag {
+                            1 => 7,
+                            8 => 0,
+                            _ => 4,
+                        };
+                        if tag == 8 {
+                            record[4..].copy_from_slice(&contractor.to_le_bytes());
+                        }
+                    }
+                    let name = if default {
+                        "system.posix_acl_default"
+                    } else {
+                        "system.posix_acl_access"
+                    };
+                    rustix::fs::setxattr(
+                        &denied,
+                        name,
+                        &denied_acl,
+                        rustix::fs::XattrFlags::empty(),
+                    )?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        crate::actions::TEST_SOURCE_GROUP.set(Some(group));
+        let copy = paste(&denied, dst.path(), false)?;
+        crate::actions::TEST_SOURCE_GROUP.set(None);
+        if copy.metadata()?.gid() != group {
+            assert_eq!(copy.metadata()?.gid(), contractor);
+            for name in ["system.posix_acl_access", "system.posix_acl_default"] {
+                let stored = get_xattr(&copy, name)?;
+                for record in stored[4..].as_chunks::<8>().0 {
+                    if matches!(u16::from_le_bytes([record[0], record[1]]), 4 | 8 | 16 | 32) {
+                        assert_eq!(record[2], 0, "{name}: named group denied read");
+                    }
                 }
             }
         }
@@ -1516,16 +1647,28 @@ fn delete_in_unwritable_parent_keeps_all_contents() -> Result<(), Box<dyn std::e
     for name in ["a", "b"] {
         assert_eq!(read(&work.join(name))?, name.as_bytes());
     }
+    #[cfg(target_os = "macos")]
+    {
+        set_acl(&work, "everyone deny delete")?;
+        let result = remove(&work);
+        assert!(
+            std::process::Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&work)
+                .status()?
+                .success()
+        );
+        assert!(result.is_err());
+        for name in ["a", "b"] {
+            assert_eq!(read(&work.join(name))?, name.as_bytes());
+        }
+    }
     Ok(())
 }
 
 fn transfer_read_only_tree(moving: bool) -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
-    let dst = if moving {
-        tempfile::tempdir_in("/dev/shm")?
-    } else {
-        dir()?
-    };
+    let dst = crate::test_dirs::scratch_dir(moving)?;
     let tree = src.path().join("readonly");
     let nested = tree.join("nested");
     std::fs::create_dir_all(&nested)?;
@@ -1578,7 +1721,7 @@ fn interrupted_delete_keeps_remaining_children_visible() -> Result<(), Box<dyn s
 #[test]
 fn missing_published_child_preserves_its_source_only() -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
-    let dst = tempfile::tempdir_in("/dev/shm")?;
+    let dst = crate::test_dirs::scratch_dir(true)?;
     let tree = src.path().join("tree");
     std::fs::create_dir(&tree)?;
     for n in ["a", "b"] {
@@ -1659,7 +1802,7 @@ fn same_length_staged_edit_is_not_published() -> Result<(), Box<dyn std::error::
 #[test]
 fn published_same_length_edit_keeps_move_source() -> Result<(), Box<dyn std::error::Error>> {
     let src = dir()?;
-    let dst = tempfile::tempdir_in("/dev/shm")?;
+    let dst = crate::test_dirs::scratch_dir(true)?;
     let file = src.path().join("file");
     write(&file, b"good")?;
     set_times(&file, 1700000000, 1700000000)?;

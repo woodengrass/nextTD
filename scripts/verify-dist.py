@@ -20,10 +20,9 @@ The verifier never builds anything; it only checks and runs:
 3. Read the archive bytes once: the same private bytes are hashed,
    layout-checked, and extracted. The tree is extracted once to a fresh
    directory outside the checkout, removed on every exit.
-4. Probe the archived pane executables themselves: each must be a static
-   ELF executable (no program interpreter, so it runs on any Linux x86-64
-   glibc or musl system), then core chrome version, desktop help, manager
-   list -- executables, not text.
+4. Probe the archived executables themselves: static ELF on Linux, native
+   arm64 Mach-O with only system libraries on macOS. Then run core chrome
+   version, desktop help, and manager list.
 5. Run the existing functional smoke (``scripts/smoke-dist.sh``) against
    the extracted tree.
 6. Run every named scene in each terminal mode (``linux``,
@@ -32,7 +31,9 @@ The verifier never builds anything; it only checks and runs:
    ``env TERM=<mode>`` (the tmux server env alone still reports its own
    default-terminal), empty COLORTERM, and a controlled child
    environment (no Python/source paths, no alternate launch/config
-   hooks, no pytest option injection). A machine-readable junit report
+   hooks, no pytest option injection). Only SGR styles in the btop
+   content area of Monitor scenes are excluded from comparison.
+   A machine-readable junit report
    must show every scene-mode pair from the ANSI lock passing exactly
    once; skips, filters, and deselections fail the gate.
 
@@ -56,6 +57,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
+from platform import machine
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -192,6 +194,29 @@ def elf_interpreter(path: Path) -> str | None:
     return None
 
 
+def check_macos_executable(path: Path) -> None:
+    step = 'macOS executables'
+    try:
+        with path.open('rb') as binary:
+            magic, cpu, _subtype, filetype = struct.unpack('<IIII', binary.read(16))
+    except (OSError, struct.error) as exc:
+        fail(step, f'cannot read Mach-O header for {path.name}: {exc}')
+    if (magic, cpu, filetype) != (0xFEEDFACF, 0x0100000C, 2):
+        fail(step, f'{path.name} is not a native arm64 Mach-O executable')
+    try:
+        result = subprocess.run(['/usr/bin/otool', '-L', str(path)],
+                                capture_output=True, text=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        fail(step, f'cannot inspect links for {path.name} with otool: {exc}')
+    for line in result.stdout.splitlines()[1:]:
+        library = line.strip().partition(' (compatibility version ')[0]
+        if (
+            not library.startswith(('/usr/lib/', '/System/Library/'))
+            or '..' in Path(library).parts
+        ):
+            fail(step, f'{path.name} requires a non-system library: {library}')
+
+
 def scrub_env() -> dict[str, str]:
     """Verifier environment: no nesting, no test overrides, no hooks."""
     env = dict(os.environ)
@@ -219,11 +244,14 @@ def probe_executables(dist: Path, env: dict[str, str]) -> None:
         candidate = dist / name
         if not candidate.is_file() or not os.access(candidate, os.X_OK):
             fail(step, f'{name} is missing or not executable after extraction')
-        interpreter = elf_interpreter(candidate)
-        if interpreter is not None:
-            fail('static executables',
-                 f'{name} is dynamically linked (interpreter {interpreter}); '
-                 'release executables must be static')
+        if sys.platform == 'darwin':
+            check_macos_executable(candidate)
+        else:
+            interpreter = elf_interpreter(candidate)
+            if interpreter is not None:
+                fail('static executables',
+                     f'{name} is dynamically linked (interpreter {interpreter}); '
+                     'release executables must be static')
     if list(dist.glob('*.whl')):
         fail(step, 'wheel present in native distribution')
     if (dist / 'LICENSE.zellij-0.45.1').stat().st_size == 0:
@@ -295,17 +323,26 @@ def main(argv: list[str]) -> int:
     archive = Path(argv[1])
     if not archive.is_absolute():
         archive = Path.cwd() / archive
+    host = (sys.platform, machine())
+    if host not in {('linux', 'x86_64'), ('darwin', 'arm64')}:
+        fail('platform', f'unsupported verification host: {host[0]} {host[1]}')
     check_frozen_lock()
     expected = lock_screens()
     data = read_archive(archive)
     digest = hashlib.sha256(data).hexdigest()
     digest_out = os.environ.pop('TDNEXT_VERIFIED_DIGEST_OUT', None)
     check_layout(data)
-    dest = Path(tempfile.mkdtemp(prefix='tdnext-verify-'))
+    if sys.platform == 'darwin':
+        # tmux and Zellij use Unix sockets, whose paths are limited to 104 bytes.
+        dest = Path(tempfile.mkdtemp(prefix='tdn.', dir='/tmp'))
+    else:
+        dest = Path(tempfile.mkdtemp(prefix='tdnext-verify-'))
     try:
         dist = extract_once(data, dest)
         print(f'verify-dist: extracted {archive} to {dist}', flush=True)
         env = scrub_env()
+        if sys.platform == 'darwin':
+            env['TMPDIR'] = str(dest)
         probe_executables(dist, env)
         run_logged('functional smoke', ['bash', str(SMOKE_SCRIPT), str(dist)], env)
         run_golden_scenes(dist, env, expected, dest)

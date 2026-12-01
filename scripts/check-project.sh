@@ -23,9 +23,8 @@
 #
 # Scope (mirrors the workflow `ci` job; the tagged release smoke stays in
 # the workflow, which owns it):
-#   1. scripts/ci-verify-env.sh (Linux x86_64, Rust 1.95.x, tmux/btop/nvim/vi,
-#      /dev/shm on a different device than the actual temp dir, user.* xattrs
-#      on the repo and temp filesystems).
+#   1. scripts/ci-verify-env.sh (supported platform, Rust 1.95.x and native
+#      test prerequisites).
 #   2. Project-local .venv rebuilt when its prefix no longer matches this
 #      checkout (stale shebangs after a relocation), then uv sync --locked.
 #   3. For the launcher (native-desktop, mandatory) and every crate discovered
@@ -53,7 +52,7 @@
 #   7. uv build --wheel into a private temp dir (exactly one wheel).
 #   8. scripts/build-dist.sh stages the tested siblings (reusing the fresh
 #      core from step 4, no rebuild), the stage is archived exactly once
-#      into tdnext-linux-x86_64.tar.gz, and scripts/verify-dist.py verifies
+#      into the platform archive, and scripts/verify-dist.py verifies
 #      that archive (same gate as `make verify-dist`: venv python when
 #      present, else python3). The verifier owns tests/test_desktop_golden.py
 #      against the extracted dist root, so golden coverage still runs exactly
@@ -70,6 +69,7 @@ ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 ZELLIJ_SRC_INPUT="${2:-${TDNEXT_ZELLIJ_SRC:-}}"
 ARCHIVE_OUT="${3:-${ARCHIVE_OUT:-}}"
 cd "${ROOT}"
+source scripts/dist-platform.sh
 
 # Rust crate builds use their default target/ dirs (reusing existing build
 # caches). The patched-core build must never share them: the core script runs
@@ -98,7 +98,7 @@ mktemp_dir() {
   # reports it in MKTEMP_DIR. Assigns via a global (never command
   # substitution: that runs in a subshell where the registration would be
   # lost and the dir would leak).
-  MKTEMP_DIR="$(mktemp -d -t "$1-XXXXXX")"
+  MKTEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/$1-XXXXXX")"
   TEMP_DIRS+=("${MKTEMP_DIR}")
 }
 
@@ -183,6 +183,10 @@ fi
 test -x "${VENV}/bin/python" || { step "creating project-local env"; uv venv; }
 uv sync --locked
 
+CURRENT="check Files platform selectors"
+step "${CURRENT}"
+uv run python scripts/check-files-platform.py
+
 # 3. Rust crate discovery: launcher plus every shipped native pane.
 CURRENT="discover Rust crates"
 step "${CURRENT}"
@@ -190,11 +194,18 @@ DISCOVERY_LOG=""
 mktemp_dir tdnext-discover
 DISCOVERY_LOG="${MKTEMP_DIR}/crates.txt"
 discover_crates "${ROOT}" > "${DISCOVERY_LOG}" || fail "Rust crate discovery found no coverage (see above)."
-mapfile -t CRATE_MANIFESTS < "${DISCOVERY_LOG}"
+CRATE_MANIFESTS=()
+while IFS= read -r manifest; do
+  CRATE_MANIFESTS+=("${manifest}")
+done < "${DISCOVERY_LOG}"
 echo "check-project: crates:"
 for manifest in "${CRATE_MANIFESTS[@]}"; do
   echo "check-project:   - ${manifest#${ROOT}/}"
 done
+
+CURRENT="check portable paths in Python tests"
+step "${CURRENT}"
+uv run python scripts/check-test-platform-paths.py
 
 # Locate the pinned upstream checkout early so a bad input fails fast,
 # before the slow crate loop below.
@@ -278,7 +289,12 @@ for binary in \
   "${ROOT}/native-panes/files/target/release/tdnext-files" \
   "${ROOT}/state/bin/btop"; do
   test -x "${binary}" || fail "artifact not executable: ${binary}"
-  test "$(stat -c %a "${binary}")" = 755 || fail "artifact mode is not 0755: ${binary}"
+  if [[ "${DIST_TARGET}" = aarch64-apple-darwin ]]; then
+    mode="$(stat -f %Lp "${binary}")"
+  else
+    mode="$(stat -c %a "${binary}")"
+  fi
+  test "${mode}" = 755 || fail "artifact mode is not 0755: ${binary}"
 done
 test "$("${STANDARD_CORE}" --tdnext-chrome-version)" = "1" \
   || fail "standard core is not native chrome version 1: ${STANDARD_CORE}"
@@ -325,14 +341,14 @@ DIST_STAGE="${STAGE_PARENT}/tdnext"
 # and staging must archive those exact tested bytes, not a second build.
 export TDNEXT_PREBUILT_CORE="${CORE_DEST}"
 bash scripts/build-dist.sh "${DIST_STAGE}" "${ZELLIJ_SRC}"
-ARCHIVE="${STAGE_PARENT}/tdnext-linux-x86_64.tar.gz"
-tar -C "${STAGE_PARENT}" -czf "${ARCHIVE}" tdnext
+ARCHIVE="${STAGE_PARENT}/${DIST_ARCHIVE}"
+COPYFILE_DISABLE=1 tar -C "${STAGE_PARENT}" -czf "${ARCHIVE}" tdnext
 RECEIPT="${STAGE_PARENT}/verified.sha256"
 TDNEXT_VERIFIED_DIGEST_OUT="${RECEIPT}" make verify-dist "ARCHIVE=${ARCHIVE}"
 read -r ARCHIVE_SHA < "${RECEIPT}"
 [[ "${ARCHIVE_SHA}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid verifier digest"
-ARCHIVE_BYTES="$(stat -c %s "${ARCHIVE}")"
-echo "check-project: archive verified: tdnext-linux-x86_64.tar.gz (${ARCHIVE_BYTES} bytes, sha256 ${ARCHIVE_SHA%% *})."
+ARCHIVE_BYTES="$(wc -c < "${ARCHIVE}" | tr -d '[:space:]')"
+echo "check-project: archive verified: ${DIST_ARCHIVE} (${ARCHIVE_BYTES} bytes, sha256 ${ARCHIVE_SHA})."
 if test -n "${ARCHIVE_OUT:-}"; then
   case "${ARCHIVE_OUT}" in
     /*) ;;
@@ -342,11 +358,15 @@ if test -n "${ARCHIVE_OUT:-}"; then
     && fail "ARCHIVE_OUT already exists; refusing to overwrite: ${ARCHIVE_OUT}"
   mkdir -p "$(dirname "${ARCHIVE_OUT}")"
   cp -- "${ARCHIVE}" "${ARCHIVE_OUT}"
-  EXPORTED_SHA="$(sha256sum < "${ARCHIVE_OUT}")"
+  if [[ "${DIST_TARGET}" = aarch64-apple-darwin ]]; then
+    EXPORTED_SHA="$(shasum -a 256 < "${ARCHIVE_OUT}")"
+  else
+    EXPORTED_SHA="$(sha256sum < "${ARCHIVE_OUT}")"
+  fi
   test "${EXPORTED_SHA%% *}" = "${ARCHIVE_SHA}" || fail "exported archive differs from verified bytes"
   printf '%s  %s\n' "${ARCHIVE_SHA}" "$(basename "${ARCHIVE_OUT}")" > "${ARCHIVE_OUT}.sha256"
   echo "check-project: exported tested archive to ${ARCHIVE_OUT} (+ .sha256)."
 fi
 
 DUR="$(( $(date +%s) - START ))"
-echo "check-project: ok in ${DUR}s (crates: ${#CRATE_MANIFESTS[@]}, fresh core: ${CORE_DEST}, wheel: $(basename "$(find "${WHEEL_DIR}" -maxdepth 1 -name '*.whl')"), archive: tdnext-linux-x86_64.tar.gz)."
+echo "check-project: ok in ${DUR}s (crates: ${#CRATE_MANIFESTS[@]}, fresh core: ${CORE_DEST}, wheel: $(basename "$(find "${WHEEL_DIR}" -maxdepth 1 -name '*.whl')"), archive: ${DIST_ARCHIVE})."

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-dist="$(realpath "${1:?usage: bash scripts/smoke-dist.sh <distribution>}")"
-tmp="$(mktemp -d -t tdnext-native-smoke-XXXXXX)"
+dist="$(cd -- "${1:?usage: bash scripts/smoke-dist.sh <distribution>}" && pwd -P)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/tdnext-smoke.XXXXXX")"
 socket="$tmp/tmux.sock"
 cleanup() {
   if test -S "$socket"; then tmux -S "$socket" kill-server; fi
@@ -24,14 +24,15 @@ fi
 runtime_path="$dist:$tmp/bin"
 cd "$tmp/work"
 runtime=(env -i HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" XDG_DATA_HOME="$tmp/home/data"
-  TDNEXT_STATE_DIR="$tmp/state" PATH="$runtime_path" SHELL=/bin/sh TERM=xterm-256color)
+  TDNEXT_STATE_DIR="$tmp/state" ZELLIJ_SOCKET_DIR="$tmp/zellij"
+  PATH="$runtime_path" SHELL=/bin/sh TERM=xterm-256color)
 "${runtime[@]}" "$dist/tdnext" enable files
 "${runtime[@]}" "$dist/tdnext" enable settings
 "${runtime[@]}" "$dist/tdnext" install icons
 "${runtime[@]}" "$dist/tdnext" list | grep -E '^icons[[:space:]]+installed'
 test "$(env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-core" --tdnext-chrome-version)" = 1
 env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-desktop" --help >/dev/null
-if env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-desktop" --core /bin/true "$tmp/work" 2>"$tmp/reject"; then
+if env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-desktop" --core /usr/bin/true "$tmp/work" 2>"$tmp/reject"; then
   echo 'smoke-dist: desktop accepted an incompatible core' >&2
   exit 1
 fi
@@ -47,27 +48,34 @@ watch_output() {
   tmux -S "$socket" pipe-pane -O -t smoke \
     "SOCKET='$socket' NEEDLE='$needle' SIGNAL='$signal' /usr/bin/perl -e '\$|=1; while (sysread(STDIN, \$c, 1)) { \$s .= \$c; if (index(\$s, \$ENV{NEEDLE}) >= 0) { system(\"tmux\", \"-S\", \$ENV{SOCKET}, \"wait-for\", \"-S\", \$ENV{SIGNAL}); exit 0 } }'"
 }
+wait_for() {
+  if [[ "$(uname -s)" = Darwin ]]; then
+    /usr/bin/perl -e 'alarm 30; exec @ARGV or die "exec: $!"' tmux -S "$socket" wait-for "$1"
+  else
+    timeout 30 tmux -S "$socket" wait-for "$1"
+  fi
+}
 watch_output package-smoke-marker files-ready
 tmux -S "$socket" wait-for -S start
-timeout 30 tmux -S "$socket" wait-for files-ready
+wait_for files-ready
 tmux -S "$socket" capture-pane -p -t smoke | grep -F package-smoke-marker
 watch_output 'Provider:' settings-ready
 tmux -S "$socket" send-keys -t smoke M-o
-timeout 30 tmux -S "$socket" wait-for settings-ready
+wait_for settings-ready
 tmux -S "$socket" capture-pane -p -t smoke | grep -F 'Provider:'
 watch_output 'Codicons' icons-selected
 tmux -S "$socket" send-keys -t smoke BTab Enter Down Down
-timeout 30 tmux -S "$socket" wait-for icons-selected
+wait_for icons-selected
 tmux -S "$socket" capture-pane -p -t smoke | grep -E 'Codicons[[:space:]]+Installed'
-watch_output 'Restart desktop to apply plugin changes.' icons-enabled
+watch_output 'Restart desktop to apply.' icons-enabled
 tmux -S "$socket" send-keys -t smoke e
-timeout 30 tmux -S "$socket" wait-for icons-enabled
+wait_for icons-enabled
 "${runtime[@]}" "$dist/tdnext" list | grep -E '^icons[[:space:]]+enabled'
 watch_output package-smoke-marker files-returned
 tmux -S "$socket" send-keys -t smoke Escape
-timeout 30 tmux -S "$socket" wait-for files-returned
+wait_for files-returned
 tmux -S "$socket" capture-pane -p -t smoke | grep -F package-smoke-marker
 tmux -S "$socket" send-keys -t smoke C-q
-timeout 30 tmux -S "$socket" wait-for stopped
+wait_for stopped
 test "$(<"$tmp/status")" = 0
 echo 'smoke-dist: staged CLI, Files and Settings ran without Python on PATH'

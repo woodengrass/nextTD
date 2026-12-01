@@ -90,6 +90,8 @@ def test_navigation_from_large_directory_settles_on_newer_directory(
     state_dir.mkdir()
     pty = FilesPty(binary, large_directory, state_dir)
     try:
+        # Keep the complete path visible even under macOS's longer TMPDIR.
+        pty.resize(max(130, len(str(destination)) + len("Files  /  ") + 2), 30)
         pty.send("g")
         pty.wait_for("Go to folder")
         pty.type_text(str(destination))

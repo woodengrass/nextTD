@@ -1,5 +1,10 @@
-use super::{App, Focus, Section};
+use super::{App, Focus, Plugin, Section};
 use crate::preferences::{self, Appearance, IconMode};
+use crate::ui::{Hit, Targets};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::{collections::BTreeSet, sync::mpsc};
 
 fn general_app(root: &std::path::Path) -> App {
@@ -15,6 +20,7 @@ fn general_app(root: &std::path::Path) -> App {
         list_top: 0,
         general_top: 0,
         general_size: (0, 0),
+        general_follow_focus: true,
         feedback: String::new(),
         feedback_top: 0,
         dialog: None,
@@ -66,4 +72,284 @@ fn changing_provider_preserves_the_latest_saved_style() {
     let saved = preferences::appearance(dir.path()).unwrap();
     assert_eq!(saved.provider_id.as_deref(), Some("icons"));
     assert_eq!(saved.icon_mode, IconMode::Codicons);
+}
+
+fn settings_frame(app: &mut App, width: u16, height: u16) -> (Buffer, Targets) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut targets = Targets(Vec::new());
+    let frame = terminal
+        .draw(|frame| targets = crate::ui::draw(frame, app))
+        .unwrap();
+    (frame.buffer.clone(), targets)
+}
+
+#[test]
+fn general_mouse_wheel_reaches_editor_and_returns_to_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+    for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
+        let control = match kind {
+            MouseEventKind::ScrollDown => Focus::Editor,
+            _ => Focus::Provider,
+        };
+        for _ in 0..13 {
+            crate::input::handle(
+                &mut app,
+                Event::Mouse(MouseEvent {
+                    kind,
+                    column: 22,
+                    row: 10,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                &targets,
+            );
+            (_, targets) = settings_frame(&mut app, 58, 19);
+        }
+        assert!(
+            targets
+                .0
+                .iter()
+                .any(|(_, hit)| matches!(hit, Hit::Focus(focus) if *focus == control)),
+            "{kind:?} did not reveal the requested dropdown"
+        );
+    }
+}
+
+#[test]
+fn compact_plugins_keeps_a_clickable_row_when_feedback_needs_two_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.plugins.push(Plugin {
+        id: "monitor".into(),
+        name: "Monitor".into(),
+        description: "Launch the real btop system monitor".into(),
+        role: "desktop.view".into(),
+        installed: true,
+        enabled: false,
+        missing: false,
+    });
+    app.feedback = "Disable: monitor; affected: monitor. Restart desktop to apply.".into();
+    let (buffer, targets) = settings_frame(&mut app, 58, 19);
+    let row = (0..19).find(|&y| {
+        let line: String = (0..58).map(|x| buffer[(x, y)].symbol()).collect();
+        line.contains("Monitor  Installed")
+    });
+    assert!(
+        row.is_some_and(|y| matches!(targets.at(5, y), Some(Hit::Row(0)))),
+        "the installed Monitor row should remain visible and clickable beside feedback"
+    );
+}
+
+#[test]
+fn compact_plugin_feedback_stays_on_the_last_line_at_the_scroll_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.feedback = "Disable: monitor; affected: monitor. Restart desktop to apply.".into();
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+
+    for kind in [
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollDown,
+        MouseEventKind::ScrollUp,
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 30,
+                row: 17,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        let (buffer, next_targets) = settings_frame(&mut app, 58, 19);
+        let feedback: String = (2..56).map(|x| buffer[(x, 17)].symbol()).collect();
+        let expected = match kind {
+            MouseEventKind::ScrollDown => "to apply.",
+            _ => "Disable: monitor; affected: monitor. Restart desktop",
+        };
+        assert_eq!(feedback.trim_end(), expected);
+        targets = next_targets;
+    }
+}
+
+#[test]
+fn widening_the_scrolled_plugin_list_shows_all_rows_that_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.focus = Focus::List;
+    for name in [
+        "Desktop", "Files", "Codicons", "Monitor", "Settings", "Shell",
+    ] {
+        app.plugins.push(Plugin {
+            id: name.to_ascii_lowercase(),
+            name: name.into(),
+            description: String::new(),
+            role: "desktop.view".into(),
+            installed: true,
+            enabled: true,
+            missing: false,
+        });
+    }
+    let visible_rows = |targets: &Targets| {
+        targets
+            .0
+            .iter()
+            .filter_map(|(_, hit)| match hit {
+                Hit::Row(row) => Some(*row),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, mut targets) = settings_frame(&mut app, 58, 19);
+    for _ in 0..4 {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 30,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        (_, targets) = settings_frame(&mut app, 58, 19);
+    }
+    assert_eq!(visible_rows(&targets), [4]);
+
+    let (buffer, targets) = settings_frame(&mut app, 138, 40);
+    assert_eq!(visible_rows(&targets), [0, 1, 2, 3, 4, 5]);
+    let (selected, _) = targets
+        .0
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Row(4)))
+        .unwrap();
+    assert_eq!(
+        buffer[(selected.x, selected.y)].bg,
+        ratatui::style::Color::Cyan
+    );
+}
+
+#[test]
+fn plugin_detail_uses_the_last_cell_for_an_ellipsis_only_when_clipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.section = Section::Plugins;
+    app.plugins.push(Plugin {
+        id: "settings".into(),
+        name: "Settings".into(),
+        description: "Manage installed and enabled plugins".into(),
+        role: "desktop.view".into(),
+        installed: true,
+        enabled: true,
+        missing: false,
+    });
+    app.protected.insert("settings".into());
+    let detail = |app: &mut App, width, height, prefix: &str| {
+        let (buffer, _) = settings_frame(app, width, height);
+        (0..height)
+            .map(|y| {
+                (1..width - 1)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .find(|line| line.starts_with(prefix))
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    assert_eq!(
+        detail(&mut app, 58, 19, "Protected"),
+        "Protected (running Desktop / Settings): Manage installe…"
+    );
+    assert_eq!(
+        detail(&mut app, 98, 33, "Protected"),
+        "Protected (running Desktop / Settings): Manage installed and enabled plugins"
+    );
+    app.plugins[0].description = "xxxxxxxxxxxxxx界ending".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Protected"),
+        "Protected (running Desktop / Settings): xxxxxxxxxxxxxx …"
+    );
+    app.protected.clear();
+    app.plugins[0].description =
+        "Optional compatibility text and Nerd Font Codicons service".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Optional"),
+        "Optional compatibility text and Nerd Font Codicons serv…"
+    );
+    app.plugins[0].description = "Browse and manage local files".into();
+    assert_eq!(
+        detail(&mut app, 58, 19, "Browse"),
+        "Browse and manage local files"
+    );
+}
+
+#[test]
+fn feedback_renders_each_line_of_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.feedback = "monitor\nRestart desktop to apply plugin changes.".into();
+    let (buffer, _) = settings_frame(&mut app, 98, 33);
+    let line = |y| {
+        let cells: String = (2..96).map(|x| buffer[(x, y)].symbol()).collect();
+        cells.trim_end().to_owned()
+    };
+    assert_eq!(line(30), "monitor");
+    assert_eq!(line(31), "Restart desktop to apply plugin changes.");
+}
+
+#[test]
+fn provider_choices_open_in_place_under_the_provider_control() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height) in [(98, 34), (44, 22)] {
+        let mut app = general_app(dir.path());
+        let (_, targets) = settings_frame(&mut app, width, height);
+        crate::input::handle(
+            &mut app,
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &targets,
+        );
+        let (buffer, targets) = settings_frame(&mut app, width, height);
+        let first_option: String = (2..16).map(|x| buffer[(x, 10)].symbol()).collect();
+        assert!(
+            first_option.contains("None (text)")
+                && matches!(targets.at(2, 10), Some(Hit::Choice(0))),
+            "expected a visible, clickable Provider choice directly below the value; saw {first_option:?} at width {width}"
+        );
+    }
+}
+
+#[test]
+fn clicking_provider_does_not_draw_or_target_editor_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    let (_, mut targets) = settings_frame(&mut app, 98, 34);
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 10,
+                row: 9,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &targets,
+        );
+        let (buffer, next_targets) = settings_frame(&mut app, 98, 34);
+        let left_editor_edge: String = (2..12).map(|x| buffer[(x, 19)].symbol()).collect();
+        assert!(
+            !left_editor_edge.contains("Neovim")
+                && !matches!(next_targets.at(3, 19), Some(Hit::Choice(_))),
+            "{kind:?} on Provider leaked an Editor option: {left_editor_edge:?}"
+        );
+        targets = next_targets;
+    }
 }

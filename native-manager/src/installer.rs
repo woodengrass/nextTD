@@ -45,6 +45,14 @@ const RELEASES: &[Release] = &[
     },
     #[cfg(test)]
     Release {
+        name: "test-tool-2",
+        version: "1",
+        url: "test.invalid",
+        sha256: "unused",
+        member: "test-tool-2",
+    },
+    #[cfg(test)]
+    Release {
         name: "test-tool",
         version: "1",
         url: "test.invalid",
@@ -53,16 +61,24 @@ const RELEASES: &[Release] = &[
     },
 ];
 
-fn release_for(name: &str) -> Option<&'static Release> {
-    RELEASES.iter().find(|release| release.name == name)
+fn release_for(name: &str) -> anyhow::Result<&'static Release> {
+    if cfg!(target_os = "macos") && name == BTOP_NAME {
+        anyhow::bail!("Install btop and add it to PATH (for example, `brew install btop`).");
+    }
+    RELEASES
+        .iter()
+        .find(|release| release.name == name)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No local installer for '{name}'; install it yourself and add it to PATH."
+            )
+        })
 }
 
 /// Exact consent text for the approval flow: URL, digest, archive path,
 /// and install destination — the string the user approves.
 pub fn description(name: &str, bin: &Path) -> anyhow::Result<String> {
-    let release = release_for(name).ok_or_else(|| {
-        anyhow::anyhow!("No local installer for '{name}'; install it yourself and add it to PATH.")
-    })?;
+    let release = release_for(name)?;
     Ok(format!(
         "Download {} {} from {}; SHA-256 {}; extract {}; install to {}",
         release.name,
@@ -108,9 +124,7 @@ impl Drop for PendingTool {
 
 /// Download one allowlisted binary, never extracting arbitrary archive paths.
 pub(crate) fn install(name: &str, bin: &Path) -> anyhow::Result<PendingTool> {
-    let release = release_for(name).ok_or_else(|| {
-        anyhow::anyhow!("No local installer for '{name}'; install it yourself and add it to PATH.")
-    })?;
+    let release = release_for(name)?;
     install_release(release, bin)
 }
 
@@ -419,7 +433,12 @@ mod tests {
     }
 
     #[test]
-    fn consent_text_names_url_digest_path_and_destination() -> Result<()> {
+    fn btop_install_instructions_match_the_platform() -> Result<()> {
+        if cfg!(target_os = "macos") {
+            let error = expect_err(description("btop", Path::new("/state/bin")))?;
+            assert!(error.to_string().contains("brew install btop"), "{error}");
+            return Ok(());
+        }
         let text = description("btop", Path::new("/state/bin"))?;
         assert_eq!(
             text,

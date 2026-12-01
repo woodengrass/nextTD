@@ -84,7 +84,7 @@ pub fn paint(f: &mut Frame, ui: &Ui) {
         paint_rect(f, body, Color::White, Color::Black, Modifier::empty());
         let header = Rect::new(table.x, table.y.saturating_add(2), table.width, 1);
         paint_rect(f, header, Color::White, Color::DarkGray, Modifier::BOLD);
-        if !ui.listing.entries.is_empty() && ui.row >= ui.top {
+        if !ui.listing.entries().is_empty() && ui.row >= ui.top {
             let y = table
                 .y
                 .saturating_add(3)
@@ -106,7 +106,8 @@ pub fn paint(f: &mut Frame, ui: &Ui) {
             .saturating_add(u16::try_from(ui.neighbour - ui.neighbour_top).unwrap_or(u16::MAX));
         if y < folders.bottom()
             && ui.neighbour
-                < ui.listing.neighbours.len() + usize::from(ui.directory.parent().is_some())
+                < ui.listing.neighbours().len()
+                    + usize::from(ui.listing.directory().physical().parent().is_some())
         {
             paint_rect(
                 f,

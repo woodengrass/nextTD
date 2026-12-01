@@ -1,12 +1,21 @@
 use crate::app::{App, Dialog, Focus, Section};
 use ratatui::{
     Frame,
+    buffer::CellWidth,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
-    text::Span,
+    text::{Span, Text},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use tdnext_manager::Action;
+
+const PLUGIN_LIST_MIN_HEIGHT: u16 = 4;
+const PLUGIN_DETAIL_HEIGHT: u16 = 1;
+const PLUGIN_ACTIONS_HEIGHT: u16 = 3;
+
+fn plugin_intro_height(width: u16) -> u16 {
+    if width < 46 { 3 } else { 2 }
+}
 
 #[derive(Clone, Copy)]
 pub enum Hit {
@@ -78,21 +87,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
         area.width.saturating_sub(2),
         area.height,
     );
-    let [header, tabs, body, feedback] = Layout::vertical([
+    let [header, tabs, content] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
-        Constraint::Min(1),
-        Constraint::Length(
-            if app.feedback.contains('\n')
-                || app.feedback.chars().count() > usize::from(area.width.saturating_sub(2))
-            {
-                4
-            } else {
-                3
-            },
-        ),
+        Constraint::Min(0),
     ])
     .areas(area);
+    let min_body_height = match app.section {
+        Section::General => 1,
+        Section::Plugins => {
+            plugin_intro_height(content.width)
+                + PLUGIN_LIST_MIN_HEIGHT
+                + PLUGIN_DETAIL_HEIGHT
+                + PLUGIN_ACTIONS_HEIGHT
+        }
+    };
+    // Let compact Plugins scroll the second feedback line rather than losing its only list row.
+    let multiline = app.feedback.contains('\n')
+        || app.feedback.chars().count() > usize::from(content.width.saturating_sub(2));
+    let feedback_height = if multiline && content.height >= min_body_height + 4 {
+        4
+    } else {
+        3
+    };
+    let [body, feedback] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(feedback_height)]).areas(content);
     let [title, back] =
         Layout::horizontal([Constraint::Min(1), Constraint::Length(12)]).areas(header);
     frame.render_widget(
@@ -153,36 +172,67 @@ pub fn draw(frame: &mut Frame, app: &mut App) -> Targets {
     } else {
         Style::default()
     };
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            app.feedback.as_str(),
-            Style::default().fg(Color::White),
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.feedback_top, 0))
-        .style(feedback_style)
-        .block(Block::bordered().border_style(Style::default().fg(Color::Gray))),
-        feedback,
-    );
+    let confirmation = match &app.dialog {
+        Some(Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. }) => {
+            Some((text, *yes))
+        }
+        _ => None,
+    };
+    let block = Block::bordered().border_style(Style::default().fg(Color::Gray));
+    let inner = block.inner(feedback);
+    let message =
+        Paragraph::new(Text::raw(app.feedback.as_str()).style(Style::default().fg(Color::White)))
+            .wrap(Wrap { trim: false })
+            .style(feedback_style);
+    let top = if confirmation.is_some() {
+        // While a confirmation is open, the offset belongs to its message.
+        0
+    } else {
+        let max_top = message
+            .line_count(inner.width)
+            .saturating_sub(usize::from(inner.height));
+        app.feedback_top = app
+            .feedback_top
+            .min(u16::try_from(max_top).unwrap_or(u16::MAX));
+        app.feedback_top
+    };
+    frame.render_widget(message.scroll((top, 0)).block(block), feedback);
     targets.0.push((feedback, Hit::Focus(Focus::Feedback)));
-    if let Some(dialog) = &app.dialog
-        && !matches!(
-            dialog,
-            Dialog::Choice {
-                focus: Focus::Editor,
-                ..
-            }
-        )
-    {
-        draw_dialog(frame, app, dialog, &mut targets);
+    if let Some((text, yes)) = confirmation {
+        draw_confirmation(frame, app, text, yes, &mut targets);
     }
     targets
 }
 fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targets) {
     let visible = usize::from(area.height);
     let stacked = area.width < 50;
-    let style_y = if stacked { 5 } else { 2 };
-    let help_y = if stacked { 9 } else { 6 };
+    let open_choice = match app.dialog {
+        Some(Dialog::Choice { focus, index }) => Some((focus, index, app.choices(focus))),
+        _ => None,
+    };
+    let height_for = |focus| {
+        3 + open_choice
+            .as_ref()
+            .filter(|(owner, _, _)| *owner == focus)
+            .map_or(0, |(_, _, options)| {
+                options.len().min(visible.saturating_sub(3))
+            })
+    };
+    let provider_height = height_for(Focus::Provider);
+    let style_height = height_for(Focus::Style);
+    let editor_height = height_for(Focus::Editor);
+    let provider_y = 2;
+    let style_y = if stacked {
+        provider_y + provider_height
+    } else {
+        provider_y
+    };
+    let last_icon_height = if stacked {
+        style_height
+    } else {
+        provider_height.max(style_height)
+    };
+    let help_y = style_y + last_icon_height + 1;
     let help = "Compatibility uses plain text. Codicons requires a compatible Nerd Font.";
     let wrapped_lines = |text: &str| {
         text.split_whitespace()
@@ -198,46 +248,46 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     };
     let help_lines = wrapped_lines(help);
     let editor_y = help_y + help_lines + 3;
-    let editor_open = matches!(
-        app.dialog,
-        Some(Dialog::Choice {
-            focus: Focus::Editor,
-            ..
-        })
-    );
-    let editor_height = if editor_open { 6 } else { 3 };
     let size = (area.width, area.height);
     if size != app.general_size {
         app.general_size = size;
         app.general_top = 0;
+        app.general_follow_focus = true;
     }
     let focused_control = match app.focus {
-        Focus::Provider => Some((2, 3)),
-        Focus::Style => Some((style_y, 3)),
+        Focus::Provider => Some((provider_y, provider_height)),
+        Focus::Style => Some((style_y, style_height)),
         Focus::Editor => Some((editor_y, editor_height)),
         _ => None,
     };
-    if let Some((y, height)) = focused_control {
+    if app.general_follow_focus
+        && let Some((y, height)) = focused_control
+    {
         app.general_top = app
             .general_top
             .min(y)
             .max((y + height).saturating_sub(visible));
     }
+    let editor_help_y = editor_y + editor_height + 1;
+    let editor_help = "Environment uses $EDITOR, or vi if unset. Changes apply on the next file open. Editors are not installed automatically; unavailable commands are reported when opened.";
+    let content_height = editor_help_y + wrapped_lines(editor_help);
+    app.general_top = app.general_top.min(content_height.saturating_sub(visible));
     let lines = [
         (0, "Icon appearance"),
         (help_y, help),
         (editor_y - 2, "File editor"),
-        (
-            editor_y + editor_height + 1,
-            "Environment uses $EDITOR, or vi if unset. Changes apply on the next file open. Editors are not installed automatically; unavailable commands are reported when opened.",
-        ),
+        (editor_help_y, editor_help),
     ];
     for (y, text) in lines {
-        if y >= app.general_top && y < app.general_top + visible {
+        let heading = y == 0 || y == editor_y - 2;
+        let start = y.max(app.general_top);
+        let end =
+            (y + if heading { 1 } else { wrapped_lines(text) }).min(app.general_top + visible);
+        if start < end {
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     text,
-                    if y == 0 || y == editor_y - 2 {
+                    if heading {
                         Style::default()
                             .fg(Color::White)
                             .add_modifier(Modifier::BOLD)
@@ -245,20 +295,16 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
                         Style::default().fg(Color::Gray)
                     },
                 ))
-                .wrap(Wrap { trim: false }),
+                .wrap(Wrap { trim: false })
+                .scroll((u16::try_from(start - y).unwrap_or(0), 0)),
                 Rect::new(
                     area.x,
-                    area.y + u16::try_from(y - app.general_top).unwrap_or(0),
+                    area.y + u16::try_from(start - app.general_top).unwrap_or(0),
                     area.width,
-                    if y == 0 || y == editor_y - 2 {
-                        1
-                    } else {
-                        u16::try_from((app.general_top + visible - y).min(wrapped_lines(text)))
-                            .unwrap_or(1)
-                    },
+                    u16::try_from(end - start).unwrap_or(1),
                 ),
             );
-            if (y == 0 || y == editor_y - 2) && y + 1 < app.general_top + visible {
+            if heading && y + 1 < app.general_top + visible {
                 frame.render_widget(
                     Block::default().style(
                         Style::default()
@@ -275,19 +321,15 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             }
         }
     }
-    for (y, focus, label) in [
-        (2, Focus::Provider, "Provider"),
-        (style_y, Focus::Style, "Style"),
-        (editor_y, Focus::Editor, "Editor"),
+    for (y, height, focus, label) in [
+        (provider_y, provider_height, Focus::Provider, "Provider"),
+        (style_y, style_height, Focus::Style, "Style"),
+        (editor_y, editor_height, Focus::Editor, "Editor"),
     ] {
-        let height = if focus == Focus::Editor {
-            editor_height
-        } else {
-            3
-        };
         if y < app.general_top || y + height > app.general_top + visible {
             continue;
         }
+        let choice = open_choice.as_ref().filter(|(owner, _, _)| *owner == focus);
         let value = if (focus == Focus::Editor && app.editor.is_none())
             || (focus != Focus::Editor && app.appearance.is_none())
         {
@@ -316,15 +358,13 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             Block::bordered().style(Style::default().fg(Color::Gray).bg(Color::Black)),
             rect,
         );
-        let inner = rect.inner(ratatui::layout::Margin {
-            vertical: 1,
-            horizontal: 1,
-        });
+        let value_row = Rect::new(rect.x + 1, rect.y + 1, rect.width.saturating_sub(2), 1);
         let label_width = u16::try_from(label.len() + 2)
-            .unwrap_or(inner.width)
-            .min(inner.width);
+            .unwrap_or(value_row.width)
+            .min(value_row.width);
         let [label_rect, value_rect] =
-            Layout::horizontal([Constraint::Length(label_width), Constraint::Min(0)]).areas(inner);
+            Layout::horizontal([Constraint::Length(label_width), Constraint::Min(0)])
+                .areas(value_row);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 format!("{label}:"),
@@ -346,7 +386,7 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
                 " ".repeat(usize::from(value_rect.width).saturating_sub(value.chars().count() + 2)),
             ),
             Span::styled(
-                "▼",
+                if choice.is_some() { "▲" } else { "▼" },
                 Style::default()
                     .fg(if focused {
                         Color::Gray
@@ -366,13 +406,16 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             value_rect,
         );
         targets.0.push((rect, Hit::Focus(focus)));
-        if focus == Focus::Editor
-            && let Some(Dialog::Choice { index, .. }) = &app.dialog
-        {
-            for (i, (option, _)) in app.choices(focus).iter().enumerate() {
+        if let Some((_, index, options)) = choice {
+            let visible_options = height - 3;
+            let first = (index + 1).saturating_sub(visible_options);
+            for (offset, (option, _)) in
+                options.iter().skip(first).take(visible_options).enumerate()
+            {
+                let i = first + offset;
                 let row = Rect::new(
                     rect.x + 1,
-                    rect.y + 2 + u16::try_from(i).unwrap_or(0),
+                    rect.y + 2 + u16::try_from(offset).unwrap_or(0),
                     rect.width.saturating_sub(2),
                     1,
                 );
@@ -392,10 +435,10 @@ fn draw_general(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
 }
 fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targets) {
     let [intro, list, detail, actions] = Layout::vertical([
-        Constraint::Length(if area.width < 46 { 3 } else { 2 }),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(3),
+        Constraint::Length(plugin_intro_height(area.width)),
+        Constraint::Min(PLUGIN_LIST_MIN_HEIGHT),
+        Constraint::Length(PLUGIN_DETAIL_HEIGHT),
+        Constraint::Length(PLUGIN_ACTIONS_HEIGHT),
     ])
     .areas(area);
     frame.render_widget(
@@ -446,6 +489,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     if app.row >= app.list_top.saturating_add(visible) {
         app.list_top = app.row.saturating_add(1).saturating_sub(visible);
     }
+    app.list_top = app.list_top.min(app.plugins.len().saturating_sub(visible));
     for (index, plugin) in app
         .plugins
         .iter()
@@ -489,28 +533,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         );
         targets.0.push((rect, Hit::Row(index)));
     }
-    if let Some(plugin) = app.plugins.get(app.row) {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!(
-                    "{}{}",
-                    if app.protected.contains(&plugin.id) {
-                        "Protected (running Desktop / Settings): "
-                    } else {
-                        ""
-                    },
-                    plugin.description
-                ),
-                Style::default().fg(Color::Gray),
-            )),
-            detail,
-        );
-    } else {
-        frame.render_widget(
-            Paragraph::new("No plugins found.").style(Style::default().fg(Color::Gray)),
-            detail,
-        );
-    }
+    draw_plugin_detail(frame, app, detail);
     let buttons = [
         (Focus::Install, "Install", Action::Install),
         (Focus::Enable, "Enable", Action::Enable),
@@ -575,7 +598,38 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         }
     }
 }
-fn draw_dialog(frame: &mut Frame, app: &App, dialog: &Dialog, targets: &mut Targets) {
+
+fn draw_plugin_detail(frame: &mut Frame, app: &App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let description = app.plugins.get(app.row).map_or_else(
+        || "No plugins found.".into(),
+        |plugin| {
+            let prefix = if app.protected.contains(&plugin.id) {
+                "Protected (running Desktop / Settings): "
+            } else {
+                ""
+            };
+            format!("{prefix}{}", plugin.description)
+        },
+    );
+    let text = description.lines().next().unwrap_or_default();
+    let style = Style::default().fg(Color::Gray);
+    let width = usize::from(area.width);
+    let text_width: usize = Span::raw(text)
+        .styled_graphemes(style)
+        .map(|grapheme| usize::from(grapheme.symbol.cell_width()))
+        .sum();
+    let clipped = text_width > width;
+    let buffer = frame.buffer_mut();
+    buffer.set_stringn(area.x, area.y, text, width - usize::from(clipped), style);
+    if clipped {
+        buffer.set_string(area.right() - 1, area.y, "…", style);
+    }
+}
+
+fn draw_confirmation(frame: &mut Frame, app: &App, text: &str, yes: bool, targets: &mut Targets) {
     let area = frame.area();
     let width = area.width.saturating_sub(2).min(70);
     let height = area.height.saturating_sub(2).min(14);
@@ -591,46 +645,16 @@ fn draw_dialog(frame: &mut Frame, app: &App, dialog: &Dialog, targets: &mut Targ
         vertical: 1,
         horizontal: 1,
     });
-    match dialog {
-        Dialog::Choice { focus, index } => {
-            for (i, (label, _)) in app
-                .choices(*focus)
-                .iter()
-                .enumerate()
-                .take(usize::from(inner.height))
-            {
-                let row = Rect::new(
-                    inner.x,
-                    inner.y + u16::try_from(i).unwrap_or(0),
-                    inner.width,
-                    1,
-                );
-                frame.render_widget(
-                    Paragraph::new(format!("{} {label}", if i == *index { ">" } else { " " }))
-                        .style(if i == *index {
-                            Style::default().add_modifier(Modifier::REVERSED)
-                        } else {
-                            Style::default()
-                        }),
-                    row,
-                );
-                targets.0.push((row, Hit::Choice(i)));
-            }
-        }
-        Dialog::Confirm { text, yes, .. } | Dialog::Consent { text, yes, .. } => {
-            let [message, buttons] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
-            frame.render_widget(
-                Paragraph::new(text.as_str())
-                    .wrap(Wrap { trim: false })
-                    .scroll((app.feedback_top, 0)),
-                message,
-            );
-            let [cancel, confirm] =
-                Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(buttons);
-            control(frame, targets, cancel, "Cancel", !yes, Hit::Cancel);
-            control(frame, targets, confirm, "Confirm", *yes, Hit::Confirm);
-        }
-    }
+    let [message, buttons] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .scroll((app.feedback_top, 0)),
+        message,
+    );
+    let [cancel, confirm] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(buttons);
+    control(frame, targets, cancel, "Cancel", !yes, Hit::Cancel);
+    control(frame, targets, confirm, "Confirm", yes, Hit::Confirm);
 }
