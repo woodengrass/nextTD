@@ -143,33 +143,31 @@ with open(received, "wb", buffering=0) as capture:
     while chunk := os.read(0, 1024):
         capture.write(chunk)
 """
-    # Real Ghostty input: Ctrl+ㄏ (base C) and Ctrl+ㄎ (base D).
-    chords = (r"\033[12559::99;5u", r"\033[12558::100;5u")
+    # Real Ghostty input: Ctrl+C, Ctrl+D, Alt+C, and Ctrl+Alt+C with Zhuyin active.
+    # A PTY read can contain more than one input event, including plain UTF-8 text.
+    command = (
+        r"printf '\033[12559::99;5u\033[12558::100;5u\033[12559::99;3u"
+        r"\033[12559::99;7u\346\270\254\350\251\246end'"
+    )
+    text = "測試end".encode()
     try:
         for mode, expected in (
-            ("0", b"\x03\x04end"),
-            ("1", b"\x1b[12559;5u\x1b[12558;5uend"),
-            ("5", b"\x1b[12559::99;5u\x1b[12558::100;5uend"),
+            ("0", b"\x03\x04\x1b\xe3\x84\x8f\x1b\x03"),
+            ("1", b"\x1b[12559;5u\x1b[12558;5u\x1b[12559;3u\x1b[12559;7u"),
+            ("5", b"\x1b[12559::99;5u\x1b[12558::100;5u\x1b[12559::99;3u\x1b[12559::99;7u"),
         ):
             ready.unlink(missing_ok=True)
             received.unlink(missing_ok=True)
             session.action("new-pane", "--", sys.executable, "-c", reader, mode, str(ready), str(received))
             wait_for(ready.exists)
-            for chord in chords:
-                previous_size = received.stat().st_size if received.exists() else 0
-                subprocess.run(
-                    ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name,
-                     f"printf '{chord}'"],
-                    env=env, capture_output=True, check=True, timeout=5,
-                )
-                wait_for(lambda: received.exists() and received.stat().st_size > previous_size)
-            session.send_key("e")
-            session.send_key("n")
-            session.send_key("d")
+            subprocess.run(
+                ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name, command],
+                env=env, capture_output=True, check=True, timeout=5,
+            )
             actual = wait_for(
                 lambda: (data := received.read_bytes() if received.exists() else b"").endswith(b"end") and data
             )
-            assert actual == expected, f"pane Kitty flags {mode}"
+            assert actual == expected + text, f"pane Kitty flags {mode}"
             session.action("close-pane")
     finally:
         session.close()

@@ -28,7 +28,7 @@ index ef41e96..9ca32ef 100644
          // Subscribe to host CSI 2031 theme notifications and query the
          // current mode. Sent right after CLEAR_CLIENT_TERMINAL_ATTRIBUTES
 diff --git a/zellij-utils/src/data.rs b/zellij-utils/src/data.rs
-index b3c84bd..2809a7f 100644
+index b3c84bd..8151410 100644
 --- a/zellij-utils/src/data.rs
 +++ b/zellij-utils/src/data.rs
 @@ -468,8 +468,9 @@ impl KeyWithModifier {
@@ -38,13 +38,29 @@ index b3c84bd..2809a7f 100644
 -        // CSI number ; modifiers u
 -        let bare_key = BareKey::from_bytes_with_u(number_bytes);
 +        // CSI key[:shifted[:base]] ; modifiers u. Keep the active-layout key
-+        // for pane input; shortcut matching can fall back to the base key.
++        // for shortcut lookup and applications using Kitty keyboard mode.
 +        let bare_key = BareKey::from_bytes_with_u(number_bytes.split(|&b| b == b':').next()?);
          match bare_key {
              Some(bare_key) => {
                  let key_modifiers = KeyModifier::from_bytes(modifier_bytes);
+@@ -481,6 +482,15 @@ impl KeyWithModifier {
+             _ => None,
+         }
+     }
++    pub fn kitty_alternate_key_codes(raw: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
++        let parameters = raw.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
++        let key_codes = parameters.split(|&b| b == b';').next()?;
++        let mut codes = key_codes.splitn(3, |&b| b == b':');
++        let primary = codes.next()?;
++        let shifted = codes.next()?;
++        let base = codes.next().unwrap_or_default();
++        Some((primary, shifted, base))
++    }
+     pub fn from_bytes_with_tilde(number_bytes: &[u8], modifier_bytes: &[u8]) -> Option<Self> {
+         // CSI number ; modifiers ~
+         let bare_key = BareKey::from_bytes_with_tilde(number_bytes);
 diff --git a/zellij-utils/src/input/keybinds.rs b/zellij-utils/src/input/keybinds.rs
-index 2cbdeee..5ef636b 100644
+index 2cbdeee..a15c723 100644
 --- a/zellij-utils/src/input/keybinds.rs
 +++ b/zellij-utils/src/input/keybinds.rs
 @@ -48,7 +48,17 @@ impl Keybinds {
@@ -66,12 +82,11 @@ index 2cbdeee..5ef636b 100644
                  }
              })
              .unwrap_or_else(|| {
-@@ -116,6 +126,23 @@ impl Keybinds {
+@@ -116,6 +126,20 @@ impl Keybinds {
      }
  }
 
-+// Use the base-layout key only for shortcut lookup. An explicit binding in
-+// the active layout takes precedence, and unbound keys retain their raw bytes.
++// An explicit binding in the active layout takes precedence.
 +fn kitty_base_layout_key(
 +    key: &KeyWithModifier,
 +    raw_bytes: &[u8],
@@ -80,9 +95,7 @@ index 2cbdeee..5ef636b 100644
 +    if !key_is_kitty_protocol {
 +        return None;
 +    }
-+    let parameters = raw_bytes.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
-+    let key_codes = parameters.split(|&b| b == b';').next()?;
-+    let base_code = key_codes.splitn(3, |&b| b == b':').nth(2)?;
++    let (_, _, base_code) = KeyWithModifier::kitty_alternate_key_codes(raw_bytes)?;
 +    let bare_key = BareKey::from_bytes_with_u(base_code)?;
 +    Some(KeyWithModifier::new_with_modifiers(bare_key, key.key_modifiers.clone()))
 +}
@@ -865,3 +878,411 @@ index 345b909..c6845f1 100644
      pub fn resize_whole_tab(&mut self, new_screen_size: Size) -> Result<()> {
          let err_context = || format!("failed to resize whole tab (id {})", self.id);
          self.size = new_screen_size;
+diff --git a/zellij-server/src/panes/grid.rs b/zellij-server/src/panes/grid.rs
+index 2fcd553..390f6a5 100644
+--- a/zellij-server/src/panes/grid.rs
++++ b/zellij-server/src/panes/grid.rs
+@@ -34,6 +34,7 @@ use zellij_utils::{
+     nested_session::{self, NestedSessionMessage},
+     pane_size::SizeInPixels,
+     position::Position,
++    vendored::termwiz::input::KittyKeyboardFlags,
+ };
+
+ const TABSTOP_WIDTH: usize = 8; // TODO: is this always right?
+@@ -867,7 +868,7 @@ pub struct Grid {
+     arrow_fonts: bool,
+     styled_underlines: bool,
+     osc8_hyperlinks: bool,
+-    pub supports_kitty_keyboard_protocol: bool, // has the app requested kitty keyboard support?
++    pub kitty_keyboard_flags: KittyKeyboardFlags,
+     explicitly_disable_kitty_keyboard_protocol: bool, // has kitty keyboard support been explicitly
+     // disabled by user config?
+     click: Click,
+@@ -1249,7 +1250,7 @@ impl Grid {
+             styled_underlines,
+             osc8_hyperlinks,
+             lock_renders: false,
+-            supports_kitty_keyboard_protocol: false,
++            kitty_keyboard_flags: KittyKeyboardFlags::NONE,
+             explicitly_disable_kitty_keyboard_protocol,
+             click: Click::default(),
+             hyperlink_tracker: HyperlinkTracker::new(),
+@@ -2807,7 +2808,7 @@ impl Grid {
+         self.mouse_tracking = MouseTracking::Off;
+         self.focus_event_tracking = false;
+         self.cursor_is_hidden = false;
+-        self.supports_kitty_keyboard_protocol = false;
++        self.kitty_keyboard_flags = KittyKeyboardFlags::NONE;
+         self.set_scroll_region_to_viewport_size();
+         self.pane_default_fg = None;
+         self.pane_default_bg = None;
+@@ -5040,7 +5041,7 @@ impl Perform for Grid {
+                                     &mut self.cursor,
+                                     &mut self.sixel_grid,
+                                     &mut self.kitty_grid,
+-                                    &mut self.supports_kitty_keyboard_protocol,
++                                    &mut self.kitty_keyboard_flags,
+                                 );
+                             }
+                             self.alternate_screen_state = None;
+@@ -5139,10 +5140,8 @@ impl Perform for Grid {
+                                 &mut self.cursor,
+                                 Cursor::new(0, 0, self.styled_underlines),
+                             );
+-                            let current_supports_kitty_keyboard_protocol = std::mem::replace(
+-                                &mut self.supports_kitty_keyboard_protocol,
+-                                false,
+-                            );
++                            let current_kitty_keyboard_flags =
++                                std::mem::take(&mut self.kitty_keyboard_flags);
+                             let sixel_image_store = self.sixel_grid.sixel_image_store.clone();
+                             let alternate_sixelgrid = std::mem::replace(
+                                 &mut self.sixel_grid,
+@@ -5159,7 +5158,7 @@ impl Perform for Grid {
+                                 current_cursor,
+                                 alternate_sixelgrid,
+                                 alternate_kittygrid,
+-                                current_supports_kitty_keyboard_protocol,
++                                current_kitty_keyboard_flags,
+                             ));
+                             self.clear_viewport_before_rendering = true;
+                             self.scrollback_buffer_lines =
+@@ -5365,44 +5364,26 @@ impl Perform for Grid {
+             }
+         } else if c == 's' {
+             self.save_cursor_position();
+-        } else if c == 'u' && intermediates == &[b'>'] {
+-            // Zellij only supports the first "progressive enhancement" layer of the kitty keyboard
+-            // protocol
+-            // 0 disables, everything else enables.
+-            let count = next_param_or(0);
++        } else if c == 'u' && matches!(intermediates, [b'>'] | [b'=']) {
++            let flags = next_param_or(0);
+             if !self.explicitly_disable_kitty_keyboard_protocol {
+-                if count > 0 {
+-                    self.supports_kitty_keyboard_protocol = true;
+-                } else {
+-                    self.supports_kitty_keyboard_protocol = false;
++                self.kitty_keyboard_flags = KittyKeyboardFlags::NONE;
++                if flags > 0 {
++                    // Preserve Zellij's disambiguation for enabled panes and
++                    // pass host alternate keys only if the pane asks for them.
++                    self.kitty_keyboard_flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
++                        | (KittyKeyboardFlags::from_bits_truncate(flags as u16)
++                            & KittyKeyboardFlags::REPORT_ALTERNATE_KEYS);
+                 }
+             }
+         } else if c == 'u' && intermediates == &[b'<'] {
+-            // Zellij only supports the first "progressive enhancement" layer of the kitty keyboard
+-            // protocol
+             if !self.explicitly_disable_kitty_keyboard_protocol {
+-                self.supports_kitty_keyboard_protocol = false;
++                self.kitty_keyboard_flags = KittyKeyboardFlags::NONE;
+             }
+         } else if c == 'u' && intermediates == &[b'?'] {
+-            // Zellij only supports the first "progressive enhancement" layer of the kitty keyboard
+-            // protocol
+-            let reply = if self.supports_kitty_keyboard_protocol {
+-                "\u{1b}[?1u"
+-            } else {
+-                "\u{1b}[?0u"
+-            };
+-            self.pending_messages_to_pty.push(reply.as_bytes().to_vec());
+-        } else if c == 'u' && intermediates == &[b'='] {
+-            // kitty keyboard protocol without the stack, just setting.
+-            // 0 disables, everything else enables.
+-            let count = next_param_or(0);
+-            if !self.explicitly_disable_kitty_keyboard_protocol {
+-                if count > 0 {
+-                    self.supports_kitty_keyboard_protocol = true;
+-                } else {
+-                    self.supports_kitty_keyboard_protocol = false;
+-                }
+-            }
++            let flags = self.kitty_keyboard_flags.bits();
++            let reply = format!("\u{1b}[?{flags}u");
++            self.pending_messages_to_pty.push(reply.into_bytes());
+         } else if c == 'u' {
+             self.restore_cursor_position();
+         } else if c == '@' {
+@@ -5686,7 +5667,7 @@ pub struct AlternateScreenState {
+     cursor: Cursor,
+     sixel_grid: SixelGrid,
+     kitty_grid: KittyGrid,
+-    supports_kitty_keyboard_protocol: bool,
++    kitty_keyboard_flags: KittyKeyboardFlags,
+ }
+ impl AlternateScreenState {
+     pub fn new(
+@@ -5695,7 +5676,7 @@ impl AlternateScreenState {
+         cursor: Cursor,
+         sixel_grid: SixelGrid,
+         kitty_grid: KittyGrid,
+-        supports_kitty_keyboard_protocol: bool,
++        kitty_keyboard_flags: KittyKeyboardFlags,
+     ) -> Self {
+         AlternateScreenState {
+             lines_above,
+@@ -5703,7 +5684,7 @@ impl AlternateScreenState {
+             cursor,
+             sixel_grid,
+             kitty_grid,
+-            supports_kitty_keyboard_protocol,
++            kitty_keyboard_flags,
+         }
+     }
+     pub fn apply_contents_to(
+@@ -5713,17 +5694,14 @@ impl AlternateScreenState {
+         cursor: &mut Cursor,
+         sixel_grid: &mut SixelGrid,
+         kitty_grid: &mut KittyGrid,
+-        supports_kitty_keyboard_protocol: &mut bool,
++        kitty_keyboard_flags: &mut KittyKeyboardFlags,
+     ) {
+         std::mem::swap(&mut self.lines_above, lines_above);
+         std::mem::swap(&mut self.viewport, viewport);
+         std::mem::swap(&mut self.cursor, cursor);
+         std::mem::swap(&mut self.sixel_grid, sixel_grid);
+         std::mem::swap(&mut self.kitty_grid, kitty_grid);
+-        std::mem::swap(
+-            &mut self.supports_kitty_keyboard_protocol,
+-            supports_kitty_keyboard_protocol,
+-        );
++        std::mem::swap(&mut self.kitty_keyboard_flags, kitty_keyboard_flags);
+     }
+ }
+
+diff --git a/zellij-server/src/panes/terminal_pane.rs b/zellij-server/src/panes/terminal_pane.rs
+index c90c50e..1c187e2 100644
+--- a/zellij-server/src/panes/terminal_pane.rs
++++ b/zellij-server/src/panes/terminal_pane.rs
+@@ -25,8 +25,8 @@ use zellij_utils::input::mouse::{MouseEvent, MouseEventType};
+ use zellij_utils::pane_size::Offset;
+ use zellij_utils::{
+     data::{
+-        BareKey, InputMode, KeyWithModifier, Palette, PaletteColor, PaneId as ZellijUtilsPaneId,
+-        RegexHighlight, Style, Styling,
++        BareKey, InputMode, KeyModifier, KeyWithModifier, Palette, PaletteColor,
++        PaneId as ZellijUtilsPaneId, RegexHighlight, Style, Styling,
+     },
+     errors::prelude::*,
+     input::layout::Run,
+@@ -35,6 +35,7 @@ use zellij_utils::{
+     pane_size::SizeInPixels,
+     position::Position,
+     shared::make_terminal_title,
++    vendored::termwiz::input::{ctrl_mapping, KittyKeyboardFlags},
+ };
+
+ use crate::ui::pane_boundaries_frame::{FrameParams, PaneFrame};
+@@ -436,7 +437,7 @@ impl Pane for TerminalPane {
+                 }
+             }
+         } else {
+-            if self.grid.supports_kitty_keyboard_protocol {
++            if !self.grid.kitty_keyboard_flags.is_empty() {
+                 self.adjust_input_to_terminal_with_kitty_keyboard_protocol(
+                     key_with_modifier,
+                     raw_input_bytes,
+@@ -1502,10 +1503,29 @@ impl TerminalPane {
+     fn adjust_input_to_terminal_with_kitty_keyboard_protocol(
+         &self,
+         key: &Option<KeyWithModifier>,
+-        raw_input_bytes: Vec<u8>,
++        mut raw_input_bytes: Vec<u8>,
+         raw_input_bytes_are_kitty: bool,
+     ) -> Option<AdjustedInput> {
+-        if raw_input_bytes_are_kitty || key.is_none() {
++        if raw_input_bytes_are_kitty {
++            if !self
++                .grid
++                .kitty_keyboard_flags
++                .contains(KittyKeyboardFlags::REPORT_ALTERNATE_KEYS)
++            {
++                if let Some((primary, _, _)) =
++                    KeyWithModifier::kitty_alternate_key_codes(&raw_input_bytes)
++                {
++                    // The host reports alternates for desktop bindings; applications
++                    // that did not request them get only the active-layout key.
++                    let modifiers = raw_input_bytes
++                        .iter()
++                        .position(|&b| b == b';')
++                        .unwrap_or(raw_input_bytes.len() - 1);
++                    raw_input_bytes.drain(2 + primary.len()..modifiers);
++                }
++            }
++            Some(AdjustedInput::WriteBytesToTerminal(raw_input_bytes))
++        } else if key.is_none() {
+             Some(AdjustedInput::WriteBytesToTerminal(raw_input_bytes))
+         } else {
+             // here what happens is that the host terminal is operating in non "kitty keys" mode, but
+@@ -1598,7 +1618,9 @@ impl TerminalPane {
+             // possible - if not possible (eg. with multiple modifiers), we'll return a None here
+             // and write nothing to the terminal pane
+             key.as_ref()
+-                .and_then(|k| k.serialize_non_kitty())
++                .and_then(|k| {
++                    legacy_layout_key(k, &raw_input_bytes).or_else(|| k.serialize_non_kitty())
++                })
+                 .map(|s| AdjustedInput::WriteBytesToTerminal(s.as_bytes().to_vec()))
+         } else {
+             Some(AdjustedInput::WriteBytesToTerminal(raw_input_bytes))
+@@ -1626,6 +1648,59 @@ impl TerminalPane {
+     }
+ }
+
++fn legacy_layout_key(key: &KeyWithModifier, raw_input_bytes: &[u8]) -> Option<String> {
++    let BareKey::Char(active) = key.bare_key else {
++        return None;
++    };
++    let shift = key.key_modifiers.contains(&KeyModifier::Shift);
++    let alt = key.key_modifiers.contains(&KeyModifier::Alt);
++    let ctrl = key.key_modifiers.contains(&KeyModifier::Ctrl);
++    if !(alt || ctrl) || key.key_modifiers.contains(&KeyModifier::Super) {
++        return None;
++    }
++    let (shifted, base) = match KeyWithModifier::kitty_alternate_key_codes(raw_input_bytes) {
++        Some((_, shifted, base)) => (shifted, base),
++        // Ghostty uses CSI u for ambiguous ASCII controls (Ctrl+I, Ctrl+M,
++        // Ctrl+[) even in legacy mode.
++        None if ctrl && active.is_ascii() && raw_input_bytes.ends_with(b"u")
++            && cfg!(target_os = "macos")
++            && std::env::var_os("TERM_PROGRAM").as_deref() == Some(std::ffi::OsStr::new("ghostty")) =>
++        {
++            (&[][..], &[][..])
++        },
++        None => return None,
++    };
++    let text = match BareKey::from_bytes_with_u(shifted) {
++        Some(BareKey::Char(c)) if shift => c,
++        _ => active,
++    };
++    if ctrl {
++        // Ghostty uses the physical key for legacy Ctrl combinations when
++        // the layout produces a non-ASCII glyph and Shift is not held.
++        let control_key = match BareKey::from_bytes_with_u(base) {
++            Some(BareKey::Char(c)) if !text.is_ascii() && !shift => c,
++            _ => text,
++        };
++        let control = match control_key {
++            'i' | 'm' | '[' | '{' | '}' | '|' | '`' => None,
++            '0' | '1' | '9' => Some(control_key),
++            c if !shift || (!c.is_ascii_alphabetic() && c != '@') => ctrl_mapping(c),
++            _ => None,
++        };
++        if let Some(control) = control {
++            return Some(if alt {
++                format!("\x1b{control}")
++            } else {
++                control.to_string()
++            });
++        }
++        let text = if shift { text.to_ascii_lowercase() } else { text };
++        let modifiers = 5 + 2 * u8::from(alt) + u8::from(shift && text == active);
++        return Some(format!("\x1b[{};{modifiers}u", text as u32));
++    }
++    Some(format!("\x1b{text}"))
++}
++
+ #[cfg(test)]
+ #[path = "./unit/terminal_pane_tests.rs"]
+ mod grid_tests;
+diff --git a/zellij-utils/src/vendored/termwiz/input.rs b/zellij-utils/src/vendored/termwiz/input.rs
+index 3e83f1b..cd588dc 100644
+--- a/zellij-utils/src/vendored/termwiz/input.rs
++++ b/zellij-utils/src/vendored/termwiz/input.rs
+@@ -124,6 +124,7 @@ pub const SS3: &str = "\x1bO";
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum InputEvent {
+     Key(KeyEvent),
++    KittyAlternateKey(crate::data::KeyWithModifier),
+     Mouse(MouseEvent),
+     PixelMouse(PixelMouseEvent),
+     /// Detected that the user has resized the terminal
+@@ -872,6 +873,19 @@ fn complete_csi_len(buf: &[u8]) -> Option<usize> {
+     None
+ }
+
++fn parse_kitty_alternate_key(buf: &[u8]) -> Option<(crate::data::KeyWithModifier, usize)> {
++    let len = complete_csi_len(buf)?;
++    let parameters = buf[..len].strip_suffix(b"u")?.strip_prefix(b"\x1b[")?;
++    let mut sections = parameters.splitn(2, |&b| b == b';');
++    let key_codes = sections.next()?;
++    if !key_codes.contains(&b':') {
++        return None;
++    }
++    let modifiers = sections.next().unwrap_or_default();
++    let key = crate::data::KeyWithModifier::from_bytes_with_u(key_codes, modifiers)?;
++    Some((key, len))
++}
++
+ fn parse_csi_report(buf: &[u8]) -> Option<(InputEvent, usize)> {
+     if buf.get(0) != Some(&0x1b) || buf.get(1) != Some(&b'[') {
+         return None;
+@@ -971,6 +985,7 @@ pub struct InputParser {
+     key_map: KeyMap<InputEvent>,
+     buf: ReadBuffer,
+     state: InputState,
++    kitty_alternate_keys: bool,
+ }
+
+ #[cfg(windows)]
+@@ -1228,9 +1243,14 @@ impl InputParser {
+             key_map: Self::build_basic_key_map(),
+             buf: ReadBuffer::new(),
+             state: InputState::Normal,
++            kitty_alternate_keys: false,
+         }
+     }
+
++    pub fn enable_kitty_alternate_keys(&mut self) {
++        self.kitty_alternate_keys = true;
++    }
++
+     fn build_basic_key_map() -> KeyMap<InputEvent> {
+         let mut map = KeyMap::new();
+
+@@ -1713,6 +1733,14 @@ impl InputParser {
+                     // as a spurious ALT+`[` because the keymap registers `\x1b[`
+                     // as Alt+`[`.
+                     if self.buf.as_slice().get(0) == Some(&b'\x1b') {
++                        if self.kitty_alternate_keys {
++                            if let Some((key, len)) = parse_kitty_alternate_key(self.buf.as_slice()) {
++                                self.flush_parked_esc_if_held(&mut callback);
++                                self.buf.advance(len);
++                                callback(InputEvent::KittyAlternateKey(key), self.buf.len());
++                                continue;
++                            }
++                        }
+                         if let Some((event, len)) = parse_sgr_mouse(self.buf.as_slice()) {
+                             self.flush_parked_esc_if_held(&mut callback);
+                             self.buf.advance(len);
+diff --git a/zellij-client/src/stdin_handler.rs b/zellij-client/src/stdin_handler.rs
+index 7a19270..e70e628 100644
+--- a/zellij-client/src/stdin_handler.rs
++++ b/zellij-client/src/stdin_handler.rs
+@@ -85,6 +85,9 @@ pub(crate) fn stdin_loop(
+     // etc.) with ENABLE_VIRTUAL_TERMINAL_INPUT enabled so stdin delivers raw VT
+     // byte sequences.
+     let mut input_parser = InputParser::new();
++    if !explicitly_disable_kitty_keyboard_protocol {
++        input_parser.enable_kitty_alternate_keys();
++    }
+     // Kitty keyboard parser is long-lived so a Kitty CSI sequence split
+     // across stdin reads still resolves on a follow-up chunk instead of
+     // silently degrading to a legacy CSI form (and losing modifier
+diff --git a/zellij-client/src/input_handler.rs b/zellij-client/src/input_handler.rs
+index a7f2ab3..a496e4a 100644
+--- a/zellij-client/src/input_handler.rs
++++ b/zellij-client/src/input_handler.rs
+@@ -182,6 +182,9 @@ impl InputHandler {
+                             );
+                             self.handle_key(&key, raw_bytes, false);
+                         },
++                        InputEvent::KittyAlternateKey(key) => {
++                            self.handle_key(&key, raw_bytes, true);
++                        },
+                         InputEvent::Mouse(mouse_event) => {
+                             let mouse_event = from_termwiz(&mut self.mouse_old_event, mouse_event);
+                             self.handle_mouse_event(&mouse_event);
