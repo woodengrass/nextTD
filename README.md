@@ -190,6 +190,9 @@ Keys:
   Ghostty, add `macos-option-as-alt = true` to its config; in Terminal.app,
   enable Settings → Profiles → Keyboard → "Use Option as Meta key"; in iTerm2,
   set Settings → Profiles → Keys → Left Option key to "Esc+".
+- Use an English (Latin) input source for desktop shortcuts. With an input
+  source such as Zhuyin, single-key shortcuts after a prefix (for example `n`
+  after `Ctrl+p`) are not recognized.
 
 ## Development (Python, dev only)
 
