@@ -118,6 +118,63 @@ def test_core_quits_with_ctrl_q_from_a_non_latin_keyboard(
             session.stop_tmux()
 
 
+def test_core_forwards_zhuyin_control_chords_to_terminal_panes(
+    tmp_path: Path, core_native: tuple[dict[str, str], str],
+) -> None:
+    env, core = core_native
+    session = NativeSession(tmp_path, env, core)
+    ready = tmp_path / "reader-ready"
+    received = tmp_path / "reader-input"
+    reader = """
+import os
+import sys
+import tty
+from pathlib import Path
+
+tty.setraw(0)
+mode, ready, received = sys.argv[1:]
+if mode != "0":
+    os.write(1, f"\\x1b[>{mode}u\\x1b[?u".encode())
+    reply = b""
+    while not reply.endswith(b"u"):
+        reply += os.read(0, 1)
+Path(ready).touch()
+with open(received, "wb", buffering=0) as capture:
+    while chunk := os.read(0, 1024):
+        capture.write(chunk)
+"""
+    # Real Ghostty input: Ctrl+ㄏ (base C) and Ctrl+ㄎ (base D).
+    chords = (r"\033[12559::99;5u", r"\033[12558::100;5u")
+    try:
+        for mode, expected in (
+            ("0", b"\x03\x04end"),
+            ("1", b"\x1b[12559;5u\x1b[12558;5uend"),
+            ("5", b"\x1b[12559::99;5u\x1b[12558::100;5uend"),
+        ):
+            ready.unlink(missing_ok=True)
+            received.unlink(missing_ok=True)
+            session.action("new-pane", "--", sys.executable, "-c", reader, mode, str(ready), str(received))
+            wait_for(ready.exists)
+            for chord in chords:
+                previous_size = received.stat().st_size if received.exists() else 0
+                subprocess.run(
+                    ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name,
+                     f"printf '{chord}'"],
+                    env=env, capture_output=True, check=True, timeout=5,
+                )
+                wait_for(lambda: received.exists() and received.stat().st_size > previous_size)
+            session.send_key("e")
+            session.send_key("n")
+            session.send_key("d")
+            actual = wait_for(
+                lambda: (data := received.read_bytes() if received.exists() else b"").endswith(b"end") and data
+            )
+            assert actual == expected, f"pane Kitty flags {mode}"
+            session.action("close-pane")
+    finally:
+        session.close()
+
+
 def test_core_keyboard_open_return_reopen_with_modal_escape_precedence(
     tmp_path: Path, core_native: tuple[dict[str, str], str]
 ) -> None:
