@@ -185,6 +185,11 @@ Keys:
   sidebar, and `Ctrl+q` to close the desktop session.
 - In Files, use the arrow keys and Enter to navigate; press `?` for file
   operations.
+- macOS: terminals send Option+key as a typed character by default, so the
+  `Alt` shortcuts above do nothing until Option is set to act as Alt. In
+  Ghostty, add `macos-option-as-alt = true` to its config; in Terminal.app,
+  enable Settings → Profiles → Keyboard → "Use Option as Meta key"; in iTerm2,
+  set Settings → Profiles → Keys → Left Option key to "Esc+".
 
 ## Development (Python, dev only)
 
