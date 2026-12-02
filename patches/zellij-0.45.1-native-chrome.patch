@@ -372,6 +372,36 @@ index 925e14a..18c056b 100644
  mod global_async_runtime;
  mod logging_pipe;
  mod mobile_web;
+@@ -87,6 +88,7 @@ pub enum ServerInstruction {
+     FirstClientConnected(
+         CliAssets,
+         bool, // is_web_client
+         ClientId,
++        std::sync::mpsc::Sender<()>,
+     ),
+     Render(Option<HashMap<ClientId, String>>),
+@@ -1009,7 +1011,12 @@
+         let (instruction, mut err_ctx) = server_receiver.recv().unwrap();
+         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
+         match instruction {
+-            ServerInstruction::FirstClientConnected(cli_assets, is_web_client, client_id) => {
++            ServerInstruction::FirstClientConnected(
++                cli_assets,
++                is_web_client,
++                client_id,
++                startup_complete,
++            ) => {
+                 let host_terminal_env = cli_assets.host_terminal_env.clone();
+                 let mut initial_panes = cli_assets.initial_panes.clone();
+                 let (config, layout) = cli_assets.load_config_and_layout();
+@@ -1199,6 +1206,7 @@
+                         ))
+                         .unwrap();
+                 }
++                let _ = startup_complete.send(());
+             },
+             ServerInstruction::AttachClient(
+                 cli_assets,
 diff --git a/zellij-server/src/os_input_output_unix.rs b/zellij-server/src/os_input_output_unix.rs
 index bfebd7b..47de00a 100644
 --- a/zellij-server/src/os_input_output_unix.rs
@@ -618,6 +648,26 @@ index e533b31..e2d6358 100644
                              // The read guard ends as a temporary in this expression so
                              // `route_action` runs without holding `session_data.read()` —
                              // see the doc comment on `route_action` for why this matters.
+@@ -2625,14 +2642,19 @@ pub(crate) fn route_thread_main(
+                         ClientToServerMsg::FirstClientConnected {
+                             cli_assets,
+                             is_web_client,
+                         } => {
++                            let (startup_complete, ready) = std::sync::mpsc::channel();
+                             let new_client_instruction = ServerInstruction::FirstClientConnected(
+                                 cli_assets,
+                                 is_web_client,
+                                 client_id,
++                                startup_complete,
+                             );
+                             to_server
+                                 .send(new_client_instruction)
+                                 .with_context(err_context)?;
++                            // Leave input queued on the socket until this client's keybindings
++                            // and initial layout instructions are installed.
++                            ready.recv().with_context(err_context)?;
+                         },
+                         ClientToServerMsg::AttachClient {
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
 index 5f87cd1..ce1dcd5 100644
 --- a/zellij-server/src/screen.rs
