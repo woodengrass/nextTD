@@ -624,7 +624,15 @@ diff --git a/zellij-server/src/route.rs b/zellij-server/src/route.rs
 index e533b31..e2d6358 100644
 --- a/zellij-server/src/route.rs
 +++ b/zellij-server/src/route.rs
-@@ -2370,6 +2370,23 @@ pub(crate) fn route_thread_main(
+@@ -2296,6 +2296,7 @@ pub(crate) fn route_thread_main(
+     let mut retry_queue = VecDeque::new();
+     let err_context = || format!("failed to handle instruction for client {client_id}");
+     let mut seen_cli_pipes = HashSet::new();
+     let mut consecutive_unknown_messages_received = 0;
++    let mut disconnect = ServerInstruction::RemoveClient(client_id);
+     'route_loop: loop {
+         match receiver.try_recv_client_msg() {
+@@ -2370,6 +2371,23 @@ pub(crate) fn route_thread_main(
                                  .unwrap()
                                  .set_last_active_client(client_id);
  
@@ -648,7 +656,7 @@ index e533b31..e2d6358 100644
                              // The read guard ends as a temporary in this expression so
                              // `route_action` runs without holding `session_data.read()` —
                              // see the doc comment on `route_action` for why this matters.
-@@ -2625,14 +2642,19 @@ pub(crate) fn route_thread_main(
+@@ -2625,14 +2643,19 @@ pub(crate) fn route_thread_main(
                          ClientToServerMsg::FirstClientConnected {
                              cli_assets,
                              is_web_client,
@@ -668,6 +676,46 @@ index e533b31..e2d6358 100644
 +                            ready.recv().with_context(err_context)?;
                          },
                          ClientToServerMsg::AttachClient {
+@@ -2714,17 +2737,16 @@ pub(crate) fn route_thread_main(
+                                     .send(ServerInstruction::SendWebClientsForbidden(client_id));
+                             }
+                         },
+-                        ClientToServerMsg::ClientExited => {
+-                            let _ = to_server.send(ServerInstruction::RemoveClient(client_id));
+-                            return Ok(true);
+-                        },
++                        ClientToServerMsg::ClientExited => return Ok(true),
+                         ClientToServerMsg::KillSession => {
+                             to_server
+                                 .send(ServerInstruction::KillSession)
+                                 .with_context(err_context)?;
+                         },
+                         ClientToServerMsg::ConnStatus => {
+-                            let _ = to_server.send(ServerInstruction::ConnStatus(client_id));
++                            // ConnStatus replies and removes the probe on the server thread.
++                            // A second removal could disconnect a new client that reused this ID.
++                            disconnect = ServerInstruction::ConnStatus(client_id);
+                             should_break = true;
+                         },
+                         ClientToServerMsg::DetachSession { client_ids } => {
+@@ -2967,7 +2989,6 @@ pub(crate) fn route_thread_main(
+                             exit_reason: ExitReason::Error("Received empty message".to_string()),
+                         },
+                     );
+-                    let _ = to_server.send(ServerInstruction::RemoveClient(client_id));
+                     break 'route_loop;
+                 }
+             },
+@@ -2978,8 +2999,7 @@ pub(crate) fn route_thread_main(
+         // connected user)
+         let _ = os_input.send_to_client(client_id, ServerToClientMsg::UnblockInputThread);
+     }
+-    // route thread exited, make sure we clean up
+-    let _ = to_server.send(ServerInstruction::RemoveClient(client_id));
++    let _ = to_server.send(disconnect);
+     Ok(())
+ }
+ 
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
 index 5f87cd1..ce1dcd5 100644
 --- a/zellij-server/src/screen.rs
