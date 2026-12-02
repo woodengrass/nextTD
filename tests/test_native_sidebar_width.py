@@ -1,12 +1,4 @@
-"""Native layout stability: single content pane per tab on the Rust desktop.
-
-The old multi-pane tab (header/sidebar/tool/footer panes with a 22/10
-sidebar toggle via ``set-pane-fixed-width``) is gone: the supported Rust
-desktop renders one content pane per tab and the ``F7`` sidebar toggle no
-longer exists. What survives is layout stability: user-added splits keep
-their processes and geometry across Settings navigation, and the unbound
-``F7`` key leaves every tile untouched.
-"""
+"""Native sidebar toggling and user split stability on the Rust desktop."""
 
 import json
 import os
@@ -17,6 +9,7 @@ from typing import TypedDict
 from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
 from native_processes import exe_matches_expected, executable_path, process_arguments, tagged_processes
 from native_session import NativeSession, wait_for
+from test_native_core_navigation import capture
 
 
 class Tile(TypedDict):
@@ -117,7 +110,27 @@ def test_user_splits_survive_settings_navigation(
         session.close()
 
 
-def test_unbound_sidebar_key_leaves_layout_unchanged(
+def test_clicking_second_sidebar_button_row_toggles_collapse(
+    tmp_path: Path, native_env: tuple[dict[str, str], str]
+) -> None:
+    env, core = native_env
+    session = NativeSession(tmp_path, env, core)
+    try:
+        # Mouse reporting uses one-based terminal coordinates. The button
+        # label is on row 4, so row 5 exercises its unlabelled second row.
+        for before, after in ((" F7: Collapse", " Expand"), (" Expand", " F7: Collapse")):
+            wait_for(lambda label=before: capture(session).splitlines()[3].startswith(label))
+            session.mouse(4, 5, release=False)
+            session.mouse(4, 5, release=True)
+            try:
+                wait_for(lambda label=after: capture(session).splitlines()[3].startswith(label))
+            except AssertionError as exc:
+                raise AssertionError(f"clicking the second sidebar button row did not show {after.strip()!r}") from exc
+    finally:
+        session.close()
+
+
+def test_sidebar_key_round_trip_restores_split_layout(
     tmp_path: Path, native_env: tuple[dict[str, str], str]
 ) -> None:
     env, core = native_env

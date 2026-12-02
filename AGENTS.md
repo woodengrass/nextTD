@@ -13,7 +13,7 @@
 - Linux：`make check` 與 `make dist` 需 `musl-gcc`（Ubuntu：`sudo apt install musl-tools`）；打包時若缺少 `x86_64-unknown-linux-musl`，會用 rustup 安裝；發行執行檔在各 crate 的 `target/x86_64-unknown-linux-musl/release/`。
 - macOS（Apple Silicon）：`make dist` 需 Xcode Command Line Tools（`xcode-select --install`）；`make check` 另需 `brew install btop neovim openssl@3 pkg-config tmux`，再執行 `OPENSSL_DIR="$(brew --prefix openssl@3)" make check`；發行執行檔在各 crate 的 `target/aarch64-apple-darwin/release/`。
 - `make check ARCHIVE_OUT=<絕對路徑>`：全數通過後才輸出受測壓縮包與 `<路徑>.sha256`（`sha256sum` 格式）。
-- `tests/golden/**/*.screen`（含 `tests/golden/ansi16/`）、`tests/golden.lock*`、`scripts/check-golden-lock.py` 一旦進入 base 即凍結；PR 更動一律失敗，無 `Spec-change:` 例外（首次加入需 `Spec-change:`；巢狀 `ansi16` 檔雜湊須釘在 `tests/golden.lock.ansi16.json`，由其專屬 exact-set guard 驗證）。
+- `tests/golden/**/*.screen`（含 `tests/golden/ansi16/`）與 `tests/golden.lock*` 預設凍結；首次加入或經使用者同意的修改需有 `Spec-change:` commit trailer，且畫面雜湊須與各自鎖定檔相符（`ansi16` 專用 `tests/golden.lock.ansi16.json`）。既有基準與鎖定檔不可刪除，`scripts/check-golden-lock.py` 首次加入也需 trailer，加入後不可改動。
 
 ## 使用 VM
 
