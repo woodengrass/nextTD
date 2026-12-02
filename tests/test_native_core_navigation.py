@@ -23,20 +23,26 @@ exactly this session; the two-session test asserts exactly both sessions.
 
 import json
 import os
+import pty
+import select
 import subprocess
 import sys
+import termios
+import time
+import uuid
 from pathlib import Path
 
 import pytest
 from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
-from native_processes import tagged_processes
-from native_session import NativeSession, wait_for
+from native_processes import tagged_processes, terminate_tagged
+from native_session import NativeSession, views_for_state, wait_for
 
 CANDIDATE_ENV = "TDNEXT_CORE_BINARY"
 CORE_FLAG = "TDNEXT_CORE_NAVIGATION"
 LINK_NAME = "zellij-core-navigation-v3"
 BARE_HEADER = "tdnext-header:settings"
 SETTINGS_PARTS = ("Settings", "Back", "> General", "Provider:", "Style:")
+ZHUYIN_CTRL_Q = b"\x1b[12550::113;5u"  # Ghostty's Ctrl+ㄆ with base-layout Ctrl+q.
 
 
 @pytest.fixture
@@ -103,14 +109,55 @@ def test_core_quits_with_ctrl_q_from_a_non_latin_keyboard(
     env, core = core_native
     session = NativeSession(tmp_path, env, core)
     try:
-        # Ghostty with alternate-key reporting: Ctrl+ㄆ, base-layout Ctrl+q.
-        session.send_raw_input(b"\x1b[12550::113;5u")
+        session.send_raw_input(ZHUYIN_CTRL_Q)
         wait_for(lambda: session.name not in session.sessions(), timeout=3)
     finally:
         if session.name in session.sessions():
             session.close()
         else:
             session.stop_tmux()
+
+
+def test_core_quits_with_ctrl_q_as_soon_as_kitty_mode_is_enabled(
+    tmp_path: Path, core_native: tuple[dict[str, str], str],
+) -> None:
+    env, core = core_native
+    state_dir = Path(env["TDNEXT_STATE_DIR"])
+    config = state_dir / "desktop.json"
+    config.write_text(json.dumps({
+        "views": views_for_state(state_dir, env["TDNEXT_PYTHON"], env["TDNEXT_FILES_BINARY"]),
+    }), encoding="utf-8")
+    tag = f"startup-quit-{uuid.uuid4().hex}"
+    master, slave = pty.openpty()
+
+    def expect_output(expected: bytes) -> None:
+        deadline = time.monotonic() + 5
+        output = bytearray()
+        while (remaining := deadline - time.monotonic()) > 0 and select.select([master], [], [], remaining)[0]:
+            output.extend(os.read(master, 65536))
+            if expected in output:
+                return
+        pytest.fail(f"Desktop did not output {expected!r}: {bytes(output[-1024:])!r}")
+
+    try:
+        termios.tcsetwinsize(slave, (36, 120))
+        with subprocess.Popen(
+            [env["TDNEXT_DESKTOP_BINARY"], "--core", core, "--config", str(config), str(tmp_path)],
+            stdin=slave, stdout=slave, stderr=slave, env={**env, "TDNEXT_TEST_SESSION": tag},
+        ) as desktop:
+            try:
+                # Respond directly to the terminal mode request, before waiting for a rendered frame.
+                expect_output(b"\x1b[>5u")
+                os.write(master, ZHUYIN_CTRL_Q)
+                expect_output(b"Bye from Zellij!")
+                assert desktop.wait(timeout=5) == 0
+            finally:
+                if desktop.poll() is None:
+                    desktop.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+        terminate_tagged(tag)
 
 
 def test_core_forwards_zhuyin_control_chords_to_terminal_panes(
