@@ -39,7 +39,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from golden_screen import ANSI16_DIR, CellRect, wait_for_frame
+from golden_screen import ANSI16_DIR, GOLDEN_DIR, CellRect, wait_for_frame
 from native_processes import exe_matches_expected, tagged_processes, terminate_tagged
 
 DIST_ENV = 'TDNEXT_VERIFIED_DIST_ROOT'
@@ -387,7 +387,12 @@ def scene(name: str, term: str) -> str:
         dist = dist_root()
         files_env = verify_dist_panes(tag, dist)
         content = monitor_content(dist, env, files_env, cols, rows) if name.startswith('monitor_') else None
-        frame = wait_for_frame(name, socket, 'golden', cols, rows, golden_dir=ANSI16_DIR, ignore_styles_in=content)
+        # Both modes share the ANSI frame except for the two button rows.
+        button_style = (GOLDEN_DIR, CellRect(x=1, y=3, cols=19, rows=2)) if term == 'xterm-256color' else None
+        frame = wait_for_frame(
+            name, socket, 'golden', cols, rows,
+            golden_dir=ANSI16_DIR, ignore_styles_in=content, style_reference=button_style,
+        )
         # The golden frame above is the frozen contract. Only now, with
         # equality already proven, complete the operation the dialog offered
         # and verify it persisted through the real archive panes.

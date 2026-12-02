@@ -11,8 +11,8 @@ The verifier never builds anything; it only checks and runs:
    ``tests/golden.lock.json``, plus the same checker with explicit
    ``--lock/--golden-dir`` over the unified ANSI oracle
    ``tests/golden/ansi16/*.screen`` pinned by
-   ``tests/golden.lock.ansi16.json``. The archival set is retained as a
-   reference; the ANSI set is the active full-styled-cell oracle.
+   ``tests/golden.lock.ansi16.json``. The ANSI set is the shared styled-cell
+   oracle; the archival set supplies the xterm-256color toggle styles.
 2. Safe exact tar layout: the archive must contain exactly
    ``tdnext/`` with the five real executable binaries plus the license,
    and nothing else (no absolute paths, no ``..``, no links, one

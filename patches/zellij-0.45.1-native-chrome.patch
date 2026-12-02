@@ -123,7 +123,7 @@ new file mode 100644
 index 0000000..90fe4b1
 --- /dev/null
 +++ b/zellij-server/src/desktop_chrome.rs
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,236 @@
 +use serde::Deserialize;
 +use std::collections::HashSet;
 +use std::path::Path;
@@ -237,8 +237,14 @@ index 0000000..90fe4b1
 +    pub fn render(&self, size: Size, active_tab: &str, sidebar_tab: &str, live_tabs: &HashSet<&str>) -> Vec<String> {
 +        let viewport = content_viewport(size);
 +        if size.rows == 0 || size.cols == 0 { return Vec::new(); }
-+        let (surface, raised, selected_bg, selected_fg, separator_color, foreground, muted) =
-+            ("\x1b[40m", "\x1b[40m", "\x1b[46m", "\x1b[97m", "\x1b[38;2;128;128;128m", "\x1b[97m", "\x1b[37m");
++        let (surface, raised, selected_bg, selected_fg, separator_color, foreground, muted, toggle_bg) =
++            ("\x1b[40m", "\x1b[40m", "\x1b[46m", "\x1b[97m", "\x1b[38;2;128;128;128m", "\x1b[97m", "\x1b[37m",
++                // The Linux console maps dark gray backgrounds to black.
++                if std::env::var_os("TERM").as_deref() == Some(std::ffi::OsStr::new("linux")) {
++                    "\x1b[44m"
++                } else {
++                    "\x1b[48;5;236m"
++                });
 +        let mut output = Vec::new();
 +        if viewport.y > 0 {
 +            let headers: Vec<_> = self.items.iter().filter(|item| matches!(item.placement, Placement::Header))
@@ -286,11 +292,11 @@ index 0000000..90fe4b1
 +                }).unwrap_or_default()
 +            } else { String::new() };
 +            let tile = selected && offset >= 6 && row < viewport.y + viewport.rows;
-+            let background = if toggle { "\x1b[47m" } else if tile { selected_bg } else if offset >= 6 && rail.hints.is_none_or(|first| row < first) { raised } else { surface };
++            let background = if toggle { toggle_bg } else if tile { selected_bg } else if offset >= 6 && rail.hints.is_none_or(|first| row < first) { raised } else { surface };
 +            if viewport.x == 1 {
 +                output.push(format!("\x1b[{};1H\x1b[49m{separator_color}│\x1b[0m", row + 1));
 +            } else {
-+                let color = if toggle { "\x1b[30m" } else if tile && !text.is_empty() { selected_fg } else if (item.is_some() && !available) || offset == 4 && !collapsed || offset == 5 && !collapsed || rail.hints.is_some_and(|first| row >= first && row <= first + 2) { muted } else { foreground };
++                let color = if tile && !text.is_empty() { selected_fg } else if (item.is_some() && !available) || offset == 4 && !collapsed || offset == 5 && !collapsed || rail.hints.is_some_and(|first| row >= first && row <= first + 2) { muted } else { foreground };
 +                let label = if item.is_some() { text.as_str() } else { text.strip_prefix(' ').unwrap_or(&text) };
 +                let width = viewport.x.saturating_sub(3);
 +                let weight = if (!label.is_empty() && tile) || offset == 3 && !collapsed { "\x1b[1m" } else { "" };

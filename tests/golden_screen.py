@@ -44,9 +44,8 @@ __all__ = ["ANSI16_DIR", "GOLDEN_DIR", "CellRect", "assert_frame", "assert_frame
 #: generates files here; this helper only reads them.
 GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
 
-#: Unified old-Python ANSI-look oracle used in both terminal modes
-#: (``linux`` and ``xterm-256color``). Owned by the independent recorder;
-#: this helper only reads it.
+#: Shared ANSI-look oracle. The 256-color fixtures supply the button style
+#: for xterm-256color. This helper only reads both sets.
 ANSI16_DIR = GOLDEN_DIR / "ansi16"
 
 _ESC = "\x1b"
@@ -218,13 +217,15 @@ def _cell_styles(raw: str, style: dict[str, str]) -> list[tuple[str, ...]]:
 
 
 def _first_unmasked_difference(
-    expected_rows: list[str], actual_rows: list[str], ignore_styles_in: CellRect,
+    expected_rows: list[str], actual_rows: list[str], ignore_styles_in: CellRect | None,
+    style_reference: tuple[list[str], CellRect] | None,
 ) -> tuple[int, str] | None:
     # tmux emits transitions from the previous cell and carries that state
     # across rows. Replay both streams so changes in btop's last cell can't
     # hide a style change on the first chrome cell that follows it.
     expected_style: dict[str, str] = {}
     actual_style: dict[str, str] = {}
+    reference_style: dict[str, str] = {}
     for row, (expected, actual) in enumerate(zip(expected_rows, actual_rows, strict=True)):
         want, got = _unescape(expected), _unescape(actual)
         expected_glyphs, actual_glyphs = _SGR_RE.sub("", want), _SGR_RE.sub("", got)
@@ -232,25 +233,32 @@ def _first_unmasked_difference(
             return row, _first_cell_diff(expected_glyphs, actual_glyphs)
         expected_cells = _cell_styles(want, expected_style)
         actual_cells = _cell_styles(got, actual_style)
+        if style_reference is not None:
+            reference_rows, rect = style_reference
+            reference_cells = _cell_styles(_unescape(reference_rows[row]), reference_style)
+            if rect.y <= row < rect.y + rect.rows:
+                button = slice(rect.x, rect.x + rect.cols)
+                expected_cells[button] = reference_cells[button]
         for column, (expected_cell, actual_cell) in enumerate(zip(expected_cells, actual_cells, strict=True)):
-            if expected_cell != actual_cell and not ignore_styles_in.contains(row, column):
+            if expected_cell != actual_cell and not (ignore_styles_in and ignore_styles_in.contains(row, column)):
                 return row, f"column {column}: style differs: expected SGR {expected_cell}, actual SGR {actual_cell}"
     return None
 
 
 def _describe_mismatch(
     name: str, path: Path, expected: str, actual: str, ignore_styles_in: CellRect | None,
+    style_reference: tuple[list[str], CellRect] | None = None,
 ) -> str | None:
-    if expected == actual:
+    if expected == actual and style_reference is None:
         return None
     expected_lines = expected.split("\n")
     actual_lines = actual.split("\n")
     if (
-        ignore_styles_in is not None
+        (ignore_styles_in is not None or style_reference is not None)
         and expected_lines[0] == actual_lines[0]
         and len(expected_lines) == len(actual_lines)
     ):
-        difference = _first_unmasked_difference(expected_lines[1:], actual_lines[1:], ignore_styles_in)
+        difference = _first_unmasked_difference(expected_lines[1:], actual_lines[1:], ignore_styles_in, style_reference)
         if difference is None:
             return None
         row, detail = difference
@@ -315,15 +323,21 @@ def _read_expected(path: Path) -> str:
 def wait_for_frame(
     name: str, socket: Path, target: str, cols: int, rows: int, *,
     golden_dir: Path, ignore_styles_in: CellRect | None = None,
+    style_reference: tuple[Path, CellRect] | None = None,
 ) -> str:
     """Require three consecutive matches; a stable intermediate layout is not ready."""
     path = golden_dir / f"{name}.screen"
     expected = _read_expected(path)
+    reference = None
+    if style_reference is not None:
+        reference_dir, rect = style_reference
+        reference_lines = _read_expected(reference_dir / path.name).split("\n")
+        reference = (reference_lines[1:], rect)
     deadline = time.monotonic() + 10
     matches = 0
     while True:
         actual = capture_frame(socket, target, cols, rows)
-        mismatch = _describe_mismatch(name, path, expected, actual, ignore_styles_in)
+        mismatch = _describe_mismatch(name, path, expected, actual, ignore_styles_in, reference)
         matches = matches + 1 if mismatch is None else 0
         if matches == 3:
             return actual
