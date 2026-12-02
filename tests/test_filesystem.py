@@ -56,19 +56,19 @@ def test_real_create_and_rename_dialogs_change_real_files(tmp_path: Path) -> Non
     try:
         pty.wait_for("seed.txt")
         pty.send("f")
-        pty.wait_for("New file name")
+        assert "New file name" in pty.wait_for("Continue")
         pty.type_text("before.txt")
         pty.send("Enter")
-        pty.wait_for("before.txt")
+        pty.wait_for("before.txt", without="Continue")
         created = work / "before.txt"
         assert created.is_file()
         created.write_text("unchanged content", encoding="utf-8")
         pty.send("Home")
         pty.send("r")
-        pty.wait_for("Rename to")
+        assert "Rename to" in pty.wait_for("Continue")
         pty.type_text("after.txt")
         pty.send("Enter")
-        pty.wait_for("after.txt")
+        pty.wait_for("after.txt", without="Continue")
         assert (work / "after.txt").read_text(encoding="utf-8") == "unchanged content"
         assert not (work / "before.txt").exists()
     finally:
