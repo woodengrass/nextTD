@@ -172,22 +172,24 @@ class NativeSession:
             env=self.env, capture_output=True, check=True, timeout=5,
         )
 
-    def click_header(self, x: int = 110) -> None:
-        data = f"\x1b[<0;{x};1M\x1b[<0;{x};1m".encode()
+    def send_raw_input(self, data: bytes) -> None:
+        # A short-lived pipe-pane producer can close before tmux forwards its bytes.
         subprocess.run(
-            ["tmux", "-S", self.tmux_socket, "send-keys", "-t", self.tmux_name, "-H", *[f"{b:02x}" for b in data]],
+            ["tmux", "-S", self.tmux_socket, "send-keys", "-t", self.tmux_name, "-H",
+             *[f"{byte:02x}" for byte in data]],
             env=self.env, capture_output=True, check=True, timeout=5,
         )
+
+    def click_header(self, x: int = 110) -> None:
+        data = f"\x1b[<0;{x};1M\x1b[<0;{x};1m".encode()
+        self.send_raw_input(data)
 
     def header_mouse(self, x: int, *, release: bool) -> None:
         self.mouse(x, 1, release=release)
 
     def mouse(self, x: int, y: int, *, release: bool) -> None:
         data = f"\x1b[<0;{x};{y}{'m' if release else 'M'}".encode()
-        subprocess.run(
-            ["tmux", "-S", self.tmux_socket, "send-keys", "-t", self.tmux_name, "-H", *[f"{b:02x}" for b in data]],
-            env=self.env, capture_output=True, check=True, timeout=5,
-        )
+        self.send_raw_input(data)
 
     def stop_tmux(self) -> None:
         subprocess.run(

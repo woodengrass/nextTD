@@ -104,12 +104,7 @@ def test_core_quits_with_ctrl_q_from_a_non_latin_keyboard(
     session = NativeSession(tmp_path, env, core)
     try:
         # Ghostty with alternate-key reporting: Ctrl+ㄆ, base-layout Ctrl+q.
-        # Pipe directly into the PTY so tmux does not encode the keystroke.
-        subprocess.run(
-            ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name,
-             r"printf '\033[12550::113;5u'"],
-            env=env, capture_output=True, check=True, timeout=5,
-        )
+        session.send_raw_input(b"\x1b[12550::113;5u")
         wait_for(lambda: session.name not in session.sessions(), timeout=3)
     finally:
         if session.name in session.sessions():
@@ -145,11 +140,8 @@ with open(received, "wb", buffering=0) as capture:
 """
     # Real Ghostty input: Ctrl+C, Ctrl+D, Alt+C, and Ctrl+Alt+C with Zhuyin active.
     # A PTY read can contain more than one input event, including plain UTF-8 text.
-    command = (
-        r"printf '\033[12559::99;5u\033[12558::100;5u\033[12559::99;3u"
-        r"\033[12559::99;7u\346\270\254\350\251\246end'"
-    )
     text = "測試end".encode()
+    keys = b"\x1b[12559::99;5u\x1b[12558::100;5u\x1b[12559::99;3u\x1b[12559::99;7u"
     try:
         for mode, expected in (
             ("0", b"\x03\x04\x1b\xe3\x84\x8f\x1b\x03"),
@@ -160,10 +152,7 @@ with open(received, "wb", buffering=0) as capture:
             received.unlink(missing_ok=True)
             session.action("new-pane", "--", sys.executable, "-c", reader, mode, str(ready), str(received))
             wait_for(ready.exists)
-            subprocess.run(
-                ["tmux", "-S", session.tmux_socket, "pipe-pane", "-I", "-t", session.tmux_name, command],
-                env=env, capture_output=True, check=True, timeout=5,
-            )
+            session.send_raw_input(keys + text)
             actual = wait_for(
                 lambda: (data := received.read_bytes() if received.exists() else b"").endswith(b"end") and data
             )
