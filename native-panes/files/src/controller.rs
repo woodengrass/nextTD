@@ -2400,14 +2400,30 @@ mod controller_tests {
         let screen = terminal.backend().to_string();
         assert!(screen.contains(&format!("Files  /  {}", shortcut.display())));
         assert!(screen.contains("original-marker"));
+        c.finish_redraw();
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        assert!(!c.needs_redraw(), "an unchanged breadcrumb must stay quiet");
 
         std::fs::remove_file(&shortcut).unwrap();
         std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        assert!(
+            c.needs_redraw(),
+            "ignored input must still catch the retarget"
+        );
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let screen = terminal.backend().to_string();
+        let physical = original.canonicalize().unwrap();
+        assert!(
+            screen.contains(&format!("Files  /  {}", physical.display())),
+            "{screen}"
+        );
+        assert!(screen.contains("original-marker"));
+
         c.handle(Event::Resize(124, 28), 124, 28);
         terminal.backend_mut().resize(124, 28);
         terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
         let screen = terminal.backend().to_string();
-        let physical = original.canonicalize().unwrap();
         assert!(
             screen.contains(&format!("Files  /  {}", physical.display())),
             "{screen}"
