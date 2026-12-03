@@ -65,6 +65,32 @@ fn opening_plugins_keeps_a_known_catalog_error_visible() {
 }
 
 #[test]
+fn catalog_recovery_replaces_only_the_catalog_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plugins.json");
+    let load = || tdnext_manager::Manager::at(dir.path().to_path_buf());
+    for save_preference in [true, false] {
+        std::fs::write(&path, "{not json").unwrap();
+        let mut app = general_app(dir.path());
+        app.refresh_plugins(load());
+        app.switch_section(Section::Plugins);
+        assert!(app.feedback.starts_with("Cannot load plugins"));
+
+        let expected = if save_preference {
+            app.choose(Focus::Style, "codicons");
+            "Appearance saved. Restart desktop to apply."
+        } else {
+            "Changes apply after restarting the desktop."
+        };
+        std::fs::write(&path, r#"{"installed":[],"enabled":[]}"#).unwrap();
+        app.refresh_plugins(load());
+
+        assert!(app.plugins.iter().any(|plugin| plugin.id == "icons"));
+        assert_eq!(app.feedback, expected);
+    }
+}
+
+#[test]
 fn general_heading_after_resize_matches_direct_start() {
     fn body_top(app: &mut App, w: u16, h: u16) -> String {
         let mut terminal =
