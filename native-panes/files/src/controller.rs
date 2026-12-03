@@ -702,7 +702,11 @@ impl Controller {
             Err(e) => self.notify(format!("Cannot start editor: {e}"), Severity::Error),
         }
     }
-    fn navigate(&mut self, directory: io::Result<Directory>, select: Option<&std::ffi::OsStr>) {
+    fn navigate(
+        &mut self,
+        directory: Result<Directory, impl std::fmt::Display>,
+        select: Option<&std::ffi::OsStr>,
+    ) {
         match directory {
             Ok(directory) => {
                 let selected = select.map(|name| directory.physical().join(name));
@@ -834,10 +838,7 @@ impl Controller {
                 } else {
                     PathBuf::from(data::edited_name(&s))
                 };
-                match self.ui.listing.directory().go_to(&p) {
-                    Ok(directory) => self.load(directory, None),
-                    Err(error) => self.notify(error, Severity::Error),
-                }
+                self.navigate(self.ui.listing.directory().go_to(&p), None);
                 return;
             }
         };

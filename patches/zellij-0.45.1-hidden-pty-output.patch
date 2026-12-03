@@ -299,8 +299,7 @@ index 8e5a6d0..d3654f9 100644
 +            return if geom.is_stacked() && geom.rows.is_fixed() {
 +                Title {
 +                    text: pane.current_title(),
-+                    scroll: (!self.pane_frame_style.draws_full_frames() && pane.selectable())
-+                        .then(|| pane.scroll_position()),
++                    scroll: pane.selectable().then(|| pane.scroll_position()),
 +                }
 +            } else {
 +                Content
@@ -316,7 +315,8 @@ index 8e5a6d0..d3654f9 100644
 +            if let Some((_, pane)) = self.suppressed_panes.get(&pane_id) {
 +                return Title {
 +                    text: pane.stack_list_entry_label(),
-+                    scroll: None,
++                    // Stack-list headers show scrollback even for suppressed panes.
++                    scroll: Some(pane.scroll_position()),
 +                };
 +            }
 +        }
