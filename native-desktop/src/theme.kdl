@@ -4,6 +4,8 @@ pane_frames false
 session_serialization false
 show_startup_tips false
 show_release_notes false
+// Override the inherited background Link plugin. See remove-zellij-built-in-plugins.adr.md.
+load_plugins {}
 theme "tdnext-dividers"
 theme_dark "tdnext-dividers"
 theme_light "tdnext-dividers"

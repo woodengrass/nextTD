@@ -1,0 +1,14 @@
+diff --git a/zellij-server/src/pane_groups.rs b/zellij-server/src/pane_groups.rs
+--- a/zellij-server/src/pane_groups.rs
++++ b/zellij-server/src/pane_groups.rs
+@@ -129,5 +129,10 @@ impl PaneGroups {
+         &self,
+         previous_groups: &HashMap<ClientId, Vec<PaneId>>,
+         client_id: &ClientId,
+     ) -> bool {
++        // Mouse and CLI grouping still work without the built-in group UI.
++        if zellij_utils::consts::FEATURES.contains(&"disable_automatic_asset_installation") {
++            return false;
++        }
++
+         let mut should_launch = false;

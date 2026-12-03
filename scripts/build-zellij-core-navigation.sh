@@ -16,9 +16,9 @@
 #   2. Exports that committed HEAD with `git archive` to a private mktemp
 #      directory (working-tree changes are never copied; the checkout is
 #      never modified).
-#   3. Applies the navigation patch followed by the native chrome patch.
+#   3. Applies the navigation, native chrome, and built-in plugin patches.
 #   4. Builds `cargo build --locked --release --no-default-features
-#      --features vendored_curl --target <distribution target> --bin
+#      --features vendored_curl,disable_automatic_asset_installation --target <distribution target> --bin
 #      zellij` inside the exported source. Linux uses static musl;
 #      macOS uses native system libraries, including libcurl.
 #   5. When TDNEXT_TEST_PATCHED_CORE=1, runs the navigation test suites
@@ -54,6 +54,7 @@ set -euo pipefail
 PINNED_HEAD="efd8fd5a89a20c07a111d248ad7fce53848d2c18"
 PATCH_NAME="zellij-0.45.1-core-navigation.patch"
 CHROME_PATCH_NAME="zellij-0.45.1-native-chrome.patch"
+BUILTIN_PLUGINS_PATCH_NAME="zellij-0.45.1-remove-built-in-plugins.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
 
@@ -66,6 +67,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PATCH_FILE="${PROJECT_ROOT}/patches/${PATCH_NAME}"
 CHROME_PATCH_FILE="${PROJECT_ROOT}/patches/${CHROME_PATCH_NAME}"
+BUILTIN_PLUGINS_PATCH_FILE="${PROJECT_ROOT}/patches/${BUILTIN_PLUGINS_PATCH_NAME}"
 LICENSE_FILE="${PROJECT_ROOT}/patches/${LICENSE_NAME}"
 DEST_FILE="${2:-${PROJECT_ROOT}/state/bin/${DEST_NAME}}"
 
@@ -90,6 +92,11 @@ fi
 
 if [ ! -f "${CHROME_PATCH_FILE}" ]; then
   echo "error: patch not found: ${CHROME_PATCH_FILE}" >&2
+  exit 1
+fi
+
+if [ ! -f "${BUILTIN_PLUGINS_PATCH_FILE}" ]; then
+  echo "error: patch not found: ${BUILTIN_PLUGINS_PATCH_FILE}" >&2
   exit 1
 fi
 
@@ -148,6 +155,7 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 
 (cd "${WORK_DIR}" && git apply --check "${PATCH_FILE}" && git apply "${PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${CHROME_PATCH_FILE}" && git apply "${CHROME_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply --check "${BUILTIN_PLUGINS_PATCH_FILE}" && git apply "${BUILTIN_PLUGINS_PATCH_FILE}")
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.
@@ -158,7 +166,7 @@ TARGET_DIR="${CARGO_TARGET_DIR:-${WORK_DIR}/target}"
 if [[ "${TARGET_DIR}" != /* ]]; then
   TARGET_DIR="${WORK_DIR}/${TARGET_DIR}"
 fi
-(cd "${WORK_DIR}" && cargo build --locked --release --no-default-features --features vendored_curl --target "${DIST_TARGET}" --bin zellij --target-dir "${TARGET_DIR}")
+(cd "${WORK_DIR}" && cargo build --locked --release --no-default-features --features vendored_curl,disable_automatic_asset_installation --target "${DIST_TARGET}" --bin zellij --target-dir "${TARGET_DIR}")
 
 BUILT_BIN="${TARGET_DIR}/${DIST_TARGET}/release/zellij"
 if [ ! -x "${BUILT_BIN}" ]; then
