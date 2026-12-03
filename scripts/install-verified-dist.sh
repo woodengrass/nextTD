@@ -3,11 +3,10 @@
 #
 # Operator-local use only (local machine or VM staging target). This script
 # unpacks ONE verified tarball under DEST/releases/ and flips the
-# DEST/current symlink to it with a same-filesystem atomic rename. It never
-# touches user settings or sessions (TDNEXT_STATE_DIR and friends), never
-# publishes anything, and performs no network or external writes: the only
-# writes are the new release directory, its digest.sha256 activation record,
-# and the current pointer, all under DEST.
+# DEST/current symlink to it with a same-filesystem atomic rename. After the
+# switch it keeps the active release and the previous one for rollback,
+# pruning older releases. It never touches user settings or sessions
+# (TDNEXT_STATE_DIR and friends) and performs no network or external writes.
 #
 # Trust boundary (exactly ONE trust option is enforced):
 #   For untrusted archives use --digest-file only. --verify executes the
@@ -57,6 +56,7 @@ usage: bash scripts/install-verified-dist.sh --archive <tar.gz> --dest <dir>
   --archive PATH       candidate distribution tarball
   --dest DIR           activation root; created when absent. Holds
                        releases/<full-sha256>/ trees and the `current` symlink.
+                       Keeps the active and immediately previous releases.
   --digest-file PATH   trusted digest in `sha256sum` output format, obtained
                        over a separate operator-side channel (never from the
                        package dir). Exactly one of --digest-file/--verify.
@@ -67,8 +67,11 @@ usage: bash scripts/install-verified-dist.sh --archive <tar.gz> --dest <dir>
                        digest is required. Needs the verification workstation
                        (repo checkout + Python/venv toolchain).
   --dry-run            validate everything and print the deterministic plan
-                       without creating a release or switching `current`.
+                       without creating or pruning releases or switching `current`.
   -h, --help           print this help and exit.
+
+If pruning fails after activation, a warning is printed and the exit status
+is still 0. The new release stays active.
 EOF
 }
 
@@ -205,13 +208,15 @@ check_darwin_destination() {
         return 0;
     }
 
-    my ($dest) = @ARGV;
+    my ($dest, $bin) = @ARGV;
     my $state = state_dir($dest);
     my ($dest_path, $state_path) = map { resolve($_) } ($dest, $state);
     $state = getcwd() unless length($state);
     die "--dest $dest potentially overlaps the settings directory $state; choose another --dest\n"
         if may_contain($dest_path, $state_path) || may_contain($state_path, $dest_path);
-  ' -- "$DEST"
+    die "--bin-dir $bin is potentially inside $dest/releases; choose another --bin-dir\n"
+        if may_contain(resolve("$dest/releases"), resolve($bin));
+  ' -- "$DEST" "$BIN_DIR"
 }
 
 check_destination() {
@@ -219,10 +224,11 @@ check_destination() {
     check_darwin_destination || fail "installation destination rejected"
   else
     source "$(dirname "$0")/install-linux-destination.sh"
-    check_linux_destination "$DEST"
+    check_linux_destination "$DEST" "$BIN_DIR"
   fi
 }
 
+BIN_DIR="${TDNEXT_INSTALL_BIN_DIR:-${HOME:-/root}/.local/bin}"
 check_destination
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -374,6 +380,17 @@ chmod 0644 "$CANDIDATE/LICENSE.zellij-0.45.1"
 RELEASE="$DEST/releases/$ACTUAL"
 printf '%s  %s\n' "$ACTUAL" "${ARCHIVE##*/}" >"$CANDIDATE/digest.sha256"
 
+if ((!DRY_RUN)); then
+  # Stage independently, then serialize the entire commit/switch/prune sequence.
+  # Lock the directory itself so there is no stale lock file to clean up.
+  exec 9<"$DEST/releases" || fail "cannot open $DEST/releases for locking"
+  if [[ "$OS" = Darwin ]]; then
+    /usr/bin/perl -MFcntl=LOCK_EX -e 'open my $dir, "<&=9" or die "open lock: $!\n"; flock($dir, LOCK_EX) or die "flock: $!\n"'
+  else
+    flock -x 9
+  fi || fail "cannot lock $DEST/releases"
+fi
+
 OLD="absent"
 if [[ -L "$DEST/current" ]]; then
   OLD="$(readlink -- "$DEST/current")"
@@ -382,9 +399,9 @@ elif [[ -e "$DEST/current" ]]; then
 fi
 
 if ((!DRY_RUN)) && [[ ! -e "$RELEASE" && ! -L "$RELEASE" ]]; then
-  # No clobber or nesting: a concurrent winner leaves our candidate in place.
+  # Commit without clobbering or nesting if the target already exists.
   if [[ "$OS" = Darwin ]]; then
-    # A concurrent install creates a nonempty directory, which rename cannot replace.
+    # rename cannot replace a nonempty release directory.
     /usr/bin/perl -e 'exit !rename($ARGV[0], $ARGV[1])' -- "$CANDIDATE" "$RELEASE"
   else
     mv -nT -- "$CANDIDATE" "$RELEASE"
@@ -408,15 +425,23 @@ expected_sha256=$EXPECTED
 layout=ok (tdnext/ with 5 executables + license, regular files only)
 release=$RELEASE ($REUSE)
 current: $OLD -> releases/$ACTUAL
-dry-run: no switch performed
+dry-run: no switch or pruning performed
 EOF
   exit 0
 fi
 
+OBSOLETE=()
+for entry in "$DEST/releases/"*; do
+  digest="${entry##*/}"
+  # Only real digest-named directories are releases; .stage.* may be in use.
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$digest" != "$ACTUAL" && ! -L "$entry" && -d "$entry" ]] || continue
+  [[ "$entry" -ef "$DEST/current" ]] || OBSOLETE+=("$digest")
+done
+
 LINK_TMP="$DEST/.current.new.$$"
 ln -s "releases/$ACTUAL" "$LINK_TMP"
 # Same directory, so rename(2) is atomic: readers see the old or the new
-# release, never a half switch. Old releases are kept for rollback.
+# release, never a half switch.
 if [[ "$OS" = Darwin ]]; then
   /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' -- "$LINK_TMP" "$DEST/current"
 else
@@ -424,3 +449,20 @@ else
 fi
 LINK_TMP=""
 echo "$PROG: activated: current -> releases/$ACTUAL (sha256 $ACTUAL)."
+
+prune_obsolete() (
+  local digest failed=0
+  [[ ! -L "$DEST/releases" && -r "$DEST/releases" && "$DEST/releases" -ef "$WORK/.." ]] \
+    && cd -- "$WORK/.." || return 1
+  for digest in ${OBSOLETE[@]+"${OBSOLETE[@]}"}; do
+    [[ ! -L "$digest" && -d "$digest" ]] || continue
+    rm -rf -- "$digest" || failed=1
+  done
+  return "$failed"
+)
+
+if prune_obsolete; then
+  echo "$PROG: kept the active release and its immediately previous release, if different."
+else
+  echo "$PROG: warning: the new release is active, but some obsolete releases could not be pruned (exit status 0)." >&2
+fi

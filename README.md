@@ -32,8 +32,9 @@ curl -fsSLO https://github.com/woodengrass/nextTD/releases/latest/download/insta
 ```
 
 This puts the programs in `~/.local/opt/tdnext` and links `tdnext` into
-`~/.local/bin`; running it again updates to the latest release and keeps
-the previous ones. Pass options to `install.sh`, for example
+`~/.local/bin`; running it again updates to the latest release and keeps the
+active release and the one it replaced for rollback. Reinstalling the active
+release keeps only that release. Pass options to `install.sh`, for example
 `bash install.sh --version v0.1.0`; `--help` lists `--dest` and `--bin-dir`. The
 installer uses standard GNU shell tools on Linux and the tools already
 included in macOS, including its Bash 3.2.
@@ -75,9 +76,9 @@ the build tools to run.
 
 `scripts/install-verified-dist.sh` activates exactly the tarball that passed
 verification, for a local or VM operator target. It is not live deployment:
-it only writes under the given destination, keeps every previous release,
-never touches user settings or sessions, and performs no network or publish
-writes.
+it only writes under the given destination, keeps the active release and the
+release it replaced, never touches user settings or sessions, and performs no
+network or publish writes.
 
 Choose exactly one trust option:
 
@@ -103,10 +104,12 @@ bash scripts/install-verified-dist.sh --archive ... --dest ... --digest-file ...
 
 Layout unpacks to `<dest>/releases/<full-sha256>/` (exactly `tdnext/` with
 the five executables plus the license, regular files only) and flips the
-`<dest>/current` symlink with a same-filesystem atomic rename; a failed run
-removes only its staging directory and never switches the pointer. An
-existing release is reused only when every file's contents and modes
-byte-match the freshly extracted candidate; a tampered release is refused.
+`<dest>/current` symlink with a same-filesystem atomic rename. Obsolete
+releases are pruned only after the switch succeeds. If pruning fails, the
+installer prints a warning and exits with status 0, with the new release
+still active. An existing release is reused only when every file's contents
+and modes byte-match the freshly extracted candidate; a tampered release is
+refused.
 Record-only: each release keeps its `digest.sha256` activation record.
 Publish (release assets) and live deployment stay outside this script.
 
