@@ -12,3 +12,15 @@ diff --git a/zellij-server/src/pane_groups.rs b/zellij-server/src/pane_groups.rs
 +        }
 +
          let mut should_launch = false;
+diff --git a/zellij-server/src/route.rs b/zellij-server/src/route.rs
+--- a/zellij-server/src/route.rs
++++ b/zellij-server/src/route.rs
+@@ -1280,7 +1280,7 @@ pub(crate) fn route_action(
+             _ => {},
+         },
+         Action::NoOp => {
+-            drop(completion_tx);
++            drop(NotificationEnd::new(completion_tx));
+         },
+         Action::SearchInput { input } => {
+             senders
