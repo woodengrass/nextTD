@@ -7,13 +7,63 @@ use rustix::{
 };
 use std::{
     fs::File,
-    io::Read,
+    io::{Read, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+// Ratatui hides the cursor at the end of each emitted frame.
+const FRAME_END: &[u8] = b"\x1b[?25l";
+
 #[test]
 fn settings_does_not_redraw_while_its_pty_is_idle() -> anyhow::Result<()> {
+    with_settings(|master| {
+        read_frame(master, b"Icon appearance")?;
+        let mut output = Vec::new();
+        let idle_until = Instant::now() + Duration::from_millis(350);
+        while read_until(master, idle_until, &mut output)? {}
+        assert!(
+            output.is_empty(),
+            "Settings emitted idle output: {output:?}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn navigation_at_plugin_list_edges_emits_no_bytes() -> anyhow::Result<()> {
+    with_settings(|master| {
+        read_frame(master, b"Icon appearance")?;
+        master.write_all(b"\x1b[Z\r")?;
+        read_frame(master, b"Manage trusted local plugins")?;
+        assert_quiet_after_keys(master, b"\x1b[A\x1b[D\x1b[C")?;
+        for detail in [
+            b"Browse and manage local files".as_slice(),
+            b"Optional compatibility text",
+            b"Launch the real btop",
+            b"Manage installed and enabled plugins",
+            b"Run an interactive shell",
+        ] {
+            master.write_all(b"\x1b[B")?;
+            read_frame(master, detail)?;
+        }
+        assert_quiet_after_keys(master, b"\x1b[B")
+    })
+}
+
+fn assert_quiet_after_keys(master: &mut File, keys: &[u8]) -> anyhow::Result<()> {
+    master.write_all(keys)?;
+    let mut output = Vec::new();
+    let until = Instant::now() + Duration::from_millis(350);
+    while read_until(master, until, &mut output)? {}
+    assert!(
+        output.is_empty(),
+        "navigation {keys:?} emitted bytes without changing the selection: {output:?}"
+    );
+    Ok(())
+}
+
+fn with_settings(check: impl FnOnce(&mut File) -> anyhow::Result<()>) -> anyhow::Result<()> {
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let mut master = File::from(openpt(flags)?);
     grantpt(&master)?;
@@ -40,35 +90,28 @@ fn settings_does_not_redraw_while_its_pty_is_idle() -> anyhow::Result<()> {
         .spawn()?;
     drop(slave);
 
-    // Ratatui hides the cursor at the end of a rendered frame.
-    let hide_cursor = b"\x1b[?25l";
-    let mut output = Vec::new();
-    let result = (|| -> anyhow::Result<()> {
-        let started = Instant::now();
-        while !output
-            .windows(hide_cursor.len())
-            .any(|bytes| bytes == hide_cursor)
-        {
-            if !read_until(&mut master, started + Duration::from_secs(5), &mut output)? {
-                anyhow::bail!("Settings did not render its first frame");
-            }
-        }
-        let idle_until = Instant::now() + Duration::from_millis(350);
-        while read_until(&mut master, idle_until, &mut output)? {}
-        Ok(())
-    })();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&mut master)));
     let _ = child.kill();
     child.wait()?;
-    result?;
-    assert_eq!(
-        output
-            .windows(hide_cursor.len())
-            .filter(|bytes| *bytes == hide_cursor)
-            .count(),
-        1,
-        "Settings rendered another frame while idle"
-    );
-    Ok(())
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+fn contains(output: &[u8], marker: &[u8]) -> bool {
+    output.windows(marker.len()).any(|bytes| bytes == marker)
+}
+
+fn read_frame(master: &mut File, marker: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut output = Vec::new();
+    while !contains(&output, marker) || !output.ends_with(FRAME_END) {
+        anyhow::ensure!(
+            read_until(master, deadline, &mut output)?,
+            "Settings did not render {:?}: {}",
+            String::from_utf8_lossy(marker),
+            String::from_utf8_lossy(&output)
+        );
+    }
+    Ok(output)
 }
 
 fn read_until(master: &mut File, deadline: Instant, output: &mut Vec<u8>) -> anyhow::Result<bool> {

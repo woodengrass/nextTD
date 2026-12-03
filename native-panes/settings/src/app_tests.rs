@@ -33,6 +33,37 @@ fn general_app(root: &std::path::Path) -> App {
 }
 
 #[test]
+fn opening_plugins_keeps_a_known_catalog_error_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("plugins.json"), "{not json").unwrap();
+    let mut app = general_app(dir.path());
+    app.refresh_plugins(tdnext_manager::Manager::at(dir.path().to_path_buf()));
+    let (_, targets) = settings_frame(&mut app, 120, 38);
+    assert!(app.feedback.starts_with("Cannot load plugins"));
+    for (key, modifiers) in [
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Enter, KeyModifiers::NONE),
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Key(KeyEvent::new(key, modifiers)),
+            &targets,
+        );
+    }
+    let (screen, _) = settings_frame(&mut app, 120, 38);
+    let feedback: String = (0..screen.area.height)
+        .flat_map(|y| (0..screen.area.width).map(move |x| (x, y)))
+        .map(|pos| screen[pos].symbol())
+        .collect();
+    assert!(app.section == Section::Plugins);
+    assert!(
+        feedback.contains("Cannot load plugins"),
+        "Plugins lost the known catalog error: {:?}",
+        app.feedback
+    );
+}
+
+#[test]
 fn general_heading_after_resize_matches_direct_start() {
     fn body_top(app: &mut App, w: u16, h: u16) -> String {
         let mut terminal =
