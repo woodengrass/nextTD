@@ -135,7 +135,7 @@ def test_pane_behind_fullscreen_float_stays_quiet(desktop_output: DesktopOutput,
     desktop.see("COVERED_LATEST")
 
 
-def test_collapsed_stack_repaints_for_header_changes(desktop_output: DesktopOutput) -> None:
+def test_collapsed_stack_only_repaints_when_its_title_changes(desktop_output: DesktopOutput) -> None:
     desktop = desktop_output
     panes = json.loads(desktop.session.action("list-panes", "--json"))
     files_id = next(f"terminal_{pane['id']}" for pane in panes if pane["is_focused"])
@@ -148,11 +148,27 @@ def test_collapsed_stack_repaints_for_header_changes(desktop_output: DesktopOutp
     desktop.write_hidden(stacked_id, stacked, "STACKED_LATEST")
     desktop.write(stacked, b"\x1b]2;UPDATED_STACK_TITLE\x1b\\")
     desktop.see("UPDATED_STACK_TITLE")
+    desktop.session.action("focus-pane-id", stacked_id)
+    desktop.see("STACKED_LATEST")
+
+
+def test_collapsed_stack_shows_scrollback_before_foreground_output(desktop_output: DesktopOutput) -> None:
+    desktop = desktop_output
+    visible_id, visible = desktop.spawn("VISIBLE", "--direction=down")
+    collapsed_id, collapsed = desktop.spawn("COLLAPSED", "--direction=down")
+    # Use short titles so the scrollback indicator has room in the header.
+    desktop.write(visible, b"\x1b]2;Visible\x1b\\")
+    desktop.write(collapsed, b"\x1b]2;Collapsed\x1b\\")
+    desktop.session.action("stack-panes", "--", visible_id, collapsed_id)
+    desktop.session.action("focus-pane-id", visible_id)
+    desktop.see("VISIBLE_READY")
+    desktop.see("Collapsed")
+    assert "COLLAPSED_READY" not in desktop.tmux("capture-pane", "-p")
 
     desktop.quiet_wire_offset()
-    scrollback = re.compile(r"UPDATED_STACK_TITLE[^\n]*\[ SCROLL: 0/[1-9]\d{2} \]")
+    scrollback = re.compile(r"Collapsed[^\n]*\[ SCROLL: 0/[1-9]\d{2} \]")
     assert not scrollback.search(desktop.tmux("capture-pane", "-p"))
-    desktop.write(stacked, b"short line\r\n" * 200 + b"STACKED_LATEST")
+    desktop.write(collapsed, b"short line\r\n" * 200)
     try:
         wait_for(
             lambda: scrollback.search(desktop.tmux("capture-pane", "-p")),
@@ -160,6 +176,3 @@ def test_collapsed_stack_repaints_for_header_changes(desktop_output: DesktopOutp
         )
     except AssertionError as exc:
         raise AssertionError("Collapsed header did not show the new scrollback count") from exc
-
-    desktop.session.action("focus-pane-id", stacked_id)
-    desktop.see("STACKED_LATEST")
