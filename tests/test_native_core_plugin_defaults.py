@@ -28,7 +28,7 @@ def desktop(native_env_without_btop: tuple[dict[str, str], str], tmp_path: Path)
 
 
 def test_core_layouts_only_open_terminal_panes(desktop: NativeSession) -> None:
-    for layout in ("default", "compact", "classic", "disable-status-bar", "strider", "welcome", "no-plugins"):
+    for layout in ("default", "compact", "classic", "disable-status-bar", "strider", "welcome"):
         desktop.action("new-tab", "--layout", layout, "--name", layout)
         panes = json.loads(desktop.action("list-panes", "--all", "--json"))
         tab_panes = [pane for pane in panes if pane["tab_name"] == layout]
@@ -70,6 +70,7 @@ def test_core_first_session_only_opens_terminal_panes(desktop: NativeSession) ->
     (("launch-or-focus-plugin", "tab-bar"), "tab-bar"),
     (("start-or-reload-plugin", "zellij:%6cink"), "zellij:%6cink"),
     (("new-pane", "--plugin", "filepicker"), "filepicker"),
+    (("new-tab", "--initial-plugin", "welcome-screen"), "welcome-screen"),
     (("pipe", "--plugin", "zellij:link", "--name", "review", "payload"), "zellij:link"),
 ])
 def test_removed_core_plugin_request_fails_without_creating_a_pane(

@@ -55,6 +55,7 @@ PINNED_HEAD="efd8fd5a89a20c07a111d248ad7fce53848d2c18"
 PATCH_NAME="zellij-0.45.1-core-navigation.patch"
 CHROME_PATCH_NAME="zellij-0.45.1-native-chrome.patch"
 BUILTIN_PLUGINS_PATCH_NAME="zellij-0.45.1-remove-built-in-plugins.patch"
+PLUGIN_DEFAULTS_PATCH_NAME="zellij-0.45.1-clean-plugin-defaults.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
 
@@ -68,6 +69,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PATCH_FILE="${PROJECT_ROOT}/patches/${PATCH_NAME}"
 CHROME_PATCH_FILE="${PROJECT_ROOT}/patches/${CHROME_PATCH_NAME}"
 BUILTIN_PLUGINS_PATCH_FILE="${PROJECT_ROOT}/patches/${BUILTIN_PLUGINS_PATCH_NAME}"
+PLUGIN_DEFAULTS_PATCH_FILE="${PROJECT_ROOT}/patches/${PLUGIN_DEFAULTS_PATCH_NAME}"
 LICENSE_FILE="${PROJECT_ROOT}/patches/${LICENSE_NAME}"
 DEST_FILE="${2:-${PROJECT_ROOT}/state/bin/${DEST_NAME}}"
 
@@ -97,6 +99,11 @@ fi
 
 if [ ! -f "${BUILTIN_PLUGINS_PATCH_FILE}" ]; then
   echo "error: patch not found: ${BUILTIN_PLUGINS_PATCH_FILE}" >&2
+  exit 1
+fi
+
+if [ ! -f "${PLUGIN_DEFAULTS_PATCH_FILE}" ]; then
+  echo "error: patch not found: ${PLUGIN_DEFAULTS_PATCH_FILE}" >&2
   exit 1
 fi
 
@@ -156,6 +163,7 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${PATCH_FILE}" && git apply "${PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${CHROME_PATCH_FILE}" && git apply "${CHROME_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${BUILTIN_PLUGINS_PATCH_FILE}" && git apply "${BUILTIN_PLUGINS_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply --check "${PLUGIN_DEFAULTS_PATCH_FILE}" && git apply "${PLUGIN_DEFAULTS_PATCH_FILE}")
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.
