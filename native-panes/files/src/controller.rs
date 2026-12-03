@@ -1376,6 +1376,36 @@ mod controller_tests {
     }
 
     #[test]
+    fn selection_keeps_previous_preview_until_replacement() {
+        let tmp = test_dir(&[
+            ("a.txt", "previous body"),
+            ("b.txt", "middle"),
+            ("c.txt", "latest body"),
+        ]);
+        let mut c = Controller::new(tmp.path().to_path_buf());
+        settle(&mut c);
+
+        // Hold the preview lane so the intermediate frame is observable.
+        let (tx, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("previous body"), "{frame}");
+        assert!(!frame.contains("Loading preview"), "{frame}");
+
+        drop(tx);
+        settle(&mut c);
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("middle"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
+    #[test]
     fn late_preview_cannot_replace_newer_selection() {
         let tmp = test_dir(&[("a.txt", "old"), ("b.txt", "middle"), ("c.txt", "new")]);
         let mut c = Controller::new(tmp.path().to_path_buf());
