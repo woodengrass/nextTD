@@ -104,7 +104,7 @@ def test_session_alias_can_use_a_removed_builtin_name(desktop: NativeSession, tm
     config.write_text(f'plugins {{\n about location="file:{plugin}"\n retired location="zellij:about"\n}}\n')
     env = {**desktop.env, "TMPDIR": desktop.env["ZELLIJ_SOCKET_DIR"]}
     subprocess.run(
-        ["tmux", "-S", desktop.tmux_socket, "new-window", "-d", desktop.binary,
+        ["tmux", "-S", desktop.tmux_socket, "new-window", "-d", "-e", f"TMPDIR={env['TMPDIR']}", desktop.binary,
          "--config", str(config), "--session", "AliasReview"],
         env=env, capture_output=True, check=True, timeout=5,
     )

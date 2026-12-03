@@ -3757,7 +3757,7 @@ diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
 diff --git a/zellij-utils/src/input/actions.rs b/zellij-utils/src/input/actions.rs
 --- a/zellij-utils/src/input/actions.rs
 +++ b/zellij-utils/src/input/actions.rs
-@@ -753,6 +753,24 @@
+@@ -753,6 +753,22 @@
          get_current_dir: Box<dyn Fn() -> PathBuf>,
          config: Option<Config>,
      ) -> Result<Vec<Action>, String> {
@@ -3770,11 +3770,9 @@ diff --git a/zellij-utils/src/input/actions.rs b/zellij-utils/src/input/actions.
 +            _ => None,
 +        };
 +        if let Some(plugin) = plugin {
-+            let short_name_removed = crate::consts::BUILTIN_PLUGIN_NAMES.contains(&plugin)
-+                || matches!(plugin, "filepicker" | "welcome-screen");
 +            let builtin_url = url::Url::parse(plugin).is_ok_and(|url| url.scheme() == "zellij");
 +            if cfg!(feature = "disable_automatic_asset_installation")
-+                && (short_name_removed || builtin_url)
++                && builtin_url
 +            {
 +                return Err(format!("Built-in plugin '{plugin}' is not available in tdnext."));
 +            }
@@ -3782,3 +3780,139 @@ diff --git a/zellij-utils/src/input/actions.rs b/zellij-utils/src/input/actions.
          match cli_action {
              CliAction::Write { bytes, pane_id } => match pane_id {
                  Some(pane_id_str) => {
+diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -336,6 +336,7 @@
+ pub(crate) struct SessionMetaData {
+     pub senders: ThreadSenders,
+     pub default_shell: Option<TerminalAction>,
++    pub plugin_aliases: PluginAliases,
+     pub current_input_modes: HashMap<ClientId, InputMode>,
+     pub session_configuration: SessionConfiguration,
+     pub key_passthrough_clients: HashMap<ClientId, PaneId>,
+@@ -2220,6 +2221,7 @@
+                 .clone()
+                 .or_else(|| default_layout_dir());
+             let background_plugins = config.background_plugins.clone();
++            let plugin_aliases = plugin_aliases.clone();
+             let session_env_vars = session_env_vars.clone();
+             move || {
+                 plugin_thread_main(
+@@ -2328,6 +2330,7 @@
+             should_silently_fail: false,
+         },
+         default_shell,
++        plugin_aliases,
+         session_configuration: Default::default(),
+         current_input_modes: HashMap::new(),
+         screen_thread: Some(screen_thread),
+diff --git a/zellij-server/src/unit/screen_tests.rs b/zellij-server/src/unit/screen_tests.rs
+--- a/zellij-server/src/unit/screen_tests.rs
++++ b/zellij-server/src/unit/screen_tests.rs
+@@ -715,6 +715,7 @@
+         SessionMetaData {
+             senders: self.session_metadata.senders.clone(),
+             default_shell: self.session_metadata.default_shell.clone(),
++            plugin_aliases: self.session_metadata.plugin_aliases.clone(),
+             screen_thread: None,
+             pty_thread: None,
+             plugin_thread: None,
+@@ -769,6 +770,7 @@
+                 should_silently_fail: true,
+             },
+             default_shell: None,
++            plugin_aliases: Default::default(),
+             screen_thread: None,
+             pty_thread: None,
+             plugin_thread: None,
+diff --git a/zellij-server/src/route.rs b/zellij-server/src/route.rs
+--- a/zellij-server/src/route.rs
++++ b/zellij-server/src/route.rs
+@@ -16,6 +16,7 @@
+ use uuid::Uuid;
+ use zellij_utils::{
+     channels::SenderWithContext,
++    consts::{BUILTIN_PLUGIN_NAMES, FEATURES},
+     data::{
+         BareKey, ConnectToSession, Direction, Event, InputMode, KeyModifier, ListPanesResponse,
+         ListTabsResponse, NewPanePlacement, PaneListEntry, ResizeStrategy, TabInfo,
+@@ -25,6 +26,8 @@
+     input::{
+         actions::{Action, SearchDirection, SearchOption},
+         command::TerminalAction,
++        layout::{RunPluginLocation, RunPluginOrAlias},
++        plugins::PluginAliases,
+     },
+     ipc::{
+         ClientToServerMsg, ExitReason, IpcReceiveError, IpcReceiverWithContext, ServerToClientMsg,
+@@ -2252,4 +2255,46 @@
+
++fn removed_plugin_target(action: &Action, aliases: &PluginAliases) -> Option<String> {
++    if !FEATURES.contains(&"disable_automatic_asset_installation") {
++        return None;
++    }
++    let check_target = |plugin: &RunPluginOrAlias| {
++        let location = match plugin {
++            RunPluginOrAlias::RunPlugin(plugin) => &plugin.location,
++            RunPluginOrAlias::Alias(alias) => match aliases.aliases.get(&alias.name) {
++                Some(plugin) => &plugin.location,
++                None => {
++                    return (BUILTIN_PLUGIN_NAMES.contains(&alias.name.as_str())
++                        || matches!(alias.name.as_str(), "filepicker" | "welcome-screen"))
++                    .then(|| alias.name.clone());
++                },
++            },
++        };
++        matches!(location, RunPluginLocation::Zellij(_)).then(|| location.display())
++    };
++    match action {
++        Action::NewTiledPluginPane { plugin, .. }
++        | Action::NewFloatingPluginPane { plugin, .. }
++        | Action::NewInPlacePluginPane { plugin, .. }
++        | Action::LaunchOrFocusPlugin { plugin, .. }
++        | Action::LaunchPlugin { plugin, .. }
++        | Action::StartOrReloadPlugin { plugin } => check_target(plugin),
++        Action::NewTab { initial_panes, .. } => initial_panes.iter().flatten().find_map(|pane| {
++            if let zellij_utils::data::CommandOrPlugin::Plugin(plugin) = pane {
++                check_target(plugin)
++            } else {
++                None
++            }
++        }),
++        Action::CliPipe { plugin: Some(plugin), .. } => {
++            RunPluginOrAlias::from_url(plugin, &None, None, None)
++                .ok()
++                .as_ref()
++                .and_then(check_target)
++        },
++        _ => None,
++    }
++}
++
+ pub(crate) fn route_thread_main(
+     session_data: Arc<RwLock<Option<SessionMetaData>>>,
+     session_state: Arc<RwLock<SessionState>>,
+@@ -2432,5 +2477,22 @@
+                                 maybe_client_id.unwrap_or(client_id)
+                             };
+
++                            // Use the same aliases as the plugin thread, not the CLI's config.
++                            if is_cli_client {
++                                let removed_plugin = session_data.read().unwrap().as_ref()
++                                    .and_then(|session| removed_plugin_target(&action, &session.plugin_aliases));
++                                if let Some(plugin) = removed_plugin {
++                                    os_input.send_to_client(
++                                        cli_client_id,
++                                        ServerToClientMsg::LogError {
++                                            lines: vec![format!(
++                                                "Built-in plugin '{plugin}' is not available in tdnext."
++                                            )],
++                                        },
++                                    ).with_context(err_context)?;
++                                    return Ok(false);
++                                }
++                            }
++
+                             // Send user input to plugin thread for logging
+                             if let Some(ref senders) = senders {
