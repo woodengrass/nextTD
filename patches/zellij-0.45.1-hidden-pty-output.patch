@@ -99,9 +99,18 @@ index 68a2371..0d617b0 100644
              format!("Command not found: {}\n\rIf you were including arguments as part of the command, try including them as 'args' instead.", run_command.command.display())
                  .as_bytes()
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
-index 529c4bc..3f0c5b7 100644
+index 529c4bc..d24d4aa 100644
 --- a/zellij-server/src/screen.rs
 +++ b/zellij-server/src/screen.rs
+@@ -94,7 +94,7 @@ use crate::{
+     plugins::{DumpSessionLayoutResponse, PluginId, PluginInstruction, PluginRenderAsset},
+     pty::{get_default_shell, ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
+     pty_writer::PtyWriteInstruction,
+-    tab::{GuestChoiceIndicator, SuppressedPanes, Tab},
++    tab::{GuestChoiceIndicator, PaneOutputVisibility, SuppressedPanes, Tab},
+     thread_bus::Bus,
+     ui::loading_indication::LoadingIndication,
+     ClientId, ServerInstruction,
 @@ -352,7 +352,7 @@ pub struct TabOverrideResult {
  /// Instructions that can be sent to the [`Screen`].
  #[derive(Debug, Clone)]
@@ -144,7 +153,7 @@ index 529c4bc..3f0c5b7 100644
      /// Returns an immutable reference to this [`Screen`]'s active [`Tab`].
      pub fn get_active_tab(&self, client_id: ClientId) -> Result<&Tab> {
          match self.active_tab_ids.get(&client_id) {
-@@ -8222,31 +8232,54 @@ pub(crate) fn screen_thread_main(
+@@ -8222,31 +8232,62 @@ pub(crate) fn screen_thread_main(
          let _resize_cache = ResizeCache::new(thread_senders.clone());
 
          match event {
@@ -184,18 +193,26 @@ index 529c4bc..3f0c5b7 100644
 +                        .push(ScreenInstruction::PtyBytes(pid, vte_bytes, arrival));
 +                    continue;
 +                };
-+                let visible =
-+                    (!tab.has_no_connected_clients() || watched_tab_index == Some(tab_index))
-+                        && tab.displays_pane(pane_id);
-+                let old_tab_title = if visible {
++                let output_visibility =
++                    if !tab.has_no_connected_clients() || watched_tab_index == Some(tab_index) {
++                        tab.pane_output_visibility(pane_id)
++                    } else {
++                        PaneOutputVisibility::Hidden
++                    };
++                let content_visible = matches!(output_visibility, PaneOutputVisibility::Content);
++                let old_tab_title = if content_visible {
 +                    None
 +                } else {
 +                    tab.single_pane_tab_name()
 +                };
 +                tab.handle_pty_bytes(pid, vte_bytes)
 +                    .context("failed to process pty bytes")?;
-+                // Hidden output can still change a visible tab title or ring the host bell.
-+                if visible
++                let stack_title_changed =
++                    matches!(output_visibility, PaneOutputVisibility::Title { .. })
++                        && output_visibility != tab.pane_output_visibility(pane_id);
++                // Hidden output can still change a visible title or ring the host bell.
++                if content_visible
++                    || stack_title_changed
 +                    || old_tab_title != tab.single_pane_tab_name()
 +                    || tab
 +                        .get_pane_with_id(pane_id)
@@ -222,23 +239,88 @@ index 529c4bc..3f0c5b7 100644
              ScreenInstruction::PluginBytes(mut plugin_render_assets) => {
                  for plugin_render_asset in plugin_render_assets.iter_mut() {
 diff --git a/zellij-server/src/tab/mod.rs b/zellij-server/src/tab/mod.rs
-index 8e5a6d0..58c8f51 100644
+index 8e5a6d0..d3654f9 100644
 --- a/zellij-server/src/tab/mod.rs
 +++ b/zellij-server/src/tab/mod.rs
-@@ -3922,6 +3922,17 @@ impl Tab {
+@@ -52,7 +52,7 @@ use crate::{
+     panes::kitty_graphics::{KittyHostSupport, KittyImageStore},
+     panes::nested_session_modal::GuestModalShortcuts,
+     panes::sixel::SixelImageStore,
+-    panes::{FloatingPanes, TiledPanes},
++    panes::{pane_geom_is_inside_viewport, FloatingPanes, TiledPanes},
+     panes::{LinkHandler, PaneId, PluginPane, TerminalPane, EMPTY_TERMINAL_CHARACTER},
+     plugins::PluginInstruction,
+     pty::{ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
+@@ -185,6 +185,16 @@ enum BufferedTabInstruction {
+     HoldPane(PaneId, Option<i32>, bool, RunCommand), // Option<i32> is the exit status, bool is is_first_run
+ }
+
++#[derive(PartialEq)]
++pub(crate) enum PaneOutputVisibility {
++    Hidden,
++    Title {
++        text: String,
++        scroll: Option<(usize, usize)>,
++    },
++    Content,
++}
++
+ pub(crate) struct Tab {
+     pub id: usize,
+     pub position: usize,
+@@ -3922,6 +3932,56 @@ impl Tab {
      pub fn has_non_suppressed_pane_with_pid(&self, pid: &PaneId) -> bool {
          self.tiled_panes.panes_contain(pid) || self.floating_panes.panes_contain(pid)
      }
-+    pub fn displays_pane(&self, pane_id: PaneId) -> bool {
++    pub fn pane_output_visibility(&self, pane_id: PaneId) -> PaneOutputVisibility {
++        use PaneOutputVisibility::{Content, Hidden, Title};
++
++        let floating_fullscreen = self.floating_panes.fullscreen_pane_id();
 +        if let Some(pane) = self.floating_panes.get_pane(pane_id) {
-+            return !self.tiled_panes.fullscreen_covers_ui()
-+                && (pane.position_and_size().is_pinned || self.floating_panes.panes_are_visible());
++            let visible = !self.tiled_panes.fullscreen_covers_ui()
++                && floating_fullscreen.map_or_else(
++                    || pane.position_and_size().is_pinned || self.floating_panes.panes_are_visible(),
++                    |fullscreen| fullscreen == pane_id,
++                );
++            return if visible { Content } else { Hidden };
 +        }
-+        // A collapsed stack member can still have a visible title row.
-+        !self.tiled_panes.panes_to_hide_contains(pane_id)
-+            && (self.tiled_panes.panes_contain(&pane_id)
-+                || (!self.tiled_panes.fullscreen_is_active()
-+                    && self.pane_is_hidden_stack_list_member(&pane_id)))
++
++        let covered_by_fullscreen = |geom: &PaneGeom| {
++            // Regular floating fullscreen leaves any UI outside its viewport visible.
++            floating_fullscreen
++                .and_then(|id| self.floating_panes.get_pane(id))
++                .is_some_and(|pane| pane_geom_is_inside_viewport(&pane.current_geom().into(), geom))
++        };
++        if let Some(pane) = self.tiled_panes.get_pane(pane_id) {
++            let geom = pane.current_geom();
++            if self.tiled_panes.panes_to_hide_contains(pane_id) || covered_by_fullscreen(&geom) {
++                return Hidden;
++            }
++            return if geom.is_stacked() && geom.rows.is_fixed() {
++                Title {
++                    text: pane.current_title(),
++                    scroll: (!self.pane_frame_style.draws_full_frames() && pane.selectable())
++                        .then(|| pane.scroll_position()),
++                }
++            } else {
++                Content
++            };
++        }
++        let visible_stack_pane = self
++            .stack_list_id_of_member(&pane_id)
++            .and_then(|id| self.stack_lists.get(&id))
++            .and_then(|list| self.tiled_panes.get_pane(list.visible));
++        if !self.tiled_panes.fullscreen_is_active()
++            && visible_stack_pane.is_some_and(|pane| !covered_by_fullscreen(&pane.position_and_size()))
++        {
++            if let Some((_, pane)) = self.suppressed_panes.get(&pane_id) {
++                return Title {
++                    text: pane.stack_list_entry_label(),
++                    scroll: None,
++                };
++            }
++        }
++        Hidden
 +    }
      pub fn set_pane_is_nested_guest(&mut self, pane_id: PaneId, is_nested_guest: bool) {
          if let Some(pane) = self
