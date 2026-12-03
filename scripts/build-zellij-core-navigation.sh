@@ -16,7 +16,8 @@
 #   2. Exports that committed HEAD with `git archive` to a private mktemp
 #      directory (working-tree changes are never copied; the checkout is
 #      never modified).
-#   3. Applies the navigation, native chrome, and built-in plugin patches.
+#   3. Applies the navigation, native chrome, built-in plugin removal,
+#      plugin defaults cleanup, and desktop session patches.
 #   4. Builds `cargo build --locked --release --no-default-features
 #      --features vendored_curl,disable_automatic_asset_installation --target <distribution target> --bin
 #      zellij` inside the exported source. Linux uses static musl;
@@ -56,6 +57,7 @@ PATCH_NAME="zellij-0.45.1-core-navigation.patch"
 CHROME_PATCH_NAME="zellij-0.45.1-native-chrome.patch"
 BUILTIN_PLUGINS_PATCH_NAME="zellij-0.45.1-remove-built-in-plugins.patch"
 PLUGIN_DEFAULTS_PATCH_NAME="zellij-0.45.1-clean-plugin-defaults.patch"
+SESSION_PATCH_NAME="zellij-0.45.1-desktop-session.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
 
@@ -70,6 +72,7 @@ PATCH_FILE="${PROJECT_ROOT}/patches/${PATCH_NAME}"
 CHROME_PATCH_FILE="${PROJECT_ROOT}/patches/${CHROME_PATCH_NAME}"
 BUILTIN_PLUGINS_PATCH_FILE="${PROJECT_ROOT}/patches/${BUILTIN_PLUGINS_PATCH_NAME}"
 PLUGIN_DEFAULTS_PATCH_FILE="${PROJECT_ROOT}/patches/${PLUGIN_DEFAULTS_PATCH_NAME}"
+SESSION_PATCH_FILE="${PROJECT_ROOT}/patches/${SESSION_PATCH_NAME}"
 LICENSE_FILE="${PROJECT_ROOT}/patches/${LICENSE_NAME}"
 DEST_FILE="${2:-${PROJECT_ROOT}/state/bin/${DEST_NAME}}"
 
@@ -104,6 +107,11 @@ fi
 
 if [ ! -f "${PLUGIN_DEFAULTS_PATCH_FILE}" ]; then
   echo "error: patch not found: ${PLUGIN_DEFAULTS_PATCH_FILE}" >&2
+  exit 1
+fi
+
+if [ ! -f "${SESSION_PATCH_FILE}" ]; then
+  echo "error: patch not found: ${SESSION_PATCH_FILE}" >&2
   exit 1
 fi
 
@@ -164,6 +172,7 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${CHROME_PATCH_FILE}" && git apply "${CHROME_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${BUILTIN_PLUGINS_PATCH_FILE}" && git apply "${BUILTIN_PLUGINS_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${PLUGIN_DEFAULTS_PATCH_FILE}" && git apply "${PLUGIN_DEFAULTS_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply --check "${SESSION_PATCH_FILE}" && git apply "${SESSION_PATCH_FILE}")
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.

@@ -1,0 +1,203 @@
+--- a/src/commands.rs
++++ b/src/commands.rs
+@@ -6,7 +6,8 @@
+ use isahc::{config::RedirectPolicy, prelude::*, HttpClient, Request};
+ 
+ use zellij_client::{
+-    os_input_output::get_client_os_input, start_client as start_client_impl, ClientInfo,
++    os_input_output::get_client_os_input, start_client as start_client_impl, start_tdnext_desktop,
++    ClientInfo,
+ };
+ 
+ use zellij_utils::sessions::{
+@@ -920,19 +921,31 @@
+                     process::exit(0);
+                 }
+ 
+-                let session_name = generate_unique_session_name_or_exit();
+-                start_client_plan(session_name.clone());
+-                reconnect_to_session = start_client_impl(
+-                    Box::new(os_input),
+-                    opts,
+-                    config,
+-                    config_options,
+-                    ClientInfo::New(session_name, layout_info, new_session_cwd, None),
+-                    None,
+-                    None,
+-                    is_a_reconnect,
+-                    should_create_detached,
+-                );
++                reconnect_to_session =
++                    if !is_a_reconnect && std::env::var_os("TDNEXT_CHROME_FILE").is_some() {
++                        start_tdnext_desktop(
++                            Box::new(os_input),
++                            opts,
++                            config,
++                            config_options,
++                            layout_info,
++                            new_session_cwd,
++                        )
++                    } else {
++                        let session_name = generate_unique_session_name_or_exit();
++                        start_client_plan(session_name.clone());
++                        start_client_impl(
++                            Box::new(os_input),
++                            opts,
++                            config,
++                            config_options,
++                            ClientInfo::New(session_name, layout_info, new_session_cwd, None),
++                            None,
++                            None,
++                            is_a_reconnect,
++                            should_create_detached,
++                        )
++                    };
+             }
+         }
+         if reconnect_to_session.is_none() {
+--- a/zellij-client/src/lib.rs
++++ b/zellij-client/src/lib.rs
+@@ -936,6 +936,83 @@
+ }
+ 
+ pub fn start_client(
++    os_input: Box<dyn ClientOsApi>,
++    cli_args: CliArgs,
++    config: Config,
++    config_options: Options,
++    info: ClientInfo,
++    tab_position_to_focus: Option<usize>,
++    pane_id_to_focus: Option<(u32, bool)>,
++    is_a_reconnect: bool,
++    start_detached_and_exit: bool,
++) -> Option<ConnectToSession> {
++    start_client_inner(
++        os_input,
++        cli_args,
++        config,
++        config_options,
++        info,
++        tab_position_to_focus,
++        pane_id_to_focus,
++        is_a_reconnect,
++        start_detached_and_exit,
++        None,
++    )
++}
++
++pub fn start_tdnext_desktop(
++    os_input: Box<dyn ClientOsApi>,
++    cli_args: CliArgs,
++    config: Config,
++    config_options: Options,
++    layout: Option<LayoutInfo>,
++    cwd: Option<PathBuf>,
++) -> Option<ConnectToSession> {
++    let (name, launch_lock) = reserve_tdnext_session_name().unwrap_or_else(|e| {
++        exit_after_startup_error(
++            None,
++            format!("Could not reserve a desktop session name: {e}"),
++        )
++    });
++    start_client_inner(
++        os_input,
++        cli_args,
++        config,
++        config_options,
++        ClientInfo::New(name, layout, cwd, None),
++        None,
++        None,
++        false,
++        false,
++        Some(launch_lock),
++    )
++}
++
++fn reserve_tdnext_session_name() -> io::Result<(String, std::fs::File)> {
++    let mut dir = std::fs::DirBuilder::new();
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::DirBuilderExt;
++        dir.mode(0o700);
++    }
++    dir.recursive(true).create(&*ZELLIJ_SOCK_DIR)?;
++    let lock = std::fs::OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(false)
++        .open(ZELLIJ_SOCK_DIR.join(".tdnext-launch.lock"))?;
++    lock.lock()?;
++
++    let live = zellij_utils::sessions::get_sessions().map_err(io::Error::from)?;
++    let mut names =
++        std::iter::once("tdnext".to_owned()).chain((2..).map(|n| format!("tdnext-{n}")));
++    let name = names
++        .find(|name| !live.iter().any(|(session, _)| session == name))
++        .unwrap();
++    Ok((name, lock))
++}
++
++fn start_client_inner(
+     mut os_input: Box<dyn ClientOsApi>,
+     cli_args: CliArgs,
+     config: Config,          // saved to disk (or default?)
+@@ -945,6 +1022,7 @@
+     pane_id_to_focus: Option<(u32, bool)>, // (pane_id, is_plugin)
+     is_a_reconnect: bool,
+     start_detached_and_exit: bool,
++    launch_lock: Option<std::fs::File>,
+ ) -> Option<ConnectToSession> {
+     if start_detached_and_exit {
+         start_server_detached(os_input, cli_args, config, config_options, info);
+@@ -970,6 +1048,9 @@
+         // attributes we want from it, and some terminals don't treat these atomically (looking at
+         // you Windows Terminal...)
+         let mut stdout = os_input.get_stdout_writer();
++        stdout
++            .write_all(zellij_utils::shared::TDNEXT_TERMINAL_TITLE.as_bytes())
++            .unwrap();
+         stdout.write_all(ENTER_ALTERNATE_SCREEN.as_bytes()).unwrap();
+         stdout
+             .write_all(CLEAR_CLIENT_TERMINAL_ATTRIBUTES.as_bytes())
+@@ -1178,6 +1259,8 @@
+ 
+     os_input.connect_to_server(&*ipc_pipe);
+     os_input.send_to_server(first_msg);
++    // Concurrent desktop launches may now find this name via the live socket.
++    drop(launch_lock);
+ 
+     let mut command_is_executing = CommandIsExecuting::new();
+ 
+--- a/zellij-utils/src/shared.rs
++++ b/zellij-utils/src/shared.rs
+@@ -4,7 +4,6 @@
+ use std::{iter, str::from_utf8};
+ 
+ use crate::data::{Palette, PaletteColor, PaletteSource, ThemeHue};
+-use crate::envs::get_session_name;
+ use crate::errors::prelude::*;
+ use crate::input::options::Options;
+ use colorsys::{Ansi256, Rgb};
+@@ -67,18 +66,10 @@
+         .join("\n\r")
+ }
+ 
+-pub fn make_terminal_title(pane_title: &str) -> String {
+-    format!(
+-        "\u{1b}]0;{}{}\u{07}",
+-        get_session_name()
+-            .map(|n| if pane_title.is_empty() {
+-                format!("{}", n)
+-            } else {
+-                format!("{} | ", n)
+-            })
+-            .unwrap_or_default(),
+-        pane_title
+-    )
++pub const TDNEXT_TERMINAL_TITLE: &str = "\u{1b}]0;tdnext\u{07}";
++
++pub fn make_terminal_title(_pane_title: &str) -> String {
++    TDNEXT_TERMINAL_TITLE.to_owned()
+ }
+ 
+ // Colors
