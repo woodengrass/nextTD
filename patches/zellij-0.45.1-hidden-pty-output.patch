@@ -153,7 +153,7 @@ index 529c4bc..d24d4aa 100644
      /// Returns an immutable reference to this [`Screen`]'s active [`Tab`].
      pub fn get_active_tab(&self, client_id: ClientId) -> Result<&Tab> {
          match self.active_tab_ids.get(&client_id) {
-@@ -8222,31 +8232,62 @@ pub(crate) fn screen_thread_main(
+@@ -8222,31 +8232,75 @@ pub(crate) fn screen_thread_main(
          let _resize_cache = ResizeCache::new(thread_senders.clone());
 
          match event {
@@ -207,12 +207,25 @@ index 529c4bc..d24d4aa 100644
 +                };
 +                tab.handle_pty_bytes(pid, vte_bytes)
 +                    .context("failed to process pty bytes")?;
-+                let stack_title_changed =
-+                    matches!(output_visibility, PaneOutputVisibility::Title { .. })
-+                        && output_visibility != tab.pane_output_visibility(pane_id);
++                let stack_header_changed = if let PaneOutputVisibility::Title { text, scroll } =
++                    output_visibility
++                {
++                    match tab.pane_output_visibility(pane_id) {
++                        PaneOutputVisibility::Title { text: new_text, scroll: new_scroll } => {
++                            text != new_text
++                                || (scroll != new_scroll
++                                    && tab.get_pane_with_id(pane_id).is_some_and(|pane| {
++                                        pane.header_scroll_changed(scroll.unwrap_or_default())
++                                    }))
++                        },
++                        _ => true,
++                    }
++                } else {
++                    false
++                };
 +                // Hidden output can still change a visible title or ring the host bell.
 +                if content_visible
-+                    || stack_title_changed
++                    || stack_header_changed
 +                    || old_tab_title != tab.single_pane_tab_name()
 +                    || tab
 +                        .get_pane_with_id(pane_id)
@@ -251,11 +264,10 @@ index 8e5a6d0..d3654f9 100644
      panes::{LinkHandler, PaneId, PluginPane, TerminalPane, EMPTY_TERMINAL_CHARACTER},
      plugins::PluginInstruction,
      pty::{ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
-@@ -185,6 +185,16 @@ enum BufferedTabInstruction {
+@@ -185,6 +185,15 @@ enum BufferedTabInstruction {
      HoldPane(PaneId, Option<i32>, bool, RunCommand), // Option<i32> is the exit status, bool is is_first_run
  }
 
-+#[derive(PartialEq)]
 +pub(crate) enum PaneOutputVisibility {
 +    Hidden,
 +    Title {
@@ -268,7 +280,17 @@ index 8e5a6d0..d3654f9 100644
  pub(crate) struct Tab {
      pub id: usize,
      pub position: usize,
-@@ -3922,6 +3932,56 @@ impl Tab {
+@@ -729,6 +738,9 @@ pub trait Pane {
+     fn scroll_position(&self) -> (usize, usize) {
+         (0, 0)
+     }
++    fn header_scroll_changed(&self, _previous: (usize, usize)) -> bool {
++        false
++    }
+     fn is_held(&self) -> bool {
+         false
+     }
+@@ -3922,6 +3934,56 @@ impl Tab {
      pub fn has_non_suppressed_pane_with_pid(&self, pid: &PaneId) -> bool {
          self.tiled_panes.panes_contain(pid) || self.floating_panes.panes_contain(pid)
      }
@@ -325,6 +347,61 @@ index 8e5a6d0..d3654f9 100644
      pub fn set_pane_is_nested_guest(&mut self, pane_id: PaneId, is_nested_guest: bool) {
          if let Some(pane) = self
              .tiled_panes
+diff --git a/zellij-server/src/panes/terminal_pane.rs b/zellij-server/src/panes/terminal_pane.rs
+--- a/zellij-server/src/panes/terminal_pane.rs
++++ b/zellij-server/src/panes/terminal_pane.rs
+@@ -1174,6 +1174,12 @@ impl Pane for TerminalPane {
+     fn scroll_position(&self) -> (usize, usize) {
+         self.grid.scrollback_position_and_length()
+     }
++    fn header_scroll_changed(&self, previous: (usize, usize)) -> bool {
++        let current = self.scroll_position();
++        self.frame
++            .values()
++            .any(|frame| frame.header_scroll_changed(previous, current))
++    }
+     fn exit_status(&self) -> Option<i32> {
+         self.is_held
+             .as_ref()
+diff --git a/zellij-server/src/ui/pane_boundaries_frame.rs b/zellij-server/src/ui/pane_boundaries_frame.rs
+--- a/zellij-server/src/ui/pane_boundaries_frame.rs
++++ b/zellij-server/src/ui/pane_boundaries_frame.rs
+@@ -105,4 +105,4 @@ pub struct FrameParams {
+-#[derive(Default, PartialEq)]
++#[derive(Clone, Default, PartialEq)]
+ pub struct PaneFrame {
+     pub geom: Viewport,
+     pub title: String,
+@@ -846,6 +846,29 @@ impl PaneFrame {
+         line.append(&mut scroll_part);
+         line
+     }
++    pub(crate) fn header_scroll_changed(
++        &self,
++        previous: (usize, usize),
++        current: (usize, usize),
++    ) -> bool {
++        if self.omit_title {
++            return false;
++        }
++        // Use the client's header layout: there may be no room for the
++        // indicator, or only enough room for its abbreviated form.
++        let header = |frame: &Self| {
++            if let Some(entry) = &frame.stack_list_entry {
++                Some(frame.render_stack_list_entry(entry))
++            } else {
++                frame.render_one_line_title().ok()
++            }
++        };
++        let mut frame = self.clone();
++        frame.scroll_position = previous;
++        let before = header(&frame);
++        frame.scroll_position = current;
++        before != header(&frame)
++    }
+     fn render_one_line_title(&self) -> Result<Vec<TerminalCharacter>> {
+         if self.should_draw_pane_frames {
+             let total_title_length = self.geom.cols.saturating_sub(2);
 diff --git a/zellij-server/src/terminal_bytes.rs b/zellij-server/src/terminal_bytes.rs
 index 0fcdc4c..c6a8e38 100644
 --- a/zellij-server/src/terminal_bytes.rs
