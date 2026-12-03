@@ -337,18 +337,18 @@ fn modal(f: &mut Frame, d: &Dialog) {
         }
     }
 }
-pub fn breadcrumb(ui: &Ui, width: u16, height: u16) -> String {
-    let title = format!("Files  /  {}", ui.listing.breadcrumb());
+pub fn breadcrumb(path: &std::path::Path, width: u16, height: u16) -> String {
     if height < 2 || width <= 2 {
         return String::new();
     }
-    ellipsis(&title, width - 2)
+    ellipsis(&format!("Files  /  {}", single_line(path)), width - 2)
 }
 
 #[cfg(test)]
 pub fn draw(f: &mut Frame, ui: &Ui) {
     let a = f.area();
-    draw_with_breadcrumb(f, ui, &breadcrumb(ui, a.width, a.height));
+    let path = ui.listing.directory().breadcrumb_path();
+    draw_with_breadcrumb(f, ui, &breadcrumb(path, a.width, a.height));
 }
 
 pub fn draw_with_breadcrumb(f: &mut Frame, ui: &Ui, breadcrumb: &str) {

@@ -121,6 +121,10 @@ pub struct Controller {
     drag: Option<u16>,
     expires: Option<Instant>,
     redraw: bool,
+    breadcrumb: PathBuf,
+    breadcrumb_worker: Option<(u64, Receiver<PathBuf>)>,
+    breadcrumb_queued: bool,
+    breadcrumb_changed: bool,
     drawn_breadcrumb: String,
     width: u16,
     height: u16,
@@ -168,6 +172,10 @@ impl Controller {
             drag: None,
             expires: None,
             redraw: true,
+            breadcrumb: directory.accepted_spelling().to_owned(),
+            breadcrumb_worker: None,
+            breadcrumb_queued: false,
+            breadcrumb_changed: false,
             drawn_breadcrumb: String::new(),
             width: 80,
             height: 24,
@@ -206,10 +214,47 @@ impl Controller {
             let _ = tx.send(Reply::Preview(preview, path));
         });
     }
+    fn request_breadcrumb(&mut self) {
+        let directory = self.ui.listing.directory();
+        if directory.accepted_spelling() == directory.physical() {
+            return;
+        }
+        if self.breadcrumb_worker.is_some() {
+            self.breadcrumb_queued = true;
+            return;
+        }
+        let directory = directory.clone();
+        let (tx, rx) = mpsc::channel();
+        self.breadcrumb_worker = Some((self.list_rev, rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(directory.breadcrumb_path().to_owned());
+        });
+    }
+    fn poll_breadcrumb(&mut self) {
+        let Some((rev, rx)) = self.breadcrumb_worker.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(path) if rev == self.list_rev => {
+                self.breadcrumb = path;
+                self.breadcrumb_changed = self.drawn_breadcrumb
+                    != ui::breadcrumb(&self.breadcrumb, self.width, self.height);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.breadcrumb_worker = Some((rev, rx));
+                return;
+            }
+            _ => {}
+        }
+        if std::mem::take(&mut self.breadcrumb_queued) {
+            self.request_breadcrumb();
+        }
+    }
     pub fn poll(&mut self) {
         self.poll_at(Instant::now());
     }
     fn poll_at(&mut self, now: Instant) {
+        self.poll_breadcrumb();
         if self.expires.is_some_and(|t| now >= t) {
             self.expires = None;
             self.redraw |= self.ui.toast.take().is_some();
@@ -322,19 +367,26 @@ impl Controller {
         }
     }
     pub fn needs_redraw(&self) -> bool {
-        self.redraw
+        self.redraw || self.breadcrumb_changed
     }
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
         let size = frame.area();
         self.resize(size.width, size.height);
-        let breadcrumb = ui::breadcrumb(&self.ui, self.width, self.height);
+        // A frame caused by a breadcrumb result doesn't need another lookup.
+        if self.redraw {
+            self.request_breadcrumb();
+        }
+        let breadcrumb = ui::breadcrumb(&self.breadcrumb, self.width, self.height);
         ui::draw_with_breadcrumb(frame, &self.ui, &breadcrumb);
         self.drawn_breadcrumb = breadcrumb;
+        self.breadcrumb_changed = false;
         self.redraw = false;
     }
     pub fn timeout(&self) -> Option<Duration> {
-        let workers_pending =
-            self.list_worker.is_some() || self.preview_worker.is_some() || self.mutation.is_some();
+        let workers_pending = self.list_worker.is_some()
+            || self.preview_worker.is_some()
+            || self.mutation.is_some()
+            || self.breadcrumb_worker.is_some();
         let now = Instant::now();
         self.expires
             .into_iter()
@@ -369,6 +421,8 @@ impl Controller {
         self.redraw = true;
         self.drag = None;
         self.ui.loading = true;
+        self.breadcrumb = directory.accepted_spelling().to_owned();
+        self.breadcrumb_queued = false;
         self.ui.listing = Listing::empty(directory.clone());
         self.clear_preview();
         self.ui.top = 0;
@@ -1022,8 +1076,10 @@ impl Controller {
         self.redraw |= before != position(&self.ui) || dialog != self.ui.dialog;
         self.update_preview_visibility(was_visible);
         // A symlink can change without input changing any controller state.
-        // If a frame is already due, draw() will revalidate it.
-        self.redraw = self.redraw || self.drawn_breadcrumb != ui::breadcrumb(&self.ui, w, h);
+        // If a frame is already due, draw() will request the validation.
+        if !self.redraw && !matches!(effect, Effect::Quit) {
+            self.request_breadcrumb();
+        }
         effect
     }
     fn handle_input(&mut self, event: Event, w: u16, h: u16) -> Effect {
@@ -1300,6 +1356,7 @@ mod controller_tests {
             c.poll();
             if c.list_worker.is_none()
                 && c.preview_worker.is_none()
+                && c.breadcrumb_worker.is_none()
                 && c.mutation.is_none()
                 && c.list_queued.is_none()
                 && c.preview_queued.is_none()
@@ -1494,10 +1551,12 @@ mod controller_tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| c.draw(frame)).unwrap();
+        settle(&mut c);
 
         data::FORBID_BREADCRUMB_LOOKUP.set(true);
         let effect = c.handle(key(K::Char('q'), M::CONTROL), 80, 24);
         assert!(matches!(effect, Effect::Quit));
+        assert!(c.breadcrumb_worker.is_none());
     }
 
     #[test]
@@ -2457,11 +2516,13 @@ mod controller_tests {
         assert!(screen.contains(&format!("Files  /  {}", shortcut.display())));
         assert!(screen.contains("original-marker"));
         c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
         assert!(!c.needs_redraw(), "an unchanged breadcrumb must stay quiet");
 
         std::fs::remove_file(&shortcut).unwrap();
         std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
         c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
         assert!(
             c.needs_redraw(),
             "ignored input must still catch the retarget"
@@ -2475,14 +2536,20 @@ mod controller_tests {
         );
         assert!(screen.contains("original-marker"));
         c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
         assert!(!c.needs_redraw(), "the fallback breadcrumb must stay quiet");
 
-        c.handle(Event::Resize(124, 28), 124, 28);
+        // A redraw without input must also revalidate the current directory.
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
         terminal.backend_mut().resize(124, 28);
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        settle(&mut c);
+        assert!(c.needs_redraw());
         terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         assert!(
-            screen.contains(&format!("Files  /  {}", physical.display())),
+            screen.contains(&format!("Files  /  {}", shortcut.display())),
             "{screen}"
         );
         assert!(screen.contains("original-marker"), "{screen}");

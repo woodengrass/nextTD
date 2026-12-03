@@ -1,7 +1,7 @@
 use chrono::{Local, TimeZone};
 use std::{
     ffi::OsStr,
-    fmt, fs,
+    fs,
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
@@ -53,7 +53,6 @@ impl Directory {
         &self.physical
     }
 
-    #[cfg(test)]
     pub fn accepted_spelling(&self) -> &Path {
         &self.logical
     }
@@ -81,7 +80,7 @@ impl Directory {
         self
     }
 
-    fn breadcrumb_path(&self) -> &Path {
+    pub fn breadcrumb_path(&self) -> &Path {
         if self.logical == self.physical {
             return self.physical();
         }
@@ -162,10 +161,6 @@ impl Listing {
 
     pub fn directory(&self) -> &Directory {
         &self.directory
-    }
-
-    pub fn breadcrumb(&self) -> impl fmt::Display + '_ {
-        fmt::from_fn(|f| f.write_str(&single_line(self.directory.breadcrumb_path())))
     }
 
     pub fn entries(&self) -> &[Entry] {
