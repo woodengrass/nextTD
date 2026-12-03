@@ -20,7 +20,7 @@ def test_existing_stock_session_survives_new_core_session(
         monitor = wait_for(original.btop_pid)
         newer = NativeSession(tmp_path, env, stock)
         try:
-            assert original.name != newer.name
+            assert (original.name, newer.name) == ("tdnext", "tdnext-2")
             newer.open_settings()
             newer.back_to("Files")
             original.open_settings()

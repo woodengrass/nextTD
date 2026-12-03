@@ -32,11 +32,22 @@ def test_native_shell_interaction_and_settings_preserve_the_process(
 
         pane = wait_for(shell_pane)
         pane_id = f"terminal_{pane['id']}"
+        session.send_key(
+            "printf '\\033]0;shell-icon-and-window\\007\\033]1;shell-icon\\007"
+            "\\033]2;shell-window\\033\\\\'; printf 'TITLE_%s\\n' SENT"
+        )
+        session.send_key("Enter")
+        wait_for(lambda: "TITLE_SENT" in session.action("dump-screen", "--pane-id", pane_id))
         session.send_key("printf 'NATIVE_%s\\n' WAIT; read -r answer; printf 'NATIVE_RESULT:%s\\n' \"$answer\"")
         session.send_key("Enter")
         wait_for(lambda: "NATIVE_WAIT" in session.action("dump-screen", "--pane-id", pane_id))
         session.open_settings()
         session.back_to("Shell")
+        title = subprocess.run(
+            ["tmux", "-S", session.tmux_socket, "display-message", "-p", "-t", session.tmux_name, "#{pane_title}"],
+            env=env, capture_output=True, text=True, check=True, timeout=5,
+        )
+        assert title.stdout.strip() == "tdnext"
         session.send_key("hello")
         session.send_key("Enter")
         wait_for(lambda: "NATIVE_RESULT:hello" in session.action("dump-screen", "--pane-id", pane_id))
