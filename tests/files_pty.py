@@ -75,15 +75,16 @@ class FilesPty:
             check=True, text=True, capture_output=True, timeout=10,
         ).stdout
 
-    def wait_for(self, needle: str, *, timeout: float = 30.0) -> str:
+    def wait_for(self, needle: str, *, without: str | None = None, timeout: float = 30.0) -> str:
         deadline = time.monotonic() + timeout
         frame = ""
         while time.monotonic() < deadline:
             frame = self.screen()
-            if needle in frame:
+            if needle in frame and (without is None or without not in frame):
                 return frame
             time.sleep(0.05)
-        raise AssertionError(f"timed out waiting for {needle!r} in Files screen:\n{frame}")
+        absent = f" with {without!r} absent" if without is not None else ""
+        raise AssertionError(f"timed out waiting for {needle!r}{absent} in Files screen:\n{frame}")
 
     def click_sgr(self, label: str, same_row_as: str | None = None) -> None:
         frame = self.wait_for(same_row_as or label)

@@ -101,14 +101,15 @@ def test_actions_and_symlink_preview_visibly_distinguish_raw_names(tmp_path: Pat
         pane.send("y")
         pane.wait_for("Copied: " + visible, timeout=3)
         pane.send("d")
-        frame = pane.wait_for("Delete permanently?")
+        frame = pane.wait_for("Directories and their contents will be removed.")
         detail = frame.split("Delete permanently?", 1)[1].splitlines()[1]
         assert visible in detail
         pane.send("Enter", "r")
-        frame = pane.wait_for("Rename to")
+        frame = pane.wait_for("Continue")
         assert visible in frame.split("Rename to", 1)[1].splitlines()[3]
         pane.send("End", "Z", "Enter")
-        pane.wait_for(visible + "Z")
+        # The input already shows the new name before Enter submits the rename.
+        pane.wait_for(visible + "Z", without="Continue")
         assert (root / (name + "Z")).is_symlink()
     finally:
         pane.close()
