@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const NAVIGATION_PAINT_GRACE: Duration = Duration::from_millis(16);
 const PREVIEW_GRACE: Duration = Duration::from_millis(150);
 
 pub enum Effect {
@@ -114,6 +115,7 @@ pub struct Controller {
     list_rev: u64,
     list_worker: Option<(u64, Receiver<Reply>)>,
     list_queued: Option<ListRequest>,
+    navigation_paint_after: Option<Instant>,
     preview_rev: u64,
     preview_worker: Option<(u64, Receiver<Reply>)>,
     preview_queued: Option<(u64, PathBuf)>,
@@ -165,6 +167,7 @@ impl Controller {
             list_rev: 0,
             list_worker: None,
             list_queued: None,
+            navigation_paint_after: None,
             preview_rev: 0,
             preview_worker: None,
             preview_queued: None,
@@ -311,6 +314,12 @@ impl Controller {
                 self.spawn_list(request)
             }
         }
+        if self
+            .navigation_paint_after
+            .is_some_and(|after| self.list_worker.is_none() || now >= after)
+        {
+            self.navigation_paint_after = None;
+        }
         if let Some((rev, rx)) = self.preview_worker.take() {
             match rx.try_recv() {
                 Ok(reply) => {
@@ -367,7 +376,7 @@ impl Controller {
         }
     }
     pub fn needs_redraw(&self) -> bool {
-        self.redraw || self.breadcrumb_changed
+        self.navigation_paint_after.is_none() && (self.redraw || self.breadcrumb_changed)
     }
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
         let size = frame.area();
@@ -391,6 +400,7 @@ impl Controller {
         self.expires
             .into_iter()
             .chain(self.previous_preview_until)
+            .chain(self.navigation_paint_after)
             .map(|deadline| deadline.saturating_duration_since(now))
             .chain(workers_pending.then_some(Duration::from_millis(4)))
             .min()
@@ -696,6 +706,10 @@ impl Controller {
         match directory {
             Ok(directory) => {
                 let selected = select.map(|name| directory.physical().join(name));
+                // Keep the last frame on screen briefly. load() still replaces
+                // the active listing immediately, so input cannot use old entries.
+                self.navigation_paint_after
+                    .get_or_insert_with(|| Instant::now() + NAVIGATION_PAINT_GRACE);
                 self.load(directory, selected);
             }
             Err(e) => self.notify(e.to_string(), Severity::Error),
