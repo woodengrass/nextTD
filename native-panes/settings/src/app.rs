@@ -91,6 +91,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> anyhow::Result<Self> {
+        let manager = Manager::load()?;
         let (tx, rx) = mpsc::channel();
         let mut protected = BTreeSet::from([
             "settings".to_owned(),
@@ -105,7 +106,7 @@ impl App {
         }
         let protection_valid = error.is_none();
         let mut app = Self {
-            root: Manager::load()?.root,
+            root: manager.root.clone(),
             appearance: None,
             editor: None,
             plugins: Vec::new(),
@@ -125,11 +126,17 @@ impl App {
             tx,
             rx,
         };
-        app.refresh();
+        app.refresh_preferences();
+        app.refresh_plugins(Ok(manager));
         Ok(app)
     }
 
     pub fn refresh(&mut self) {
+        self.refresh_preferences();
+        self.refresh_plugins(Manager::load());
+    }
+
+    pub fn refresh_preferences(&mut self) {
         match preferences::appearance(&self.root) {
             Ok(value) => self.appearance = Some(value),
             Err(e) => {
@@ -144,7 +151,10 @@ impl App {
                 self.feedback = format!("{e:#}. Repair the file to change editor.");
             }
         }
-        match Manager::load().and_then(|manager| {
+    }
+
+    fn refresh_plugins(&mut self, manager: anyhow::Result<Manager>) {
+        match manager.and_then(|manager| {
             let state = manager.state()?;
             let mut ids: BTreeSet<_> = manager.manifests.keys().cloned().collect();
             ids.extend(state.installed.iter().cloned());
@@ -392,7 +402,8 @@ impl App {
         });
     }
 
-    pub fn poll(&mut self, back: &mut Option<crate::back::Back>) {
+    pub fn poll(&mut self, back: &mut Option<crate::back::Back>) -> bool {
+        let mut redraw = false;
         if let Some(command) = back {
             match command.finished() {
                 Ok(false) => {}
@@ -400,6 +411,7 @@ impl App {
                 Err(error) => {
                     self.feedback = format!("Cannot return to origin: {error}");
                     *back = None;
+                    redraw = true;
                 }
             }
         }
@@ -410,7 +422,8 @@ impl App {
                         match crate::back::Back::start() {
                             Ok(command) => *back = Some(command),
                             Err(error) => {
-                                self.feedback = format!("Cannot return to origin: {error}")
+                                self.feedback = format!("Cannot return to origin: {error}");
+                                redraw = true;
                             }
                         }
                     }
@@ -421,12 +434,14 @@ impl App {
                         text,
                         reply,
                         yes: false,
-                    })
+                    });
+                    redraw = true;
                 }
                 Message::Changed(action, id, affected) => {
                     self.busy = false;
                     self.feedback = "Affected plugins changed. Review the new list.".into();
                     self.show_preview(action, id, affected);
+                    redraw = true;
                 }
                 Message::Done(result) => {
                     self.busy = false;
@@ -436,9 +451,11 @@ impl App {
                         Ok(text) => text,
                         Err(error) => format!("Operation failed: {error}"),
                     };
+                    redraw = true;
                 }
             }
         }
+        redraw
     }
 
     pub fn back(&mut self) {

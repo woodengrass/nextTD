@@ -42,19 +42,25 @@ fn main() -> anyhow::Result<()> {
             }
         });
         let mut back = None;
+        let mut targets = ui::Targets(Vec::new());
+        let mut redraw = true;
         while !stopping.load(Ordering::Relaxed) && !input_closed.load(Ordering::Acquire) {
             if terminal::hung_up()? {
                 break;
             }
-            app.poll(&mut back);
-            let mut targets = ui::Targets(Vec::new());
-            screen.draw(|frame| targets = ui::draw(frame, &mut app))?;
+            redraw |= app.poll(&mut back);
+            if redraw {
+                screen.draw(|frame| targets = ui::draw(frame, &mut app))?;
+                redraw = false;
+            }
+            // Keep checking for hangup even if the decoder is stuck in read().
+            // The timeout also services worker replies and Back completion.
             match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(event) => {
-                    if input::handle(&mut app, event?, &targets) {
-                        break;
-                    }
-                }
+                Ok(event) => match input::handle(&mut app, event?, &targets) {
+                    input::Outcome::Ignored => {}
+                    input::Outcome::Redraw => redraw = true,
+                    input::Outcome::Quit => break,
+                },
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }

@@ -35,7 +35,7 @@ fn cycle(app: &mut App, reverse: bool) {
     app.focus = order[(index + if reverse { order.len() - 1 } else { 1 }) % order.len()];
     app.general_follow_focus = true;
     if matches!(app.focus, Focus::Provider | Focus::Style | Focus::Editor) {
-        app.refresh();
+        app.refresh_preferences();
     }
 }
 fn activate(app: &mut App, focus: Focus) {
@@ -48,14 +48,14 @@ fn activate(app: &mut App, focus: Focus) {
             app.general_follow_focus = true;
             app.feedback_top = 0;
             app.feedback = "Icons: restart. Editor: next file open.".into();
-            app.refresh();
+            app.refresh_preferences();
         }
         Focus::Plugins => {
             app.section = Section::Plugins;
             app.focus = Focus::List;
             app.feedback_top = 0;
             app.feedback = "Changes apply after restarting the desktop.".into();
-            app.refresh();
+            app.refresh_preferences();
         }
         Focus::Provider | Focus::Style | Focus::Editor => {
             app.general_follow_focus = true;
@@ -106,22 +106,29 @@ fn confirm(app: &mut App, yes: bool) {
         }
     }
 }
-pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
+pub enum Outcome {
+    Ignored,
+    Redraw,
+    Quit,
+}
+
+pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
     match event {
         Event::FocusGained => {
             app.refresh();
         }
+        Event::Resize(..) => {}
         Event::Key(key) if key.kind == KeyEventKind::Press => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
                 if app.busy {
                     app.feedback =
                         "Plugin operation in progress. Finish or cancel it before quitting.".into();
-                    return false;
+                    return Outcome::Redraw;
                 }
                 if app.dialog.is_some() {
                     confirm(app, false);
                 }
-                return true;
+                return Outcome::Quit;
             }
             if let Some(dialog) = &mut app.dialog {
                 match key.code {
@@ -134,9 +141,11 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                         confirm(app, yes);
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
-                        if let Dialog::Confirm { yes, .. } | Dialog::Consent { yes, .. } = dialog {
-                            *yes = !*yes;
-                        }
+                        let (Dialog::Confirm { yes, .. } | Dialog::Consent { yes, .. }) = dialog
+                        else {
+                            return Outcome::Ignored;
+                        };
+                        *yes = !*yes;
                     }
                     KeyCode::Up => match dialog {
                         Dialog::Choice { index, .. } => *index = index.saturating_sub(1),
@@ -153,9 +162,9 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                         }
                         _ => app.feedback_top = app.feedback_top.saturating_add(1),
                     },
-                    _ => {}
+                    _ => return Outcome::Ignored,
                 }
-                return false;
+                return Outcome::Redraw;
             }
             match key.code {
                 KeyCode::Esc => app.back(),
@@ -167,6 +176,8 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                         app.row = app.row.saturating_sub(1);
                     } else if app.focus == Focus::Feedback {
                         app.feedback_top = app.feedback_top.saturating_sub(1);
+                    } else {
+                        return Outcome::Ignored;
                     }
                 }
                 KeyCode::Down => {
@@ -174,6 +185,8 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                         app.row = (app.row + 1).min(app.plugins.len().saturating_sub(1));
                     } else if app.focus == Focus::Feedback {
                         app.feedback_top = app.feedback_top.saturating_add(1);
+                    } else {
+                        return Outcome::Ignored;
                     }
                 }
                 KeyCode::Char('i') if app.section == Section::Plugins => {
@@ -188,7 +201,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                 KeyCode::Char('u') if app.section == Section::Plugins => {
                     app.request(Action::Uninstall)
                 }
-                _ => {}
+                _ => return Outcome::Ignored,
             }
         }
         Event::Mouse(mouse) => match mouse.kind {
@@ -204,7 +217,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                             }
                             Hit::Cancel => confirm(app, false),
                             Hit::Confirm => confirm(app, true),
-                            _ => {}
+                            _ => return Outcome::Ignored,
                         }
                     } else {
                         match hit {
@@ -213,9 +226,11 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                                 app.row = row;
                                 app.focus = Focus::List;
                             }
-                            _ => {}
+                            _ => return Outcome::Ignored,
                         }
                     }
+                } else {
+                    return Outcome::Ignored;
                 }
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -241,9 +256,9 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> bool {
                     app.general_top = app.general_top.saturating_add_signed(isize::from(step));
                 }
             }
-            _ => {}
+            _ => return Outcome::Ignored,
         },
-        _ => {}
+        _ => return Outcome::Ignored,
     }
-    false
+    Outcome::Redraw
 }
