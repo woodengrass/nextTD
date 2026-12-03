@@ -149,7 +149,7 @@ def test_core_quits_with_ctrl_q_as_soon_as_kitty_mode_is_enabled(
                 # Respond directly to the terminal mode request, before waiting for a rendered frame.
                 expect_output(b"\x1b[>5u")
                 os.write(master, ZHUYIN_CTRL_Q)
-                expect_output(b"Bye from Zellij!")
+                expect_output(b"Bye from tdnext!")
                 assert desktop.wait(timeout=5) == 0
             finally:
                 if desktop.poll() is None:

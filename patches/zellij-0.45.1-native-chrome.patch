@@ -1,5 +1,5 @@
 diff --git a/zellij-client/src/lib.rs b/zellij-client/src/lib.rs
-index ef41e96..9ca32ef 100644
+index ef41e96..fcaeb94 100644
 --- a/zellij-client/src/lib.rs
 +++ b/zellij-client/src/lib.rs
 @@ -56,6 +56,8 @@ const DISABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004l";
@@ -11,6 +11,15 @@ index ef41e96..9ca32ef 100644
  const EXIT_KITTY_KEYBOARD_MODE: &str = "\u{1b}[<1u";
  const CLEAR_CLIENT_TERMINAL_ATTRIBUTES: &str = "\u{1b}[?1l\u{1b}=\u{1b}[r\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1005l\u{1b}[?1006l\u{1b}[?12l";
  /// Subscribe to host color-palette theme notifications (CSI 2031). Hosts
+@@ -920,7 +922,7 @@ pub fn start_remote_client(
+         let _ = stdout.flush();
+     }
+
+-    let exit_msg = String::from("Bye from Zellij!");
++    let exit_msg = ExitReason::Normal.to_string();
+
+     if reconnect_to_session.is_none() {
+         reset_controlling_terminal_state(exit_msg, 0);
 @@ -975,9 +977,12 @@ pub fn start_client(
              .write_all(CLEAR_CLIENT_TERMINAL_ATTRIBUTES.as_bytes())
              .unwrap();
@@ -27,6 +36,19 @@ index ef41e96..9ca32ef 100644
          }
          // Subscribe to host CSI 2031 theme notifications and query the
          // current mode. Sent right after CLEAR_CLIENT_TERMINAL_ATTRIBUTES
+diff --git a/zellij-utils/src/ipc.rs b/zellij-utils/src/ipc.rs
+index ee07fa2..c55d3bc 100644
+--- a/zellij-utils/src/ipc.rs
++++ b/zellij-utils/src/ipc.rs
+@@ -320,7 +320,7 @@ pub enum ExitReason {
+ impl Display for ExitReason {
+     fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
+         match self {
+-            Self::Normal => write!(f, "Bye from Zellij!"),
++            Self::Normal => write!(f, "Bye from tdnext!"),
+             Self::NormalDetached => write!(f, "Session detached"),
+             Self::ForceDetached => write!(
+                 f,
 diff --git a/zellij-utils/src/data.rs b/zellij-utils/src/data.rs
 index b3c84bd..8151410 100644
 --- a/zellij-utils/src/data.rs
