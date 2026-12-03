@@ -1475,6 +1475,52 @@ mod controller_tests {
         assert!(!frame.contains("previous body"), "{frame}");
     }
 
+    fn open_through_alias() -> (tempfile::TempDir, Controller) {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let physical = tmp.path().join("physical");
+        std::fs::create_dir(&physical).unwrap();
+        std::fs::write(physical.join("a.txt"), "previous body").unwrap();
+        std::fs::write(physical.join("b.txt"), "replacement body").unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(physical, &alias).unwrap();
+        let mut c = Controller::open(alias, None).unwrap();
+        settle(&mut c);
+        (tmp, c)
+    }
+
+    #[test]
+    fn quit_does_not_wait_for_breadcrumb_metadata() {
+        let (_tmp, mut c) = open_through_alias();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+
+        data::FORBID_BREADCRUMB_LOOKUP.set(true);
+        let effect = c.handle(key(K::Char('q'), M::CONTROL), 80, 24);
+        assert!(matches!(effect, Effect::Quit));
+    }
+
+    #[test]
+    fn preview_deadline_does_not_wait_for_breadcrumb_metadata() {
+        let (_tmp, mut c) = open_through_alias();
+        let (_hold, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        let deadline = c.previous_preview_until.unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+
+        data::FORBID_BREADCRUMB_LOOKUP.set(true);
+        c.handle(key(K::Char('z'), M::empty()), 80, 24);
+        c.poll_at(deadline);
+        assert!(c.needs_redraw());
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("Loading preview: b.txt"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
     #[test]
     fn late_preview_cannot_replace_newer_selection() {
         let tmp = test_dir(&[("a.txt", "old"), ("b.txt", "middle"), ("c.txt", "new")]);

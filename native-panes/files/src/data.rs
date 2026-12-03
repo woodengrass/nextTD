@@ -23,6 +23,14 @@ pub struct Directory {
     physical: PathBuf,
     logical: PathBuf,
 }
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FORBID_BREADCRUMB_LOOKUP: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
+}
+
 impl Directory {
     pub fn open(target: &Path, logical: Option<PathBuf>) -> io::Result<Self> {
         let physical = target.canonicalize()?;
@@ -77,6 +85,10 @@ impl Directory {
         if self.logical == self.physical {
             return self.physical();
         }
+        #[cfg(test)]
+        FORBID_BREADCRUMB_LOOKUP.with(|forbidden| {
+            assert!(!forbidden.get(), "breadcrumb lookup on the UI thread");
+        });
         // Follow the logical spelling, without following a final link on the
         // physical side. Redraws can happen without refreshing the listing.
         if fs::metadata(&self.logical).is_ok_and(|logical| {
