@@ -14,6 +14,9 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+
+const PREVIEW_GRACE: Duration = Duration::from_millis(150);
+
 pub enum Effect {
     None,
     Quit,
@@ -114,6 +117,7 @@ pub struct Controller {
     preview_rev: u64,
     preview_worker: Option<(u64, Receiver<Reply>)>,
     preview_queued: Option<(u64, PathBuf)>,
+    previous_preview_until: Option<Instant>,
     drag: Option<u16>,
     expires: Option<Instant>,
     redraw: bool,
@@ -159,6 +163,7 @@ impl Controller {
             preview_rev: 0,
             preview_worker: None,
             preview_queued: None,
+            previous_preview_until: None,
             drag: None,
             expires: None,
             redraw: true,
@@ -200,7 +205,10 @@ impl Controller {
         });
     }
     pub fn poll(&mut self) {
-        if self.expires.is_some_and(|t| Instant::now() >= t) {
+        self.poll_at(Instant::now());
+    }
+    fn poll_at(&mut self, now: Instant) {
+        if self.expires.is_some_and(|t| now >= t) {
             self.expires = None;
             self.redraw |= self.ui.toast.take().is_some();
         }
@@ -263,6 +271,7 @@ impl Controller {
                         match reply {
                             Reply::Preview(p, path) => {
                                 if Some(&path) == self.selected().as_ref() {
+                                    self.clear_preview();
                                     self.ui.preview = Some(p);
                                     self.redraw = true;
                                 }
@@ -276,6 +285,7 @@ impl Controller {
                 }
                 Err(_) => {
                     if rev == self.preview_rev {
+                        self.clear_preview();
                         self.notify("Cannot preview file", Severity::Error)
                     }
                 }
@@ -285,6 +295,13 @@ impl Controller {
             {
                 self.spawn_preview(r, p)
             }
+        }
+        if self
+            .previous_preview_until
+            .is_some_and(|until| now >= until)
+        {
+            self.clear_preview();
+            self.redraw = true;
         }
         if let Some(rx) = self.mutation.take() {
             match rx.try_recv() {
@@ -309,12 +326,15 @@ impl Controller {
         self.redraw = false;
     }
     pub fn timeout(&self) -> Option<Duration> {
-        if self.list_worker.is_some() || self.preview_worker.is_some() || self.mutation.is_some() {
-            Some(Duration::from_millis(4))
-        } else {
-            self.expires
-                .map(|t| t.saturating_duration_since(Instant::now()))
-        }
+        let workers_pending =
+            self.list_worker.is_some() || self.preview_worker.is_some() || self.mutation.is_some();
+        let now = Instant::now();
+        self.expires
+            .into_iter()
+            .chain(self.previous_preview_until)
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .chain(workers_pending.then_some(Duration::from_millis(4)))
+            .min()
     }
     fn notify(&mut self, s: impl Into<String>, severity: Severity) {
         let toast = Some((data::message(&s.into()), severity));
@@ -343,7 +363,7 @@ impl Controller {
         self.drag = None;
         self.ui.loading = true;
         self.ui.listing = Listing::empty(directory.clone());
-        self.ui.preview = None;
+        self.clear_preview();
         self.ui.top = 0;
         self.ui.row = 0;
         self.ui.neighbour_top = 0;
@@ -473,13 +493,24 @@ impl Controller {
         self.reload(self.selected());
     }
     fn preview(&mut self) {
-        self.ui.preview = None;
-        self.ui.preview_x = 0;
-        self.ui.preview_y = 0;
         self.invalidate_preview();
         if self.preview_visible() {
+            if self.ui.preview.is_some() {
+                // Further selection changes must not extend the time the
+                // displayed preview can belong to a different file.
+                self.previous_preview_until
+                    .get_or_insert_with(|| Instant::now() + PREVIEW_GRACE);
+            }
             self.request_preview();
+        } else {
+            self.clear_preview();
         }
+    }
+    fn clear_preview(&mut self) {
+        self.ui.preview = None;
+        self.previous_preview_until = None;
+        self.ui.preview_x = 0;
+        self.ui.preview_y = 0;
     }
     fn invalidate_preview(&mut self) {
         self.preview_rev += 1;
@@ -497,6 +528,9 @@ impl Controller {
         let visible = self.preview_visible();
         if was_visible && !visible {
             self.invalidate_preview();
+            if self.previous_preview_until.is_some() {
+                self.clear_preview();
+            }
         } else if visible && !was_visible && self.ui.preview.is_none() {
             self.request_preview();
         }
@@ -1377,11 +1411,7 @@ mod controller_tests {
 
     #[test]
     fn selection_keeps_previous_preview_until_replacement() {
-        let tmp = test_dir(&[
-            ("a.txt", "previous body"),
-            ("b.txt", "middle"),
-            ("c.txt", "latest body"),
-        ]);
+        let tmp = test_dir(&[("a.txt", "previous body"), ("b.txt", "replacement body")]);
         let mut c = Controller::new(tmp.path().to_path_buf());
         settle(&mut c);
 
@@ -1397,11 +1427,41 @@ mod controller_tests {
         assert!(frame.contains("previous body"), "{frame}");
         assert!(!frame.contains("Loading preview"), "{frame}");
 
+        let deadline = c.previous_preview_until.unwrap();
         drop(tx);
         settle(&mut c);
+        c.poll_at(deadline);
         terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
         let frame = terminal.backend().to_string();
-        assert!(frame.contains("middle"), "{frame}");
+        assert!(frame.contains("replacement body"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
+    #[test]
+    fn slow_preview_shows_latest_loading_message_at_first_selection_deadline() {
+        let tmp = test_dir(&[
+            ("a.txt", "previous body"),
+            ("b.txt", "middle"),
+            ("c.txt", "latest"),
+        ]);
+        let mut c = Controller::new(tmp.path().to_path_buf());
+        settle(&mut c);
+        let (_hold, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        let deadline = c.previous_preview_until.unwrap();
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        c.finish_redraw();
+
+        c.poll_at(deadline - Duration::from_nanos(1));
+        assert!(!c.needs_redraw(), "a pending preview must not repaint");
+        c.poll_at(deadline);
+        assert!(c.needs_redraw(), "the deadline must repaint without input");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("Loading preview: c.txt"), "{frame}");
         assert!(!frame.contains("previous body"), "{frame}");
     }
 
