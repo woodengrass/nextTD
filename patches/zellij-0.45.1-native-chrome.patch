@@ -142,12 +142,11 @@ index 15ed027..3c4cdee 100644
      let opts = CliArgs::parse();
 diff --git a/zellij-server/src/desktop_chrome.rs b/zellij-server/src/desktop_chrome.rs
 new file mode 100644
-index 0000000..90fe4b1
+index 0000000..5a80957
 --- /dev/null
 +++ b/zellij-server/src/desktop_chrome.rs
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,341 @@
 +use serde::Deserialize;
-+use std::collections::HashSet;
 +use std::path::Path;
 +use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::OnceLock;
@@ -177,13 +176,26 @@ index 0000000..90fe4b1
 +#[derive(Debug, Clone)]
 +pub(crate) struct DesktopChrome {
 +    pub items: Vec<ChromeItem>,
++    linux_console: bool,
 +}
 +
 +impl DesktopChrome {
 +    pub fn load(path: &Path) -> anyhow::Result<Self> {
 +        let file = std::fs::File::open(path)?;
 +        let items = serde_json::from_reader(file)?;
-+        Ok(Self { items })
++        // The server inherits TERM when it starts; attaching clients do not change it.
++        let linux_console =
++            std::env::var_os("TERM").as_deref() == Some(std::ffi::OsStr::new("linux"));
++        Ok(Self {
++            items,
++            linux_console,
++        })
++    }
++
++    fn sidebar_items(&self) -> impl Iterator<Item = &ChromeItem> {
++        self.items
++            .iter()
++            .filter(|item| matches!(item.placement, Placement::Sidebar))
 +    }
 +}
 +
@@ -205,7 +217,11 @@ index 0000000..90fe4b1
 +    if current().is_none() {
 +        return size.into();
 +    }
-+    let width = if COLLAPSED.load(Ordering::Relaxed) { 10 } else { 22 };
++    chrome_viewport(size, COLLAPSED.load(Ordering::Relaxed))
++}
++
++fn chrome_viewport(size: Size, collapsed: bool) -> Viewport {
++    let width = if collapsed { 10 } else { 22 };
 +    let x = width.min(size.cols.saturating_sub(1));
 +    let y = if size.rows >= 6 { 2 } else { usize::from(size.rows >= 3) };
 +    let bottom = if size.rows >= 5 { 3 } else if size.rows >= 4 { 2 } else { usize::from(size.rows >= 3) };
@@ -255,14 +271,97 @@ index 0000000..90fe4b1
 +    }
 +}
 +
++#[derive(Default)]
++pub(crate) struct ChromeRenderCache {
++    frame: Option<ChromeFrame>,
++}
++
++struct ChromeFrame {
++    size: Size,
++    collapsed: bool,
++    active_tab: String,
++    sidebar_tab: String,
++    available: Vec<bool>,
++    segments: Vec<String>,
++}
++
++impl ChromeRenderCache {
++    pub(crate) fn update(
++        &mut self,
++        chrome: &DesktopChrome,
++        size: Size,
++        active_tab: &str,
++        sidebar_tab: &str,
++        tab_is_live: impl Fn(&str) -> bool,
++        host_cleared: bool,
++    ) -> Option<String> {
++        let collapsed = COLLAPSED.load(Ordering::Relaxed);
++        let availability = || chrome.sidebar_items().map(|item| tab_is_live(&item.tab_name));
++        let previous = self.frame.as_ref();
++        if let Some(frame) = previous {
++            // Compare actual availability so tab renames and closes need no invalidation hooks.
++            if frame.size == size
++                && frame.collapsed == collapsed
++                && frame.active_tab == active_tab
++                && frame.sidebar_tab == sidebar_tab
++                && frame.available.iter().copied().eq(availability())
++            {
++                return if host_cleared {
++                    changed_instructions(&frame.segments, &[])
++                } else {
++                    None
++                };
++            }
++        }
++
++        let available: Vec<_> = availability().collect();
++        let segments = chrome.render(size, collapsed, active_tab, sidebar_tab, &available);
++        let previous_segments = previous
++            .filter(|frame| !host_cleared && frame.size == size)
++            .map_or(&[][..], |frame| frame.segments.as_slice());
++        let instructions = changed_instructions(&segments, previous_segments);
++        self.frame = Some(ChromeFrame {
++            size,
++            collapsed,
++            active_tab: active_tab.to_owned(),
++            sidebar_tab: sidebar_tab.to_owned(),
++            available,
++            segments,
++        });
++        instructions
++    }
++}
++
++fn changed_instructions(segments: &[String], previous: &[String]) -> Option<String> {
++    let mut changed = segments
++        .iter()
++        .enumerate()
++        .filter(|(index, segment)| previous.get(*index) != Some(*segment));
++    let (_, first) = changed.next()?;
++    let mut instructions = String::from("\x1b7\x1b[0m");
++    instructions.push_str(first);
++    for (_, segment) in changed {
++        instructions.push_str(segment);
++    }
++    instructions.push_str("\x1b8");
++    Some(instructions)
++}
++
 +impl DesktopChrome {
-+    pub fn render(&self, size: Size, active_tab: &str, sidebar_tab: &str, live_tabs: &HashSet<&str>) -> Vec<String> {
-+        let viewport = content_viewport(size);
++    fn render(
++        &self,
++        size: Size,
++        collapsed: bool,
++        active_tab: &str,
++        sidebar_tab: &str,
++        available: &[bool],
++    ) -> Vec<String> {
++        let viewport = chrome_viewport(size, collapsed);
 +        if size.rows == 0 || size.cols == 0 { return Vec::new(); }
 +        let (surface, raised, selected_bg, selected_fg, separator_color, foreground, muted, toggle_bg) =
 +            ("\x1b[40m", "\x1b[40m", "\x1b[46m", "\x1b[97m", "\x1b[38;2;128;128;128m", "\x1b[97m", "\x1b[37m",
 +                // The Linux console maps dark gray backgrounds to black.
-+                if std::env::var_os("TERM").as_deref() == Some(std::ffi::OsStr::new("linux")) {
++                if self.linux_console {
 +                    "\x1b[44m"
 +                } else {
 +                    "\x1b[48;5;236m"
@@ -292,13 +391,13 @@ index 0000000..90fe4b1
 +            let junction = if viewport.x > 0 { "┬" } else { "" };
 +            output.push(format!("\x1b[2;1H\x1b[49m{separator_color}{}{junction}{}\x1b[0m", "─".repeat(left), "─".repeat(size.cols.saturating_sub(viewport.x))));
 +        }
-+        let collapsed = COLLAPSED.load(Ordering::Relaxed);
-+        let rail = RailGeometry::new(size, viewport, self.items.iter().filter(|item| matches!(item.placement, Placement::Sidebar)).count(), collapsed);
++        let rail = RailGeometry::new(size, viewport, available.len(), collapsed);
 +        for row in viewport.y..size.rows {
 +            if viewport.x == 0 { break; }
 +            let offset = row - viewport.y;
-+            let item = rail.tile_index(row).and_then(|index| self.items.iter().filter(|item| matches!(item.placement, Placement::Sidebar)).nth(index));
-+            let available = item.is_some_and(|item| live_tabs.contains(item.tab_name.as_str()));
++            let tile_index = rail.tile_index(row);
++            let item = tile_index.and_then(|index| self.sidebar_items().nth(index));
++            let available = tile_index.is_some_and(|index| available[index]);
 +            let selected = available && item.is_some_and(|item| item.tab_name == sidebar_tab);
 +            let toggle = rail.toggle.contains(&row);
 +            let text = if row == rail.toggle.start {
@@ -343,7 +442,7 @@ index 0000000..90fe4b1
 +            if bottom > 1 {
 +                let mut hints = String::from("Global: Ctrl+q quit Ctrl+p panes");
 +                if self.items.iter().any(|item| matches!(item.placement, Placement::Header)) { hints.push_str(" Alt+o header"); }
-+                let count = self.items.iter().filter(|item| matches!(item.placement, Placement::Sidebar)).count().min(9);
++                let count = available.len().min(9);
 +                if count == 1 { hints.push_str(" Alt+1 view"); }
 +                else if count > 1 { hints.push_str(&format!(" Alt+1..{count} views")); }
 +                let hint_width = viewport.cols.saturating_sub(2);
@@ -354,8 +453,15 @@ index 0000000..90fe4b1
 +        output
 +    }
 +
-+    pub fn click(&self, size: Size, row: usize, col: usize, live_tabs: &HashSet<&str>) -> Click<'_> {
-+        let viewport = content_viewport(size);
++    pub fn hit_test(&self, size: Size, row: usize, col: usize, left_press: bool) -> Click<'_> {
++        let collapsed = COLLAPSED.load(Ordering::Relaxed);
++        let viewport = chrome_viewport(size, collapsed);
++        if col >= viewport.x && row >= viewport.y && row < viewport.y + viewport.rows {
++            return Click::Content;
++        }
++        if !left_press {
++            return Click::Chrome;
++        }
 +        if viewport.y > 0 && row == 0 {
 +            let header_width: usize = self.items.iter().filter(|item| matches!(item.placement, Placement::Header))
 +                .enumerate().map(|(index, item)| UnicodeWidthStr::width(format!(" {}{} ", item.name, if index == 0 { " [Alt+o]" } else { "" }).as_str()) + 2).sum();
@@ -370,16 +476,15 @@ index 0000000..90fe4b1
 +        }
 +        if col < viewport.x && row >= viewport.y {
 +            if col == viewport.x - 1 { return Click::Chrome; }
-+            let rail = RailGeometry::new(size, viewport, self.items.iter().filter(|item| matches!(item.placement, Placement::Sidebar)).count(), COLLAPSED.load(Ordering::Relaxed));
++            let rail = RailGeometry::new(size, viewport, self.sidebar_items().count(), collapsed);
 +            if rail.toggle.contains(&row) { return Click::Toggle; }
 +            if let Some(index) = rail.tile_index(row) {
-+                return self.items.iter().filter(|item| matches!(item.placement, Placement::Sidebar))
-+                    .nth(index).filter(|item| live_tabs.contains(item.tab_name.as_str()))
++                return self.sidebar_items().nth(index)
 +                    .map(|item| Click::Sidebar(item.tab_name.as_str())).unwrap_or(Click::Chrome);
 +            }
 +            return Click::Chrome;
 +        }
-+        if row < viewport.y || row >= viewport.y + viewport.rows { Click::Chrome } else { Click::Content }
++        Click::Chrome
 +    }
 +}
 diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
@@ -739,7 +844,7 @@ index e533b31..e2d6358 100644
  }
  
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
-index 5f87cd1..ce1dcd5 100644
+index 5f87cd1..fd57dad 100644
 --- a/zellij-server/src/screen.rs
 +++ b/zellij-server/src/screen.rs
 @@ -624,6 +624,7 @@ pub enum ScreenInstruction {
@@ -762,7 +867,7 @@ index 5f87cd1..ce1dcd5 100644
      kitty_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
      sixel_host_capabilities: Rc<RefCell<HashMap<ClientId, bool>>>,
      client_kitty_host_state: Rc<RefCell<HashMap<ClientId, HostKittyState>>>,
-+    client_chrome: HashMap<ClientId, (Size, Vec<String>)>,
++    client_chrome: HashMap<ClientId, crate::desktop_chrome::ChromeRenderCache>,
      terminal_emulator_colors: Rc<RefCell<Palette>>,
      terminal_emulator_color_codes: Rc<RefCell<HashMap<usize, String>>>,
      connected_clients: Rc<RefCell<HashMap<ClientId, bool>>>, // bool -> is_web_client
@@ -785,14 +890,13 @@ index 5f87cd1..ce1dcd5 100644
                      self.log_and_report_session_state()
                          .with_context(err_context)?;
                      for (affected_client_id, old_pane_id) in old_focused_panes {
-@@ -4358,6 +4366,36 @@ impl Screen {
+@@ -4358,6 +4366,32 @@ impl Screen {
                  }
              }
  
 +            // Inspect the actual host erase after tab rendering, then paint before
 +            // the tab's cursor instructions. Save/restore also covers chrome-only frames.
 +            if let Some(chrome) = crate::desktop_chrome::current() {
-+                let live_tabs = self.tabs.values().map(|tab| tab.name.as_str()).collect();
 +                for (client_id, tab_id) in &self.active_tab_ids {
 +                    if self.watcher_clients.contains_key(client_id) { continue; }
 +                    if let Some(tab) = self.tabs.get(tab_id) {
@@ -801,20 +905,17 @@ index 5f87cd1..ce1dcd5 100644
 +                            .filter(|origin| origin.destination_id == *tab_id)
 +                            .and_then(|origin| self.tabs.get(&origin.tab_id))
 +                            .map(|origin| origin.name.as_str()).unwrap_or(&tab.name);
-+                        let rendered = chrome.render(size, &tab.name, sidebar_tab, &live_tabs);
-+                        let previous = self.client_chrome.get(client_id);
-+                        let full = output.host_display_was_cleared(*client_id)
-+                            || previous.is_none_or(|(old_size, _)| *old_size != size);
-+                        let mut changed = String::new();
-+                        for (index, segment) in rendered.iter().enumerate() {
-+                            if full || previous.and_then(|(_, segments)| segments.get(index)) != Some(segment) {
-+                                changed.push_str(segment);
-+                            }
++                        let instructions = self.client_chrome.entry(*client_id).or_default().update(
++                            chrome,
++                            size,
++                            &tab.name,
++                            sidebar_tab,
++                            |name| self.tabs.values().any(|tab| tab.name == name),
++                            output.host_display_was_cleared(*client_id),
++                        );
++                        if let Some(instructions) = instructions {
++                            output.prepend_post_vte_instruction_to_client(*client_id, instructions);
 +                        }
-+                        if !changed.is_empty() {
-+                            output.prepend_post_vte_instruction_to_client(*client_id, format!("\x1b7\x1b[0m{changed}\x1b8"));
-+                        }
-+                        self.client_chrome.insert(*client_id, (size, rendered));
 +                    }
 +                }
 +            }
@@ -822,7 +923,7 @@ index 5f87cd1..ce1dcd5 100644
              let pane_render_report = output.drain_pane_render_report();
  
              // Subscriber delivery — gated behind is_empty() for zero overhead
-@@ -5219,6 +5257,7 @@ impl Screen {
+@@ -5219,6 +5253,7 @@ impl Screen {
          };
  
          self.active_tab_ids.insert(client_id, tab_index);
@@ -830,7 +931,7 @@ index 5f87cd1..ce1dcd5 100644
          self.client_kitty_host_state.borrow_mut().remove(&client_id);
          self.connected_clients
              .borrow_mut()
-@@ -5337,6 +5376,7 @@ impl Screen {
+@@ -5337,6 +5372,7 @@ impl Screen {
              self.detached_navigation_origin = removed_origin;
          }
          self.connected_clients.borrow_mut().remove(&client_id);
@@ -838,7 +939,7 @@ index 5f87cd1..ce1dcd5 100644
          self.client_kitty_host_state.borrow_mut().remove(&client_id);
          let removed_kitty_capability = self
              .kitty_host_capabilities
-@@ -7430,7 +7470,37 @@ impl Screen {
+@@ -7430,7 +7466,36 @@ impl Screen {
              }
          }
      }
@@ -856,19 +957,18 @@ index 5f87cd1..ce1dcd5 100644
      pub fn handle_mouse_event(&mut self, event: MouseEvent, client_id: ClientId) {
 +        if let (Some(chrome), Ok(row)) = (crate::desktop_chrome::current(), usize::try_from(event.position.line())) {
 +            let size = self.size_for_client(Some(client_id));
-+            let live_tabs = self.tabs.values().map(|tab| tab.name.as_str()).collect();
-+            match chrome.click(size, row, event.position.column(), &live_tabs) {
-+                crate::desktop_chrome::Click::Content => {},
++            let left_press = event.event_type == MouseEventType::Press && event.left;
++            use crate::desktop_chrome::Click;
++            match chrome.hit_test(size, row, event.position.column(), left_press) {
++                Click::Content => {},
 +                click => {
-+                    if event.event_type == MouseEventType::Press && event.left {
-+                        let result = match click {
-+                            crate::desktop_chrome::Click::Toggle => self.toggle_desktop_chrome(),
-+                            crate::desktop_chrome::Click::Sidebar(name) => self.go_to_tab_name(name.to_owned(), client_id).map(|_| ()),
-+                            crate::desktop_chrome::Click::Header(name) => self.open_tab_with_return(name, client_id),
-+                            crate::desktop_chrome::Click::Chrome | crate::desktop_chrome::Click::Content => Ok(()),
-+                        };
-+                        result.non_fatal();
-+                    }
++                    let result = match click {
++                        Click::Toggle => self.toggle_desktop_chrome(),
++                        Click::Sidebar(name) => self.go_to_tab_name(name.to_owned(), client_id).map(|_| ()),
++                        Click::Header(name) => self.open_tab_with_return(name, client_id),
++                        Click::Chrome | Click::Content => Ok(()),
++                    };
++                    result.non_fatal();
 +                    return;
 +                },
 +            }
@@ -876,7 +976,7 @@ index 5f87cd1..ce1dcd5 100644
          let is_bare_motion = event.event_type == MouseEventType::Motion
              && !event.left
              && !event.right
-@@ -10378,6 +10448,9 @@ pub(crate) fn screen_thread_main(
+@@ -10378,6 +10443,9 @@ pub(crate) fn screen_thread_main(
              ) => {
                  screen.handle_mouse_event(event, client_id);
              },
