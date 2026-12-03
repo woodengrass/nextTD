@@ -27,6 +27,16 @@ pub enum Section {
     General,
     Plugins,
 }
+
+impl Section {
+    fn reminder(self) -> &'static str {
+        match self {
+            Self::General => "Icons: restart. Editor: next file open.",
+            Self::Plugins => "Changes apply after restarting the desktop.",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Provider,
@@ -118,7 +128,7 @@ impl App {
             general_top: 0,
             general_size: (0, 0),
             general_follow_focus: true,
-            feedback: error.unwrap_or_else(|| "Icons: restart. Editor: next file open.".into()),
+            feedback: error.unwrap_or_else(|| Section::General.reminder().into()),
             feedback_top: 0,
             catalog_error: None,
             dialog: None,
@@ -158,15 +168,14 @@ impl App {
     pub fn switch_section(&mut self, section: Section) {
         self.section = section;
         self.feedback_top = 0;
+        self.feedback = section.reminder().into();
         match section {
             Section::General => {
                 self.focus = Focus::Provider;
                 self.general_follow_focus = true;
-                self.feedback = "Icons: restart. Editor: next file open.".into();
             }
             Section::Plugins => {
                 self.focus = Focus::List;
-                self.feedback = "Changes apply after restarting the desktop.".into();
             }
         }
         self.refresh_preferences();
@@ -208,6 +217,10 @@ impl App {
         }) {
             Ok(plugins) => {
                 self.plugins = plugins;
+                if self.catalog_error.as_ref() == Some(&self.feedback) {
+                    self.feedback = self.section.reminder().into();
+                    self.feedback_top = 0;
+                }
                 None
             }
             Err(e) => {
