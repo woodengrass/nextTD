@@ -88,3 +88,48 @@ def test_removed_core_plugin_request_fails_without_creating_a_pane(
     assert name in result.stderr and "not available in tdnext" in result.stderr, result
     assert not result.stdout, result
     assert panes() == before
+
+
+def test_session_alias_can_use_a_removed_builtin_name(desktop: NativeSession, tmp_path: Path) -> None:
+    # A WASM plugin with no-op _start, load, render, and update exports.
+    plugin = tmp_path / "local.wasm"
+    plugin.write_bytes(bytes.fromhex(
+        "0061736d01000000"
+        "010d0360000060027f7f006000017f"
+        "03050400000102"
+        "072304065f73746172740000046c6f616400010672656e6465720002067570646174650003"
+        "0a0f0402000b02000b02000b040041000b"
+    ))
+    config = tmp_path / "aliases.kdl"
+    config.write_text(f'plugins {{\n about location="file:{plugin}"\n retired location="zellij:about"\n}}\n')
+    env = {**desktop.env, "TMPDIR": desktop.env["ZELLIJ_SOCKET_DIR"]}
+    subprocess.run(
+        ["tmux", "-S", desktop.tmux_socket, "new-window", "-d", desktop.binary,
+         "--config", str(config), "--session", "AliasReview"],
+        env=env, capture_output=True, check=True, timeout=5,
+    )
+
+    def command(*args: str):
+        return subprocess.run(
+            [desktop.binary, "--session", "AliasReview", "action", *args],
+            env=env, capture_output=True, text=True, check=False, timeout=3,
+        )
+
+    try:
+        wait_for(lambda: command("list-panes", "--json").stdout.strip().startswith("["))
+        # Alias resolution belongs to the target session even when the CLI has no --config.
+        result = command("new-pane", "--plugin", "about")
+        assert result.returncode == 0 and result.stdout.strip().startswith("plugin_"), result
+        log = wait_for(lambda: next(Path(env["TMPDIR"]).glob("zellij-*/zellij-log/zellij.log"), None))
+        wait_for(lambda: f"Loaded plugin '{plugin}'" in log.read_text())
+
+        before = command("list-panes", "--json").stdout
+        for alias in ("retired", "zellij:about"):
+            result = command("new-pane", "--plugin", alias)
+            assert result.returncode == 2 and "not available in tdnext" in result.stderr, result
+            assert not result.stdout, result
+        assert command("list-panes", "--json").stdout == before
+    finally:
+        subprocess.run(
+            [desktop.binary, "kill-session", "AliasReview"], env=env, capture_output=True, check=False, timeout=5,
+        )
