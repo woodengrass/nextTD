@@ -56,12 +56,7 @@ fn main() -> io::Result<()> {
             }
             app.poll();
             if app.needs_redraw() {
-                screen.draw(|frame| {
-                    let size = frame.area();
-                    app.resize(size.width, size.height);
-                    ui::draw(frame, &app.ui);
-                })?;
-                app.finish_redraw();
+                screen.draw(|frame| app.draw(frame))?;
             }
             let tick = std::time::Duration::from_millis(100);
             let wait = app.timeout().map_or(tick, |timeout| tick.min(timeout));

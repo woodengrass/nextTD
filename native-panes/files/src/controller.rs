@@ -121,6 +121,7 @@ pub struct Controller {
     drag: Option<u16>,
     expires: Option<Instant>,
     redraw: bool,
+    drawn_breadcrumb: String,
     width: u16,
     height: u16,
 }
@@ -167,6 +168,7 @@ impl Controller {
             drag: None,
             expires: None,
             redraw: true,
+            drawn_breadcrumb: String::new(),
             width: 80,
             height: 24,
         };
@@ -322,7 +324,12 @@ impl Controller {
     pub fn needs_redraw(&self) -> bool {
         self.redraw
     }
-    pub fn finish_redraw(&mut self) {
+    pub fn draw(&mut self, frame: &mut ratatui::Frame) {
+        let size = frame.area();
+        self.resize(size.width, size.height);
+        let breadcrumb = ui::breadcrumb(&self.ui, self.width, self.height);
+        ui::draw_with_breadcrumb(frame, &self.ui, &breadcrumb);
+        self.drawn_breadcrumb = breadcrumb;
         self.redraw = false;
     }
     pub fn timeout(&self) -> Option<Duration> {
@@ -1014,6 +1021,9 @@ impl Controller {
         let effect = self.handle_input(event, w, h);
         self.redraw |= before != position(&self.ui) || dialog != self.ui.dialog;
         self.update_preview_visibility(was_visible);
+        // A symlink can change without input changing any controller state.
+        // If a frame is already due, draw() will revalidate it.
+        self.redraw = self.redraw || self.drawn_breadcrumb != ui::breadcrumb(&self.ui, w, h);
         effect
     }
     fn handle_input(&mut self, event: Event, w: u16, h: u16) -> Effect {
@@ -1451,7 +1461,7 @@ mod controller_tests {
         c.handle(key(K::Down, M::empty()), 80, 24);
         let deadline = c.previous_preview_until.unwrap();
         c.handle(key(K::Down, M::empty()), 80, 24);
-        c.finish_redraw();
+        c.redraw = false;
 
         c.poll_at(deadline - Duration::from_nanos(1));
         assert!(!c.needs_redraw(), "a pending preview must not repaint");
@@ -2396,11 +2406,10 @@ mod controller_tests {
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
-        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         assert!(screen.contains(&format!("Files  /  {}", shortcut.display())));
         assert!(screen.contains("original-marker"));
-        c.finish_redraw();
         c.handle(key(K::Char('z'), M::empty()), 120, 24);
         assert!(!c.needs_redraw(), "an unchanged breadcrumb must stay quiet");
 
@@ -2411,7 +2420,7 @@ mod controller_tests {
             c.needs_redraw(),
             "ignored input must still catch the retarget"
         );
-        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         let physical = original.canonicalize().unwrap();
         assert!(
@@ -2419,10 +2428,12 @@ mod controller_tests {
             "{screen}"
         );
         assert!(screen.contains("original-marker"));
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        assert!(!c.needs_redraw(), "the fallback breadcrumb must stay quiet");
 
         c.handle(Event::Resize(124, 28), 124, 28);
         terminal.backend_mut().resize(124, 28);
-        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         assert!(
             screen.contains(&format!("Files  /  {}", physical.display())),

@@ -337,18 +337,24 @@ fn modal(f: &mut Frame, d: &Dialog) {
         }
     }
 }
+pub fn breadcrumb(ui: &Ui, width: u16, height: u16) -> String {
+    let title = format!("Files  /  {}", ui.listing.breadcrumb());
+    if height < 2 || width <= 2 {
+        return String::new();
+    }
+    ellipsis(&title, width - 2)
+}
+
+#[cfg(test)]
 pub fn draw(f: &mut Frame, ui: &Ui) {
     let a = f.area();
+    draw_with_breadcrumb(f, ui, &breadcrumb(ui, a.width, a.height));
+}
+
+pub fn draw_with_breadcrumb(f: &mut Frame, ui: &Ui, breadcrumb: &str) {
+    let a = f.area();
     f.render_widget(Block::default().style(style()), a);
-    text(
-        f,
-        inset(line(a, 1), 1),
-        &ellipsis(
-            &format!("Files  /  {}", ui.listing.breadcrumb()),
-            a.width.saturating_sub(2),
-        ),
-        style().bold(),
-    );
+    text(f, inset(line(a, 1), 1), breadcrumb, style().bold());
     let [folders, table, prev] = panes(a.width, a.height, ui);
     if folders.width > 0 {
         heading(
