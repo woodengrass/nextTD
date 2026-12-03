@@ -17,14 +17,15 @@
 #      directory (working-tree changes are never copied; the checkout is
 #      never modified).
 #   3. Applies the navigation, native chrome, built-in plugin removal,
-#      plugin defaults cleanup, desktop session, and PTY render latency patches.
+#      plugin defaults cleanup, desktop session, PTY render latency, and hidden
+#      PTY output patches.
 #   4. Builds `cargo build --locked --release --no-default-features
 #      --features vendored_curl,disable_automatic_asset_installation --target <distribution target> --bin
 #      zellij` inside the exported source. Linux uses static musl;
 #      macOS uses native system libraries, including libcurl.
-#   5. When TDNEXT_TEST_PATCHED_CORE=1, runs the navigation test suites
-#      inside the SAME exported patched source (zellij-server navigation +
-#      fixed-width tests, then the full zellij-utils lib suite) and refuses
+#   5. When TDNEXT_TEST_PATCHED_CORE=1, tests the SAME exported patched source
+#      (the full zellij-utils lib suite, then zellij-server navigation,
+#      fixed-width, and PTY render timing tests) and refuses
 #      to treat a filter that matched no tests as a pass.
 #   6. Checks navigation commands and the native chrome version probe.
 #   7. Atomically installs the requested destination ONLY if absent (never
@@ -33,8 +34,8 @@
 # Environment:
 #   TDNEXT_TEST_PATCHED_CORE=1 runs the patched-core test suites inside the
 #     same exported patched source before the probes/install step (default 0,
-#     production build path unchanged): the zellij-server navigation and
-#     fixed-width tests plus the full zellij-utils lib suite, per
+#     production build path unchanged): the zellij-server navigation,
+#     fixed-width, and PTY render timing tests plus the full zellij-utils lib suite, per
 #     patches/zellij-0.45.1-core-navigation.md. Test failures, or a server
 #     filter that matched no passing tests, abort before install.
 #   PATH and CARGO_HOME are used as inherited from the caller's
@@ -59,6 +60,7 @@ BUILTIN_PLUGINS_PATCH_NAME="zellij-0.45.1-remove-built-in-plugins.patch"
 PLUGIN_DEFAULTS_PATCH_NAME="zellij-0.45.1-clean-plugin-defaults.patch"
 SESSION_PATCH_NAME="zellij-0.45.1-desktop-session.patch"
 PTY_RENDER_PATCH_NAME="zellij-0.45.1-pty-render-latency.patch"
+HIDDEN_OUTPUT_PATCH_NAME="zellij-0.45.1-hidden-pty-output.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
 
@@ -75,6 +77,7 @@ BUILTIN_PLUGINS_PATCH_FILE="${PROJECT_ROOT}/patches/${BUILTIN_PLUGINS_PATCH_NAME
 PLUGIN_DEFAULTS_PATCH_FILE="${PROJECT_ROOT}/patches/${PLUGIN_DEFAULTS_PATCH_NAME}"
 SESSION_PATCH_FILE="${PROJECT_ROOT}/patches/${SESSION_PATCH_NAME}"
 PTY_RENDER_PATCH_FILE="${PROJECT_ROOT}/patches/${PTY_RENDER_PATCH_NAME}"
+HIDDEN_OUTPUT_PATCH_FILE="${PROJECT_ROOT}/patches/${HIDDEN_OUTPUT_PATCH_NAME}"
 LICENSE_FILE="${PROJECT_ROOT}/patches/${LICENSE_NAME}"
 DEST_FILE="${2:-${PROJECT_ROOT}/state/bin/${DEST_NAME}}"
 
@@ -119,6 +122,11 @@ fi
 
 if [ ! -f "${PTY_RENDER_PATCH_FILE}" ]; then
   echo "error: patch not found: ${PTY_RENDER_PATCH_FILE}" >&2
+  exit 1
+fi
+
+if [ ! -f "${HIDDEN_OUTPUT_PATCH_FILE}" ]; then
+  echo "error: patch not found: ${HIDDEN_OUTPUT_PATCH_FILE}" >&2
   exit 1
 fi
 
@@ -181,6 +189,7 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${PLUGIN_DEFAULTS_PATCH_FILE}" && git apply "${PLUGIN_DEFAULTS_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${SESSION_PATCH_FILE}" && git apply "${SESSION_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${PTY_RENDER_PATCH_FILE}" && git apply "${PTY_RENDER_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply --check "${HIDDEN_OUTPUT_PATCH_FILE}" && git apply "${HIDDEN_OUTPUT_PATCH_FILE}")
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.
@@ -209,8 +218,8 @@ if [ "${TDNEXT_TEST_PATCHED_CORE:-0}" = "1" ]; then
   fi
   (cd "${WORK_DIR}" && RUST_MIN_STACK=16777216 cargo test --locked --no-default-features -p zellij-utils --lib --target-dir "${TARGET_DIR}")
   SERVER_TEST_LOG="${WORK_DIR}/zellij-server-navigation-tests.log"
-  if ! (cd "${WORK_DIR}" && RUST_MIN_STACK=16777216 cargo test --locked --no-default-features -p zellij-server --lib --target-dir "${TARGET_DIR}" -- set_pane_fixed_width navigation_ 2>&1 | tee "${SERVER_TEST_LOG}"); then
-    echo "error: zellij-server navigation/fixed-width tests failed." >&2
+  if ! (cd "${WORK_DIR}" && RUST_MIN_STACK=16777216 cargo test --locked --no-default-features -p zellij-server --lib --target-dir "${TARGET_DIR}" -- set_pane_fixed_width navigation_ pty_render_quiet_period_ 2>&1 | tee "${SERVER_TEST_LOG}"); then
+    echo "error: zellij-server navigation, fixed-width, or PTY render timing tests failed." >&2
     exit 1
   fi
   if ! grep -Eq "test result: ok\. [1-9][0-9]* passed" "${SERVER_TEST_LOG}"; then

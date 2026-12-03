@@ -1,6 +1,9 @@
 import json
+import os
 import re
+import shlex
 import subprocess
+import time
 from pathlib import Path
 
 from native_environment import native_env as native_env
@@ -71,5 +74,78 @@ def test_native_shell_interaction_and_settings_preserve_the_process(
 
         wait_for(shell_has_exited)
         assert session.active_tab() == session.tab_id("Shell")
+    finally:
+        session.close()
+
+
+def test_hidden_shell_output_only_reaches_the_client_when_shown(
+    tmp_path: Path, native_env: tuple[dict[str, str], str]
+) -> None:
+    env, binary = native_env
+    home = tmp_path / "home"
+    home.mkdir()
+    env.update({"HOME": str(home), "SHELL": "/bin/sh"})
+    env.pop("ENV", None)
+    ids = frozenset({"desktop", "files", "shell", "settings"})
+    StateStore(tmp_path / "state" / "plugins.json").write(PluginState(installed=ids, enabled=ids))
+    gate = tmp_path / "release-output"
+    os.mkfifo(gate)
+    wire = tmp_path / "host-output"
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "sample.txt").write_text("FILES_STABLE\n")
+    session = NativeSession(work, env, binary)
+    tmux = ["tmux", "-S", session.tmux_socket]
+    try:
+        session.send_key("M-2")
+        wait_for(lambda: session.active_tab() == session.tab_id("Shell"))
+        pane_id = wait_for(lambda: next(
+            (row.split()[1] for row in session.action("list-clients").splitlines()[1:]
+             if "tdnext.pane view shell" in row), None
+        ))
+        session.send_key(
+            f"printf 'PANE_%s\\n' READY; read -r value < {shlex.quote(str(gate))}; "
+            "printf 'HIDDEN_%s\\n' \"$value\""
+        )
+        session.send_key("Enter")
+        wait_for(lambda: "PANE_READY" in session.action("dump-screen", "--pane-id", pane_id))
+        session.switch("Files")
+        wait_for(lambda: "FILES_STABLE" in subprocess.check_output(
+            [*tmux, "capture-pane", "-p", "-t", session.tmux_name],
+            env=env, text=True, timeout=5,
+        ))
+        subprocess.run(
+            [*tmux, "pipe-pane", "-O", "-t", session.tmux_name, f"cat > {shlex.quote(str(wire))}"],
+            env=env, check=True, timeout=5,
+        )
+        wait_for(wire.exists)
+        # The Files focus repaint can arrive after the preview is already on screen.
+        # Start measuring only once the terminal pipe has gone quiet.
+        last_change = time.monotonic()
+        size = wire.stat().st_size
+
+        def quiet_offset() -> tuple[int] | None:
+            nonlocal last_change, size
+            current_size = wire.stat().st_size
+            if current_size != size:
+                last_change = time.monotonic()
+                size = current_size
+            return (size,) if time.monotonic() - last_change >= 0.15 else None
+
+        offset, = wait_for(quiet_offset)
+        fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "w") as output:
+            output.write("LATEST\n")
+
+        # Observe the host through the debounce window, including cursor-only frames.
+        deadline = time.monotonic() + 0.25
+        while time.monotonic() < deadline:
+            rendered = wire.read_bytes()[offset:]
+            assert not rendered, f"Hidden pane output reached the host: {rendered!r}"
+            time.sleep(0.01)
+
+        assert "HIDDEN_LATEST" in session.action("dump-screen", "--pane-id", pane_id)
+        session.send_key("M-2")
+        wait_for(lambda: b"HIDDEN_LATEST" in wire.read_bytes())
     finally:
         session.close()
