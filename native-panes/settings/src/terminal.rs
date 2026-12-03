@@ -6,9 +6,75 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{Terminal, backend::CrosstermBackend};
+use ratatui::{
+    Terminal,
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    buffer::Cell,
+    layout::{Position, Size},
+};
 
-pub type Screen = Terminal<CrosstermBackend<AnsiOutput>>;
+pub type Screen = Terminal<SettingsBackend>;
+
+pub struct SettingsBackend {
+    inner: CrosstermBackend<AnsiOutput>,
+    frame_changed: bool,
+}
+
+impl Backend for SettingsBackend {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, cells: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let mut cells = cells.peekable();
+        // Crossterm writes color resets even for an empty Ratatui diff.
+        self.frame_changed = cells.peek().is_some();
+        if self.frame_changed {
+            self.inner.draw(cells)?;
+        }
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        if self.frame_changed {
+            self.inner.hide_cursor()?;
+        }
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.inner.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.inner.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, region: ClearType) -> io::Result<()> {
+        self.inner.clear_region(region)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        self.inner.size()
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(&mut self.inner)
+    }
+}
 
 pub fn hung_up() -> io::Result<bool> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -29,7 +95,7 @@ pub fn is_terminal_disconnect(error: &io::Error) -> bool {
         })
 }
 
-pub struct AnsiOutput {
+struct AnsiOutput {
     stdout: Stdout,
     buffer: Vec<u8>,
 }
@@ -131,8 +197,11 @@ pub fn with_screen(run: impl FnOnce(&mut Screen) -> anyhow::Result<()>) -> anyho
         EnableMouseCapture,
         EnableFocusChange
     )?;
-    run(&mut Terminal::new(CrosstermBackend::new(AnsiOutput {
-        stdout: io::stdout(),
-        buffer: Vec::new(),
-    }))?)
+    run(&mut Terminal::new(SettingsBackend {
+        inner: CrosstermBackend::new(AnsiOutput {
+            stdout: io::stdout(),
+            buffer: Vec::new(),
+        }),
+        frame_changed: false,
+    })?)
 }

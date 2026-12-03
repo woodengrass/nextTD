@@ -23,6 +23,7 @@ fn general_app(root: &std::path::Path) -> App {
         general_follow_focus: true,
         feedback: String::new(),
         feedback_top: 0,
+        catalog_error: None,
         dialog: None,
         busy: false,
         protected: BTreeSet::new(),

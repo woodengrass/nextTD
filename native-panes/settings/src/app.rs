@@ -81,6 +81,7 @@ pub struct App {
     pub general_follow_focus: bool,
     pub feedback: String,
     pub feedback_top: u16,
+    catalog_error: Option<String>,
     pub dialog: Option<Dialog>,
     pub busy: bool,
     pub protected: BTreeSet<String>,
@@ -119,6 +120,7 @@ impl App {
             general_follow_focus: true,
             feedback: error.unwrap_or_else(|| "Icons: restart. Editor: next file open.".into()),
             feedback_top: 0,
+            catalog_error: None,
             dialog: None,
             busy: false,
             protected,
@@ -153,8 +155,28 @@ impl App {
         }
     }
 
+    pub fn switch_section(&mut self, section: Section) {
+        self.section = section;
+        self.feedback_top = 0;
+        match section {
+            Section::General => {
+                self.focus = Focus::Provider;
+                self.general_follow_focus = true;
+                self.feedback = "Icons: restart. Editor: next file open.".into();
+            }
+            Section::Plugins => {
+                self.focus = Focus::List;
+                self.feedback = "Changes apply after restarting the desktop.".into();
+            }
+        }
+        self.refresh_preferences();
+        if let Some(error) = &self.catalog_error {
+            self.feedback.clone_from(error);
+        }
+    }
+
     fn refresh_plugins(&mut self, manager: anyhow::Result<Manager>) {
-        match manager.and_then(|manager| {
+        self.catalog_error = match manager.and_then(|manager| {
             let state = manager.state()?;
             let mut ids: BTreeSet<_> = manager.manifests.keys().cloned().collect();
             ids.extend(state.installed.iter().cloned());
@@ -184,9 +206,16 @@ impl App {
                 })
                 .collect())
         }) {
-            Ok(plugins) => self.plugins = plugins,
-            Err(e) => self.feedback = format!("Cannot load plugins: {e:#}"),
-        }
+            Ok(plugins) => {
+                self.plugins = plugins;
+                None
+            }
+            Err(e) => {
+                let error = format!("Cannot load plugins: {e:#}");
+                self.feedback.clone_from(&error);
+                Some(error)
+            }
+        };
         self.row = self.row.min(self.plugins.len().saturating_sub(1));
     }
 

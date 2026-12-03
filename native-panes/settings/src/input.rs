@@ -42,21 +42,8 @@ fn activate(app: &mut App, focus: Focus) {
     app.focus = focus;
     match focus {
         Focus::Back => app.back(),
-        Focus::General => {
-            app.section = Section::General;
-            app.focus = Focus::Provider;
-            app.general_follow_focus = true;
-            app.feedback_top = 0;
-            app.feedback = "Icons: restart. Editor: next file open.".into();
-            app.refresh_preferences();
-        }
-        Focus::Plugins => {
-            app.section = Section::Plugins;
-            app.focus = Focus::List;
-            app.feedback_top = 0;
-            app.feedback = "Changes apply after restarting the desktop.".into();
-            app.refresh_preferences();
-        }
+        Focus::General => app.switch_section(Section::General),
+        Focus::Plugins => app.switch_section(Section::Plugins),
         Focus::Provider | Focus::Style | Focus::Editor => {
             app.general_follow_focus = true;
             app.refresh();

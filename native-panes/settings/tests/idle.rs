@@ -22,7 +22,7 @@ fn settings_does_not_redraw_while_its_pty_is_idle() -> anyhow::Result<()> {
         let mut output = Vec::new();
         let idle_until = Instant::now() + Duration::from_millis(350);
         while read_until(master, idle_until, &mut output)? {}
-        assert!(
+        anyhow::ensure!(
             output.is_empty(),
             "Settings emitted idle output: {output:?}"
         );
@@ -36,18 +36,18 @@ fn navigation_at_plugin_list_edges_emits_no_bytes() -> anyhow::Result<()> {
         read_frame(master, b"Icon appearance")?;
         master.write_all(b"\x1b[Z\r")?;
         read_frame(master, b"Manage trusted local plugins")?;
-        assert_quiet_after_keys(master, b"\x1b[A\x1b[D\x1b[C")?;
-        for detail in [
-            b"Browse and manage local files".as_slice(),
-            b"Optional compatibility text",
-            b"Launch the real btop",
-            b"Manage installed and enabled plugins",
-            b"Run an interactive shell",
+        assert_quiet_after_keys(master, b"\x1b[A\x1b[D\x1b[C\x1b[<64;10;12M")?;
+        for row in [
+            b" Files ".as_slice(),
+            b" Codicons ",
+            b" Monitor ",
+            b" Settings ",
+            b" Shell ",
         ] {
             master.write_all(b"\x1b[B")?;
-            read_frame(master, detail)?;
+            read_frame(master, row)?;
         }
-        assert_quiet_after_keys(master, b"\x1b[B")
+        assert_quiet_after_keys(master, b"\x1b[B\x1b[<65;10;12M")
     })
 }
 
@@ -56,7 +56,7 @@ fn assert_quiet_after_keys(master: &mut File, keys: &[u8]) -> anyhow::Result<()>
     let mut output = Vec::new();
     let until = Instant::now() + Duration::from_millis(350);
     while read_until(master, until, &mut output)? {}
-    assert!(
+    anyhow::ensure!(
         output.is_empty(),
         "navigation {keys:?} emitted bytes without changing the selection: {output:?}"
     );
@@ -90,10 +90,10 @@ fn with_settings(check: impl FnOnce(&mut File) -> anyhow::Result<()>) -> anyhow:
         .spawn()?;
     drop(slave);
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&mut master)));
+    let result = check(&mut master);
     let _ = child.kill();
     child.wait()?;
-    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    result
 }
 
 fn contains(output: &[u8], marker: &[u8]) -> bool {
