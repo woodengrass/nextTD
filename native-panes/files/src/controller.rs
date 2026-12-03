@@ -1742,35 +1742,49 @@ mod controller_tests {
         let child = tmp.path().join("child");
         std::fs::create_dir(&child).unwrap();
         std::fs::write(child.join("child.txt"), "child").unwrap();
-        let mut c = Controller::new(child.clone());
+        for submit in [K::Backspace, K::Enter] {
+            let mut c = Controller::new(child.clone());
+            settle(&mut c);
+            if submit == K::Enter {
+                c.handle(key(K::Char('g'), M::empty()), 80, 24);
+                c.handle(Event::Paste("..".into()), 80, 24);
+            }
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| c.draw(frame)).unwrap();
+
+            let started = Instant::now();
+            let (hold_tx, hold_rx) = mpsc::channel();
+            c.list_worker = Some((c.list_rev, hold_rx));
+            c.handle(key(submit, M::empty()), 80, 24);
+            c.poll_at(started);
+            assert!(
+                !c.needs_redraw(),
+                "{submit:?}: quick navigation must not paint loading"
+            );
+            c.handle(key(K::Char('y'), M::empty()), 80, 24);
+            assert!(c.clip.is_none(), "copy must not target the old listing");
+            drop(hold_tx);
+            c.poll_at(started);
+            // Deliver the real worker result with the clock still inside the grace period.
+            let (rev, rx) = c.list_worker.take().unwrap();
+            let listing = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(listing).unwrap();
+            c.list_worker = Some((rev, rx));
+            c.poll_at(started);
+            assert!(c.needs_redraw(), "the destination should paint immediately");
+            terminal.draw(|frame| c.draw(frame)).unwrap();
+            let frame = terminal.backend().to_string();
+            assert!(frame.contains("parent.txt"), "{frame}");
+            assert!(!frame.contains("Loading folder"), "{frame}");
+        }
+
+        let mut c = Controller::new(tmp.path().to_path_buf());
         settle(&mut c);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| c.draw(frame)).unwrap();
-
-        let started = Instant::now();
-        let (hold_tx, hold_rx) = mpsc::channel();
-        c.list_worker = Some((c.list_rev, hold_rx));
-        c.handle(key(K::Backspace, M::empty()), 80, 24);
-        c.poll_at(started);
-        assert!(!c.needs_redraw(), "quick navigation must not paint loading");
-        c.handle(key(K::Char('y'), M::empty()), 80, 24);
-        assert!(c.clip.is_none(), "copy must not target the old listing");
-        drop(hold_tx);
-        c.poll_at(started);
-        // Deliver the real worker result with the clock still inside the grace period.
-        let (rev, rx) = c.list_worker.take().unwrap();
-        let listing = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (tx, rx) = mpsc::channel();
-        tx.send(listing).unwrap();
-        c.list_worker = Some((rev, rx));
-        c.poll_at(started);
-        assert!(c.needs_redraw(), "the destination should paint immediately");
-        terminal.draw(|frame| c.draw(frame)).unwrap();
-        let frame = terminal.backend().to_string();
-        assert!(frame.contains("parent.txt"), "{frame}");
-        assert!(!frame.contains("Loading folder"), "{frame}");
-
         let started = Instant::now();
         let (_hold_tx, hold_rx) = mpsc::channel();
         c.list_worker = Some((c.list_rev, hold_rx));
