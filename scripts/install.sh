@@ -11,9 +11,9 @@
 # published checksum only guards against a corrupted download, not against a
 # tampered release; the script says so.
 #
-# Writes only under DEST (default ~/.local/opt/tdnext; earlier releases are
-# kept) and one `tdnext` symlink in BIN_DIR (default ~/.local/bin). DEST may
-# not overlap the settings directory (TDNEXT_STATE_DIR, else
+# Writes only under DEST (default ~/.local/opt/tdnext; the active and previous
+# releases are kept) and one `tdnext` symlink in BIN_DIR (default ~/.local/bin).
+# DEST may not overlap the settings directory (TDNEXT_STATE_DIR, else
 # ${XDG_DATA_HOME:-~/.local/share}/tdnext), so removing DEST never removes
 # settings. An existing BIN_DIR/tdnext that is not this installation's
 # symlink is never replaced. No root, no Python, no settings or sessions are
@@ -40,6 +40,8 @@ usage: install.sh [--version vX.Y.Z] [--dest DIR] [--bin-dir DIR] [--base-url UR
   --base-url URL   download the release assets from URL instead of GitHub
                    (for mirrors and offline copies; file:// works)
   -h, --help       print this help and exit
+
+Updates keep the active release and the release it replaced for rollback.
 EOF
 }
 
@@ -71,7 +73,7 @@ main() {
   case "$PLATFORM" in
     Linux:x86_64)
       ASSET="tdnext-linux-x86_64.tar.gz"
-      platform_tools=(sha256sum)
+      platform_tools=(sha256sum flock)
       ;;
     Darwin:arm64)
       ASSET="tdnext-macos-arm64.tar.gz"
@@ -120,7 +122,8 @@ main() {
     echo "$PROG: note: release's origin, run: gh attestation verify $ASSET --repo $REPO" >&2
   fi
 
-  bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256"
+  TDNEXT_INSTALL_BIN_DIR="$BIN_DIR" \
+    bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256"
 
   DEST="$(cd -- "$DEST" && pwd -P)"
   TARGET="$DEST/current/tdnext"

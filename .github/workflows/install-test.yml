@@ -31,6 +31,9 @@ jobs:
       matrix:
         image: ["debian:12", "ubuntu:20.04", "fedora:43"]
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verified-dist
@@ -42,7 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           name="install-test-$$"
-          docker run -d --name "$name" -v "$PWD/assets:/assets:ro" "$IMAGE" sleep infinity
+          docker run -d --name "$name" -v "$PWD/assets:/assets:ro" \
+            -v "$PWD/tests/install-release-retention.sh:/install-release-retention.sh:ro" "$IMAGE" sleep infinity
           trap 'docker rm -f "$name" >/dev/null' EXIT
           # Only the downloader and the standard tools install.sh documents.
           docker exec -u 0 "$name" sh -euc '
@@ -91,12 +95,16 @@ jobs:
           test -f "$HOME/.local/share/tdnext/plugins.json"
           echo "install-test: ok on $(. /etc/os-release && echo "$PRETTY_NAME")"
           EOF
+          docker exec -u 1000:1000 "$name" bash /install-release-retention.sh /assets/install-verified-dist.sh
 
   install-test-macos:
     name: install-test (macOS arm64)
     runs-on: macos-15
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verified-dist
@@ -174,3 +182,5 @@ jobs:
           )
           test "$(cat "$work/Settings/plugins.json")" = keep
           EOF
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work" \
+            /bin/bash tests/install-release-retention.sh "$PWD/assets/install-verified-dist.sh"

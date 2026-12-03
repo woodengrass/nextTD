@@ -40,11 +40,18 @@ linux_state_dir() {
 }
 
 check_linux_destination() {
-  local state dest
+  local state dest bin releases
   command -v realpath >/dev/null 2>&1 || fail "required tool 'realpath' not found on PATH"
   state="$(linux_state_dir "$1")"
   dest="$(realpath -m -- "$1")"
   if [[ "${dest%/}/" = "${state%/}/"* || "${state%/}/" = "${dest%/}/"* ]]; then
     fail "--dest $dest overlaps the settings directory $state; choose another --dest"
+  fi
+  if (($# == 2)); then
+    bin="$(realpath -m -- "$2")"
+    releases="$(realpath -m -- "$1/releases")"
+    if [[ "${bin%/}/" = "${releases%/}/"* ]]; then
+      fail "--bin-dir $2 is inside $1/releases; choose another --bin-dir"
+    fi
   fi
 }
