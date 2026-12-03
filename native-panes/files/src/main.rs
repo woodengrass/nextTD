@@ -47,35 +47,29 @@ fn main() -> io::Result<()> {
                 .send(())
                 .map_err(|_| io::Error::other("Files input reader stopped"))
         };
+        let size = screen.size()?;
+        app.resize(size.width, size.height);
         request_event()?;
-        'events: loop {
+        loop {
             if closing.load(std::sync::atomic::Ordering::Relaxed) || terminal::hung_up(tty)? {
                 break;
             }
             app.poll();
-            screen.draw(|frame| {
-                let size = frame.area();
-                app.resize(size.width, size.height);
-                ui::draw(frame, &app.ui);
-            })?;
-            let deadline = app.timeout().map(|t| std::time::Instant::now() + t);
-            let input = loop {
-                if closing.load(std::sync::atomic::Ordering::Relaxed) || terminal::hung_up(tty)? {
-                    break 'events;
-                }
-                let tick = std::time::Duration::from_millis(100);
-                let wait = deadline.map_or(tick, |d| {
-                    tick.min(d.saturating_duration_since(std::time::Instant::now()))
-                });
-                match events.recv_timeout(wait) {
-                    Ok(input) => break input?,
-                    Err(mpsc::RecvTimeoutError::Timeout) => (),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(io::Error::other("Files input reader stopped"));
-                    }
-                }
-                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                    continue 'events;
+            if app.needs_redraw() {
+                screen.draw(|frame| {
+                    let size = frame.area();
+                    app.resize(size.width, size.height);
+                    ui::draw(frame, &app.ui);
+                })?;
+                app.finish_redraw();
+            }
+            let tick = std::time::Duration::from_millis(100);
+            let wait = app.timeout().map_or(tick, |timeout| tick.min(timeout));
+            let input = match events.recv_timeout(wait) {
+                Ok(input) => input?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("Files input reader stopped"));
                 }
             };
             let size = screen.size()?;

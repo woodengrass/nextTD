@@ -8,6 +8,7 @@ use std::{
 };
 use unicase::UniCase;
 use unicode_general_category::{GeneralCategory as G, get_general_category};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default, Debug)]
 pub struct Entry {
@@ -176,10 +177,27 @@ impl Listing {
         &self.neighbour_error
     }
 }
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Preview {
     pub meta: Vec<String>,
-    pub lines: Vec<String>,
+    lines: Vec<String>,
+    content_width: usize,
+}
+impl Preview {
+    pub fn new(meta: Vec<String>, lines: Vec<String>) -> Self {
+        let content_width = lines.iter().map(|line| line.width()).max().unwrap_or(0);
+        Self {
+            meta,
+            lines,
+            content_width,
+        }
+    }
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+    pub fn content_width(&self) -> usize {
+        self.content_width
+    }
 }
 
 pub fn single_line(s: impl AsRef<std::ffi::OsStr>) -> String {
@@ -281,10 +299,13 @@ fn mtime(m: &fs::Metadata) -> String {
         .single()
         .map_or_else(|| "–".into(), |d| d.format("%Y-%m-%d %H:%M").to_string())
 }
-fn paths(dir: &Path, hidden: bool) -> io::Result<impl Iterator<Item = io::Result<PathBuf>>> {
+fn visible_entries(
+    dir: &Path,
+    hidden: bool,
+) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
     Ok(fs::read_dir(dir)?.filter_map(move |e| match e {
         Ok(e) if !hidden && e.file_name().as_encoded_bytes().starts_with(b".") => None,
-        r => Some(r.map(|e| e.path())),
+        r => Some(r),
     }))
 }
 fn sort_name(p: &Path) -> (UniCase<String>, std::ffi::OsString) {
@@ -299,8 +320,8 @@ pub fn list(directory: Directory, hidden: bool) -> Listing {
     let working_directory = out.directory.physical();
     let scan = || -> io::Result<Vec<Entry>> {
         let mut out = Vec::new();
-        for p in paths(working_directory, hidden)? {
-            let path = p?;
+        for entry in visible_entries(working_directory, hidden)? {
+            let path = entry?.path();
             let meta = fs::symlink_metadata(&path).ok();
             let directory = meta
                 .as_ref()
@@ -333,10 +354,18 @@ pub fn list(directory: Directory, hidden: bool) -> Listing {
     if let Some(parent) = working_directory.parent() {
         let siblings = || -> io::Result<Vec<PathBuf>> {
             let mut v = Vec::new();
-            for p in paths(parent, hidden)? {
-                let p = p?;
-                if p.is_dir() {
-                    v.push(p)
+            for entry in visible_entries(parent, hidden)? {
+                let entry = entry?;
+                if entry
+                    .file_type()
+                    .is_ok_and(|kind| !kind.is_dir() && !kind.is_symlink())
+                {
+                    continue;
+                }
+                // Check accessibility for directories and follow symlinks.
+                let path = entry.path();
+                if path.is_dir() {
+                    v.push(path)
                 }
             }
             Ok(v)
@@ -376,17 +405,19 @@ pub fn preview(path: &Path) -> Preview {
                 size: Option<u64>,
                 meta: Option<&fs::Metadata>,
                 short: bool,
-                lines: Vec<String>| Preview {
-        meta: vec![
-            name.clone(),
-            format!(
-                "{kind}  ·  {}{}",
-                size.map_or_else(|| "–".into(), bytes),
-                if short { "  ·  truncated" } else { "" }
-            ),
-            format!("Modified {}", meta.map_or_else(|| "–".into(), mtime)),
-        ],
-        lines,
+                lines: Vec<String>| {
+        Preview::new(
+            vec![
+                name.clone(),
+                format!(
+                    "{kind}  ·  {}{}",
+                    size.map_or_else(|| "–".into(), bytes),
+                    if short { "  ·  truncated" } else { "" }
+                ),
+                format!("Modified {}", meta.map_or_else(|| "–".into(), mtime)),
+            ],
+            lines,
+        )
     };
     let read = || -> io::Result<Preview> {
         let m = fs::symlink_metadata(path)?;

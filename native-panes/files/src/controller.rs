@@ -116,6 +116,7 @@ pub struct Controller {
     preview_queued: Option<(u64, PathBuf)>,
     drag: Option<u16>,
     expires: Option<Instant>,
+    redraw: bool,
     width: u16,
     height: u16,
 }
@@ -160,6 +161,7 @@ impl Controller {
             preview_queued: None,
             drag: None,
             expires: None,
+            redraw: true,
             width: 80,
             height: 24,
         };
@@ -183,7 +185,6 @@ impl Controller {
         });
     }
     fn schedule_preview(&mut self, path: PathBuf) {
-        self.preview_rev += 1;
         if self.preview_worker.is_some() {
             self.preview_queued = Some((self.preview_rev, path));
         } else {
@@ -201,7 +202,7 @@ impl Controller {
     pub fn poll(&mut self) {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
             self.expires = None;
-            self.ui.toast = None
+            self.redraw |= self.ui.toast.take().is_some();
         }
         if let Some((rev, rx)) = self.list_worker.take() {
             match rx.try_recv() {
@@ -209,6 +210,7 @@ impl Controller {
                     if rev == self.list_rev {
                         match reply {
                             Reply::List(l, s) => {
+                                self.redraw = true;
                                 self.ui.listing = l;
                                 self.ui.loading = self.mutation.is_some();
                                 self.ui.row = s
@@ -242,6 +244,7 @@ impl Controller {
                 }
                 Err(_) => {
                     if rev == self.list_rev {
+                        self.redraw |= self.ui.loading != self.mutation.is_some();
                         self.ui.loading = self.mutation.is_some();
                         self.notify("Cannot read directory or preview", Severity::Error)
                     }
@@ -260,7 +263,8 @@ impl Controller {
                         match reply {
                             Reply::Preview(p, path) => {
                                 if Some(&path) == self.selected().as_ref() {
-                                    self.ui.preview = Some(p)
+                                    self.ui.preview = Some(p);
+                                    self.redraw = true;
                                 }
                             }
                             Reply::List(..) => {}
@@ -298,6 +302,12 @@ impl Controller {
             }
         }
     }
+    pub fn needs_redraw(&self) -> bool {
+        self.redraw
+    }
+    pub fn finish_redraw(&mut self) {
+        self.redraw = false;
+    }
     pub fn timeout(&self) -> Option<Duration> {
         if self.list_worker.is_some() || self.preview_worker.is_some() || self.mutation.is_some() {
             Some(Duration::from_millis(4))
@@ -307,7 +317,9 @@ impl Controller {
         }
     }
     fn notify(&mut self, s: impl Into<String>, severity: Severity) {
-        self.ui.toast = Some((data::message(&s.into()), severity));
+        let toast = Some((data::message(&s.into()), severity));
+        self.redraw |= self.ui.toast != toast;
+        self.ui.toast = toast;
         self.expires = Some(Instant::now() + Duration::from_secs(3))
     }
     fn selected(&self) -> Option<PathBuf> {
@@ -327,6 +339,7 @@ impl Controller {
         self.load(self.ui.listing.directory().clone().refreshed(), s);
     }
     fn load(&mut self, directory: Directory, s: Option<PathBuf>) {
+        self.redraw = true;
         self.drag = None;
         self.ui.loading = true;
         self.ui.listing = Listing::empty(directory.clone());
@@ -334,8 +347,7 @@ impl Controller {
         self.ui.top = 0;
         self.ui.row = 0;
         self.ui.neighbour_top = 0;
-        self.preview_rev += 1;
-        self.preview_queued = None;
+        self.invalidate_preview();
         let sel = s.or_else(|| match &self.want {
             Some((d, w)) if d == directory.physical() => w.clone(),
             _ => None,
@@ -369,6 +381,7 @@ impl Controller {
         };
         let (tx, rx) = mpsc::channel();
         self.mutation = Some(rx);
+        self.redraw |= !self.ui.loading;
         self.ui.loading = true;
         self.notify(working, Severity::Info);
         #[cfg(test)]
@@ -463,9 +476,29 @@ impl Controller {
         self.ui.preview = None;
         self.ui.preview_x = 0;
         self.ui.preview_y = 0;
+        self.invalidate_preview();
+        if self.preview_visible() {
+            self.request_preview();
+        }
+    }
+    fn invalidate_preview(&mut self) {
+        self.preview_rev += 1;
         self.preview_queued = None;
-        if let Some(p) = self.selected() {
-            self.schedule_preview(p)
+    }
+    fn request_preview(&mut self) {
+        if let Some(path) = self.selected() {
+            self.schedule_preview(path)
+        }
+    }
+    fn preview_visible(&self) -> bool {
+        !ui::panes(self.width, self.height, &self.ui)[2].is_empty()
+    }
+    fn update_preview_visibility(&mut self, was_visible: bool) {
+        let visible = self.preview_visible();
+        if was_visible && !visible {
+            self.invalidate_preview();
+        } else if visible && !was_visible && self.ui.preview.is_none() {
+            self.request_preview();
         }
     }
     fn preview_max(&self) -> (usize, usize) {
@@ -475,15 +508,9 @@ impl Controller {
             .ui
             .preview
             .as_ref()
-            .map_or(0, |p| p.lines.len())
+            .map_or(0, |p| p.lines().len())
             .saturating_sub(rows);
-        let content = self.ui.preview.as_ref().map_or(0, |p| {
-            p.lines
-                .iter()
-                .map(|s| unicode_width::UnicodeWidthStr::width(s.as_str()))
-                .max()
-                .unwrap_or(0)
-        });
+        let content = self.ui.preview.as_ref().map_or(0, Preview::content_width);
         let max_x = content.saturating_sub(usize::from(panes[2].width.saturating_sub(2)));
         (max_x, max_y)
     }
@@ -555,6 +582,8 @@ impl Controller {
         }
     }
     pub fn after_edit(&mut self, p: PathBuf, r: std::io::Result<ExitStatus>) {
+        // The editor cleared Ratatui's screen before returning.
+        self.redraw = true;
         match r {
             Ok(s) => {
                 if !s.success() {
@@ -908,14 +937,52 @@ impl Controller {
         if (self.width, self.height) == (w, h) {
             return;
         }
+        let was_visible = self.preview_visible();
+        self.redraw = true;
         self.width = w;
         self.height = h;
+        self.drag = None;
         self.ui.top = 0;
         self.ui.neighbour_top = 0;
+        let [folders, table, prev] = ui::panes(w, h, &self.ui);
+        if self.ui.focus == Focus::Folders && folders.width == 0
+            || self.ui.focus == Focus::Preview && prev.width == 0
+            || self.ui.focus == Focus::Table && table.width == 0
+        {
+            if table.width > 0 {
+                self.ui.focus = Focus::Table;
+            } else if prev.width > 0 {
+                self.ui.focus = Focus::Preview;
+            }
+        }
         self.clamp();
+        self.update_preview_visibility(was_visible);
     }
     pub fn handle(&mut self, event: Event, w: u16, h: u16) -> Effect {
         self.resize(w, h);
+        let was_visible = self.preview_visible();
+        // Inputs may hit a scroll limit, an inactive control, or no binding.
+        // Compare only the small UI state changed directly by input handlers.
+        let position = |ui: &Ui| {
+            (
+                ui.row,
+                ui.top,
+                ui.neighbour,
+                ui.neighbour_top,
+                ui.preview_x,
+                ui.preview_y,
+                ui.focus,
+                ui.compact_preview,
+            )
+        };
+        let before = position(&self.ui);
+        let dialog = self.ui.dialog.clone();
+        let effect = self.handle_input(event, w, h);
+        self.redraw |= before != position(&self.ui) || dialog != self.ui.dialog;
+        self.update_preview_visibility(was_visible);
+        effect
+    }
+    fn handle_input(&mut self, event: Event, w: u16, h: u16) -> Effect {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 if k.code == K::Char('q') && k.modifiers == M::CONTROL {
@@ -1044,21 +1111,6 @@ impl Controller {
                 } else if k.code == K::Char('r') && k.modifiers == M::CONTROL {
                     self.reload(self.selected())
                 }
-            }
-            Event::Resize(_, _) => {
-                self.drag = None;
-                let [folders, table, prev] = ui::panes(w, h, &self.ui);
-                if self.ui.focus == Focus::Folders && folders.width == 0
-                    || self.ui.focus == Focus::Preview && prev.width == 0
-                    || self.ui.focus == Focus::Table && table.width == 0
-                {
-                    if table.width > 0 {
-                        self.ui.focus = Focus::Table;
-                    } else if prev.width > 0 {
-                        self.ui.focus = Focus::Preview;
-                    }
-                }
-                self.clamp()
             }
             Event::Paste(s) => self.insert(&s.replace(['\n', '\r'], " ")),
             Event::Mouse(m) => {
@@ -1305,10 +1357,7 @@ mod controller_tests {
 
         let (tx, rx) = mpsc::channel::<Reply>();
         tx.send(Reply::Preview(
-            Preview {
-                meta: vec!["stale".into()],
-                lines: vec!["stale".into()],
-            },
+            Preview::new(vec!["stale".into()], vec!["stale".into()]),
             selected.clone(),
         ))
         .expect("send");
@@ -1341,8 +1390,8 @@ mod controller_tests {
             .unwrap();
         settle(&mut c);
         let preview = c.ui.preview.as_ref().expect("new preview");
-        assert!(preview.lines.iter().any(|line| line.contains("new")));
-        assert!(!preview.lines.iter().any(|line| line.contains("old")));
+        assert!(preview.lines().iter().any(|line| line.contains("new")));
+        assert!(!preview.lines().iter().any(|line| line.contains("old")));
     }
 
     #[test]
@@ -1635,7 +1684,7 @@ mod controller_tests {
         let max =
             c.ui.preview
                 .as_ref()
-                .map_or(0, |p| p.lines.len())
+                .map_or(0, |p| p.lines().len())
                 .saturating_sub(rows);
         assert_eq!(c.ui.preview_y, max);
 
@@ -1644,7 +1693,7 @@ mod controller_tests {
         let max =
             c.ui.preview
                 .as_ref()
-                .map_or(0, |p| p.lines.len())
+                .map_or(0, |p| p.lines().len())
                 .saturating_sub(rows);
         assert_eq!(c.ui.preview_y, max);
     }

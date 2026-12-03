@@ -13,12 +13,13 @@ pub enum Focus {
     Folders,
     Preview,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Info,
     Warning,
     Error,
 }
+#[derive(Clone, PartialEq, Eq)]
 pub enum Dialog {
     Help,
     Name {
@@ -120,9 +121,10 @@ pub fn panes(width: u16, height: u16, ui: &Ui) -> [Rect; 3] {
 }
 pub fn preview_rows(ui: &Ui, pane: Rect) -> usize {
     let width = usize::from(pane.width.saturating_sub(2));
-    let has_bar = ui.preview.as_ref().is_some_and(|preview| {
-        width > 0 && pane.height > 5 && preview.lines.iter().any(|line| line.width() > width)
-    });
+    let has_bar = ui
+        .preview
+        .as_ref()
+        .is_some_and(|preview| width > 0 && pane.height > 5 && preview.content_width() > width);
     usize::from(pane.height.saturating_sub(5 + u16::from(has_bar)))
 }
 
@@ -484,9 +486,10 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                     style().dim(),
                 )
             }
-            let content_width = p.lines.iter().map(|s| s.width()).max().unwrap_or(0);
+            let content_width = p.content_width();
             let viewport = usize::from(r.width);
-            let needs_bar = preview_rows(ui, prev) < usize::from(r.height.saturating_sub(5));
+            let rows = preview_rows(ui, prev);
+            let needs_bar = rows < usize::from(r.height.saturating_sub(5));
             if needs_bar {
                 let thumb = (viewport * viewport).max(content_width);
                 let start = ((viewport * content_width - thumb)
@@ -507,13 +510,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
                     }
                 }
             }
-            for (i, s) in p
-                .lines
-                .iter()
-                .skip(ui.preview_y)
-                .take(preview_rows(ui, prev))
-                .enumerate()
-            {
+            for (i, s) in p.lines().iter().skip(ui.preview_y).take(rows).enumerate() {
                 let mut parts = ratatui::text::Line::raw(s.as_str());
                 if let Some((num, content)) = s.split_once(" │ ") {
                     parts = ratatui::text::Line::from(vec![
@@ -776,12 +773,12 @@ mod tests {
     #[test]
     fn wide_preview_last_line_fits_above_horizontal_scrollbar() {
         let mut ui = ui();
-        ui.preview = Some(Preview {
-            meta: vec![],
-            lines: (0..12)
+        ui.preview = Some(Preview::new(
+            vec![],
+            (0..12)
                 .map(|i| format!("{i:02} {}", "x".repeat(100)))
                 .collect(),
-        });
+        ));
         let pane = panes(80, 15, &ui)[2];
         assert_eq!(preview_rows(&ui, pane), 7);
         ui.preview_y = 12 - preview_rows(&ui, pane);
@@ -795,10 +792,7 @@ mod tests {
     #[test]
     fn desktop_preview_scrollbar_thumb_is_visible_and_moves() {
         let mut ui = ui();
-        ui.preview = Some(Preview {
-            meta: vec![],
-            lines: vec!["x".repeat(100)],
-        });
+        ui.preview = Some(Preview::new(vec![], vec!["x".repeat(100)]));
         let pane = panes(80, 24, &ui)[2];
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let capture = |terminal: &mut Terminal<TestBackend>, ui: &Ui| {
@@ -882,10 +876,10 @@ mod tests {
             path: "file".into(),
             ..Default::default()
         });
-        ui.preview = Some(Preview {
-            meta: vec!["metadata".into()],
-            lines: vec!["content".into()],
-        });
+        ui.preview = Some(Preview::new(
+            vec!["metadata".into()],
+            vec!["content".into()],
+        ));
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
         let buffer = terminal.backend().buffer();
