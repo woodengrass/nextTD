@@ -6,12 +6,15 @@
 //! install, and verify external executables after explicit approval.
 
 pub mod catalog;
+#[path = "../../native-common/executable_path.rs"]
+mod executable_path;
 pub mod graph;
 pub mod installer;
 pub mod state;
 mod state_dir;
 
 pub use catalog::Manifest;
+pub use executable_path::current_exe;
 pub use state::State;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,7 +119,7 @@ impl Manager {
         if is_executable_file(&local) {
             return Some(local);
         }
-        if let Ok(current) = std::env::current_exe()
+        if let Ok(current) = current_exe()
             && let Some(dir) = current.parent()
         {
             let sibling = dir.join(name);
@@ -998,7 +1001,7 @@ command = "tdnext-local"
         if std::env::var_os("TDNEXT_MANAGER_TEST_CHILD").is_some() {
             return Ok(());
         }
-        let executable = std::env::current_exe()?;
+        let executable = crate::current_exe()?;
         let mut command = std::process::Command::new(executable);
         command
             .args(["--exact", test_name, "--nocapture"])
