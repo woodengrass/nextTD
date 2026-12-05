@@ -35,7 +35,7 @@ pub(crate) fn resolve_state_dir() -> Result<PathBuf> {
 /// matter where the user invoked it from, while merely visiting a checkout
 /// does not redirect state there.
 fn find_checkout_root() -> Result<Option<PathBuf>> {
-    let executable = std::env::current_exe()?;
+    let executable = crate::current_exe()?;
     let Some(dir) = executable.parent() else {
         return Ok(None);
     };
