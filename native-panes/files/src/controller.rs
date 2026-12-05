@@ -14,6 +14,10 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
+
+const NAVIGATION_PAINT_GRACE: Duration = Duration::from_millis(16);
+const PREVIEW_GRACE: Duration = Duration::from_millis(150);
+
 pub enum Effect {
     None,
     Quit,
@@ -111,11 +115,19 @@ pub struct Controller {
     list_rev: u64,
     list_worker: Option<(u64, Receiver<Reply>)>,
     list_queued: Option<ListRequest>,
+    navigation_paint_after: Option<Instant>,
     preview_rev: u64,
     preview_worker: Option<(u64, Receiver<Reply>)>,
     preview_queued: Option<(u64, PathBuf)>,
+    previous_preview_until: Option<Instant>,
     drag: Option<u16>,
     expires: Option<Instant>,
+    redraw: bool,
+    breadcrumb: PathBuf,
+    breadcrumb_worker: Option<(u64, Receiver<PathBuf>)>,
+    breadcrumb_queued: bool,
+    breadcrumb_changed: bool,
+    drawn_breadcrumb: String,
     width: u16,
     height: u16,
 }
@@ -155,11 +167,19 @@ impl Controller {
             list_rev: 0,
             list_worker: None,
             list_queued: None,
+            navigation_paint_after: None,
             preview_rev: 0,
             preview_worker: None,
             preview_queued: None,
+            previous_preview_until: None,
             drag: None,
             expires: None,
+            redraw: true,
+            breadcrumb: directory.accepted_spelling().to_owned(),
+            breadcrumb_worker: None,
+            breadcrumb_queued: false,
+            breadcrumb_changed: false,
+            drawn_breadcrumb: String::new(),
             width: 80,
             height: 24,
         };
@@ -183,7 +203,6 @@ impl Controller {
         });
     }
     fn schedule_preview(&mut self, path: PathBuf) {
-        self.preview_rev += 1;
         if self.preview_worker.is_some() {
             self.preview_queued = Some((self.preview_rev, path));
         } else {
@@ -198,10 +217,50 @@ impl Controller {
             let _ = tx.send(Reply::Preview(preview, path));
         });
     }
+    fn request_breadcrumb(&mut self) {
+        let directory = self.ui.listing.directory();
+        if directory.accepted_spelling() == directory.physical() {
+            return;
+        }
+        if self.breadcrumb_worker.is_some() {
+            self.breadcrumb_queued = true;
+            return;
+        }
+        let directory = directory.clone();
+        let (tx, rx) = mpsc::channel();
+        self.breadcrumb_worker = Some((self.list_rev, rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(directory.breadcrumb_path().to_owned());
+        });
+    }
+    fn poll_breadcrumb(&mut self) {
+        let Some((rev, rx)) = self.breadcrumb_worker.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(path) if rev == self.list_rev => {
+                self.breadcrumb = path;
+                self.breadcrumb_changed = self.drawn_breadcrumb
+                    != ui::breadcrumb(&self.breadcrumb, self.width, self.height);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.breadcrumb_worker = Some((rev, rx));
+                return;
+            }
+            _ => {}
+        }
+        if std::mem::take(&mut self.breadcrumb_queued) {
+            self.request_breadcrumb();
+        }
+    }
     pub fn poll(&mut self) {
-        if self.expires.is_some_and(|t| Instant::now() >= t) {
+        self.poll_at(Instant::now());
+    }
+    fn poll_at(&mut self, now: Instant) {
+        self.poll_breadcrumb();
+        if self.expires.is_some_and(|t| now >= t) {
             self.expires = None;
-            self.ui.toast = None
+            self.redraw |= self.ui.toast.take().is_some();
         }
         if let Some((rev, rx)) = self.list_worker.take() {
             match rx.try_recv() {
@@ -209,6 +268,7 @@ impl Controller {
                     if rev == self.list_rev {
                         match reply {
                             Reply::List(l, s) => {
+                                self.redraw = true;
                                 self.ui.listing = l;
                                 self.ui.loading = self.mutation.is_some();
                                 self.ui.row = s
@@ -242,6 +302,7 @@ impl Controller {
                 }
                 Err(_) => {
                     if rev == self.list_rev {
+                        self.redraw |= self.ui.loading != self.mutation.is_some();
                         self.ui.loading = self.mutation.is_some();
                         self.notify("Cannot read directory or preview", Severity::Error)
                     }
@@ -253,6 +314,12 @@ impl Controller {
                 self.spawn_list(request)
             }
         }
+        if self
+            .navigation_paint_after
+            .is_some_and(|after| self.list_worker.is_none() || now >= after)
+        {
+            self.navigation_paint_after = None;
+        }
         if let Some((rev, rx)) = self.preview_worker.take() {
             match rx.try_recv() {
                 Ok(reply) => {
@@ -260,7 +327,9 @@ impl Controller {
                         match reply {
                             Reply::Preview(p, path) => {
                                 if Some(&path) == self.selected().as_ref() {
-                                    self.ui.preview = Some(p)
+                                    self.clear_preview();
+                                    self.ui.preview = Some(p);
+                                    self.redraw = true;
                                 }
                             }
                             Reply::List(..) => {}
@@ -272,6 +341,7 @@ impl Controller {
                 }
                 Err(_) => {
                     if rev == self.preview_rev {
+                        self.clear_preview();
                         self.notify("Cannot preview file", Severity::Error)
                     }
                 }
@@ -281,6 +351,13 @@ impl Controller {
             {
                 self.spawn_preview(r, p)
             }
+        }
+        if self
+            .previous_preview_until
+            .is_some_and(|until| now >= until)
+        {
+            self.clear_preview();
+            self.redraw = true;
         }
         if let Some(rx) = self.mutation.take() {
             match rx.try_recv() {
@@ -298,16 +375,40 @@ impl Controller {
             }
         }
     }
-    pub fn timeout(&self) -> Option<Duration> {
-        if self.list_worker.is_some() || self.preview_worker.is_some() || self.mutation.is_some() {
-            Some(Duration::from_millis(4))
-        } else {
-            self.expires
-                .map(|t| t.saturating_duration_since(Instant::now()))
+    pub fn needs_redraw(&self) -> bool {
+        self.navigation_paint_after.is_none() && (self.redraw || self.breadcrumb_changed)
+    }
+    pub fn draw(&mut self, frame: &mut ratatui::Frame) {
+        let size = frame.area();
+        self.resize(size.width, size.height);
+        // A frame caused by a breadcrumb result doesn't need another lookup.
+        if self.redraw {
+            self.request_breadcrumb();
         }
+        let breadcrumb = ui::breadcrumb(&self.breadcrumb, self.width, self.height);
+        ui::draw_with_breadcrumb(frame, &self.ui, &breadcrumb);
+        self.drawn_breadcrumb = breadcrumb;
+        self.breadcrumb_changed = false;
+        self.redraw = false;
+    }
+    pub fn timeout(&self) -> Option<Duration> {
+        let workers_pending = self.list_worker.is_some()
+            || self.preview_worker.is_some()
+            || self.mutation.is_some()
+            || self.breadcrumb_worker.is_some();
+        let now = Instant::now();
+        self.expires
+            .into_iter()
+            .chain(self.previous_preview_until)
+            .chain(self.navigation_paint_after)
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .chain(workers_pending.then_some(Duration::from_millis(4)))
+            .min()
     }
     fn notify(&mut self, s: impl Into<String>, severity: Severity) {
-        self.ui.toast = Some((data::message(&s.into()), severity));
+        let toast = Some((data::message(&s.into()), severity));
+        self.redraw |= self.ui.toast != toast;
+        self.ui.toast = toast;
         self.expires = Some(Instant::now() + Duration::from_secs(3))
     }
     fn selected(&self) -> Option<PathBuf> {
@@ -327,15 +428,17 @@ impl Controller {
         self.load(self.ui.listing.directory().clone().refreshed(), s);
     }
     fn load(&mut self, directory: Directory, s: Option<PathBuf>) {
+        self.redraw = true;
         self.drag = None;
         self.ui.loading = true;
+        self.breadcrumb = directory.accepted_spelling().to_owned();
+        self.breadcrumb_queued = false;
         self.ui.listing = Listing::empty(directory.clone());
-        self.ui.preview = None;
+        self.clear_preview();
         self.ui.top = 0;
         self.ui.row = 0;
         self.ui.neighbour_top = 0;
-        self.preview_rev += 1;
-        self.preview_queued = None;
+        self.invalidate_preview();
         let sel = s.or_else(|| match &self.want {
             Some((d, w)) if d == directory.physical() => w.clone(),
             _ => None,
@@ -369,6 +472,7 @@ impl Controller {
         };
         let (tx, rx) = mpsc::channel();
         self.mutation = Some(rx);
+        self.redraw |= !self.ui.loading;
         self.ui.loading = true;
         self.notify(working, Severity::Info);
         #[cfg(test)]
@@ -460,12 +564,46 @@ impl Controller {
         self.reload(self.selected());
     }
     fn preview(&mut self) {
+        self.invalidate_preview();
+        if self.preview_visible() {
+            if self.ui.preview.is_some() {
+                // Further selection changes must not extend the time the
+                // displayed preview can belong to a different file.
+                self.previous_preview_until
+                    .get_or_insert_with(|| Instant::now() + PREVIEW_GRACE);
+            }
+            self.request_preview();
+        } else {
+            self.clear_preview();
+        }
+    }
+    fn clear_preview(&mut self) {
         self.ui.preview = None;
+        self.previous_preview_until = None;
         self.ui.preview_x = 0;
         self.ui.preview_y = 0;
+    }
+    fn invalidate_preview(&mut self) {
+        self.preview_rev += 1;
         self.preview_queued = None;
-        if let Some(p) = self.selected() {
-            self.schedule_preview(p)
+    }
+    fn request_preview(&mut self) {
+        if let Some(path) = self.selected() {
+            self.schedule_preview(path)
+        }
+    }
+    fn preview_visible(&self) -> bool {
+        !ui::panes(self.width, self.height, &self.ui)[2].is_empty()
+    }
+    fn update_preview_visibility(&mut self, was_visible: bool) {
+        let visible = self.preview_visible();
+        if was_visible && !visible {
+            self.invalidate_preview();
+            if self.previous_preview_until.is_some() {
+                self.clear_preview();
+            }
+        } else if visible && !was_visible && self.ui.preview.is_none() {
+            self.request_preview();
         }
     }
     fn preview_max(&self) -> (usize, usize) {
@@ -475,15 +613,9 @@ impl Controller {
             .ui
             .preview
             .as_ref()
-            .map_or(0, |p| p.lines.len())
+            .map_or(0, |p| p.lines().len())
             .saturating_sub(rows);
-        let content = self.ui.preview.as_ref().map_or(0, |p| {
-            p.lines
-                .iter()
-                .map(|s| unicode_width::UnicodeWidthStr::width(s.as_str()))
-                .max()
-                .unwrap_or(0)
-        });
+        let content = self.ui.preview.as_ref().map_or(0, Preview::content_width);
         let max_x = content.saturating_sub(usize::from(panes[2].width.saturating_sub(2)));
         (max_x, max_y)
     }
@@ -555,6 +687,8 @@ impl Controller {
         }
     }
     pub fn after_edit(&mut self, p: PathBuf, r: std::io::Result<ExitStatus>) {
+        // The editor cleared Ratatui's screen before returning.
+        self.redraw = true;
         match r {
             Ok(s) => {
                 if !s.success() {
@@ -568,10 +702,18 @@ impl Controller {
             Err(e) => self.notify(format!("Cannot start editor: {e}"), Severity::Error),
         }
     }
-    fn navigate(&mut self, directory: io::Result<Directory>, select: Option<&std::ffi::OsStr>) {
+    fn navigate(
+        &mut self,
+        directory: Result<Directory, impl std::fmt::Display>,
+        select: Option<&std::ffi::OsStr>,
+    ) {
         match directory {
             Ok(directory) => {
                 let selected = select.map(|name| directory.physical().join(name));
+                // Keep the last frame on screen briefly. load() still replaces
+                // the active listing immediately, so input cannot use old entries.
+                self.navigation_paint_after
+                    .get_or_insert_with(|| Instant::now() + NAVIGATION_PAINT_GRACE);
                 self.load(directory, selected);
             }
             Err(e) => self.notify(e.to_string(), Severity::Error),
@@ -696,10 +838,7 @@ impl Controller {
                 } else {
                     PathBuf::from(data::edited_name(&s))
                 };
-                match self.ui.listing.directory().go_to(&p) {
-                    Ok(directory) => self.load(directory, None),
-                    Err(error) => self.notify(error, Severity::Error),
-                }
+                self.navigate(self.ui.listing.directory().go_to(&p), None);
                 return;
             }
         };
@@ -908,14 +1047,57 @@ impl Controller {
         if (self.width, self.height) == (w, h) {
             return;
         }
+        let was_visible = self.preview_visible();
+        self.redraw = true;
         self.width = w;
         self.height = h;
+        self.drag = None;
         self.ui.top = 0;
         self.ui.neighbour_top = 0;
+        let [folders, table, prev] = ui::panes(w, h, &self.ui);
+        if self.ui.focus == Focus::Folders && folders.width == 0
+            || self.ui.focus == Focus::Preview && prev.width == 0
+            || self.ui.focus == Focus::Table && table.width == 0
+        {
+            if table.width > 0 {
+                self.ui.focus = Focus::Table;
+            } else if prev.width > 0 {
+                self.ui.focus = Focus::Preview;
+            }
+        }
         self.clamp();
+        self.update_preview_visibility(was_visible);
     }
     pub fn handle(&mut self, event: Event, w: u16, h: u16) -> Effect {
         self.resize(w, h);
+        let was_visible = self.preview_visible();
+        // Inputs may hit a scroll limit, an inactive control, or no binding.
+        // Compare only the small UI state changed directly by input handlers.
+        let position = |ui: &Ui| {
+            (
+                ui.row,
+                ui.top,
+                ui.neighbour,
+                ui.neighbour_top,
+                ui.preview_x,
+                ui.preview_y,
+                ui.focus,
+                ui.compact_preview,
+            )
+        };
+        let before = position(&self.ui);
+        let dialog = self.ui.dialog.clone();
+        let effect = self.handle_input(event, w, h);
+        self.redraw |= before != position(&self.ui) || dialog != self.ui.dialog;
+        self.update_preview_visibility(was_visible);
+        // A symlink can change without input changing any controller state.
+        // If a frame is already due, draw() will request the validation.
+        if !self.redraw && !matches!(effect, Effect::Quit) {
+            self.request_breadcrumb();
+        }
+        effect
+    }
+    fn handle_input(&mut self, event: Event, w: u16, h: u16) -> Effect {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 if k.code == K::Char('q') && k.modifiers == M::CONTROL {
@@ -1044,21 +1226,6 @@ impl Controller {
                 } else if k.code == K::Char('r') && k.modifiers == M::CONTROL {
                     self.reload(self.selected())
                 }
-            }
-            Event::Resize(_, _) => {
-                self.drag = None;
-                let [folders, table, prev] = ui::panes(w, h, &self.ui);
-                if self.ui.focus == Focus::Folders && folders.width == 0
-                    || self.ui.focus == Focus::Preview && prev.width == 0
-                    || self.ui.focus == Focus::Table && table.width == 0
-                {
-                    if table.width > 0 {
-                        self.ui.focus = Focus::Table;
-                    } else if prev.width > 0 {
-                        self.ui.focus = Focus::Preview;
-                    }
-                }
-                self.clamp()
             }
             Event::Paste(s) => self.insert(&s.replace(['\n', '\r'], " ")),
             Event::Mouse(m) => {
@@ -1204,6 +1371,7 @@ mod controller_tests {
             c.poll();
             if c.list_worker.is_none()
                 && c.preview_worker.is_none()
+                && c.breadcrumb_worker.is_none()
                 && c.mutation.is_none()
                 && c.list_queued.is_none()
                 && c.preview_queued.is_none()
@@ -1305,10 +1473,7 @@ mod controller_tests {
 
         let (tx, rx) = mpsc::channel::<Reply>();
         tx.send(Reply::Preview(
-            Preview {
-                meta: vec!["stale".into()],
-                lines: vec!["stale".into()],
-            },
+            Preview::new(vec!["stale".into()], vec!["stale".into()]),
             selected.clone(),
         ))
         .expect("send");
@@ -1327,6 +1492,110 @@ mod controller_tests {
     }
 
     #[test]
+    fn selection_keeps_previous_preview_until_replacement() {
+        let tmp = test_dir(&[("a.txt", "previous body"), ("b.txt", "replacement body")]);
+        let mut c = Controller::new(tmp.path().to_path_buf());
+        settle(&mut c);
+
+        // Hold the preview lane so the intermediate frame is observable.
+        let (tx, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("previous body"), "{frame}");
+        assert!(!frame.contains("Loading preview"), "{frame}");
+
+        let deadline = c.previous_preview_until.unwrap();
+        drop(tx);
+        settle(&mut c);
+        c.poll_at(deadline);
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("replacement body"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
+    #[test]
+    fn slow_preview_shows_latest_loading_message_at_first_selection_deadline() {
+        let tmp = test_dir(&[
+            ("a.txt", "previous body"),
+            ("b.txt", "middle"),
+            ("c.txt", "latest"),
+        ]);
+        let mut c = Controller::new(tmp.path().to_path_buf());
+        settle(&mut c);
+        let (_hold, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        let deadline = c.previous_preview_until.unwrap();
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        c.redraw = false;
+
+        c.poll_at(deadline - Duration::from_nanos(1));
+        assert!(!c.needs_redraw(), "a pending preview must not repaint");
+        c.poll_at(deadline);
+        assert!(c.needs_redraw(), "the deadline must repaint without input");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("Loading preview: c.txt"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
+    fn open_through_alias() -> (tempfile::TempDir, Controller) {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let physical = tmp.path().join("physical");
+        std::fs::create_dir(&physical).unwrap();
+        std::fs::write(physical.join("a.txt"), "previous body").unwrap();
+        std::fs::write(physical.join("b.txt"), "replacement body").unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(physical, &alias).unwrap();
+        let mut c = Controller::open(alias, None).unwrap();
+        settle(&mut c);
+        (tmp, c)
+    }
+
+    #[test]
+    fn quit_does_not_wait_for_breadcrumb_metadata() {
+        let (_tmp, mut c) = open_through_alias();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        settle(&mut c);
+
+        data::FORBID_BREADCRUMB_LOOKUP.set(true);
+        let effect = c.handle(key(K::Char('q'), M::CONTROL), 80, 24);
+        assert!(matches!(effect, Effect::Quit));
+        assert!(c.breadcrumb_worker.is_none());
+    }
+
+    #[test]
+    fn preview_deadline_does_not_wait_for_breadcrumb_metadata() {
+        let (_tmp, mut c) = open_through_alias();
+        let (_hold, rx) = mpsc::channel::<Reply>();
+        c.preview_worker = Some((c.preview_rev, rx));
+        c.handle(key(K::Down, M::empty()), 80, 24);
+        let deadline = c.previous_preview_until.unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+
+        data::FORBID_BREADCRUMB_LOOKUP.set(true);
+        c.handle(key(K::Char('z'), M::empty()), 80, 24);
+        c.poll_at(deadline);
+        assert!(c.needs_redraw());
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("Loading preview: b.txt"), "{frame}");
+        assert!(!frame.contains("previous body"), "{frame}");
+    }
+
+    #[test]
     fn late_preview_cannot_replace_newer_selection() {
         let tmp = test_dir(&[("a.txt", "old"), ("b.txt", "middle"), ("c.txt", "new")]);
         let mut c = Controller::new(tmp.path().to_path_buf());
@@ -1341,8 +1610,8 @@ mod controller_tests {
             .unwrap();
         settle(&mut c);
         let preview = c.ui.preview.as_ref().expect("new preview");
-        assert!(preview.lines.iter().any(|line| line.contains("new")));
-        assert!(!preview.lines.iter().any(|line| line.contains("old")));
+        assert!(preview.lines().iter().any(|line| line.contains("new")));
+        assert!(!preview.lines().iter().any(|line| line.contains("old")));
     }
 
     #[test]
@@ -1466,6 +1735,67 @@ mod controller_tests {
             )
         );
         assert!(c.clip.is_some(), "copy keeps the clipboard");
+    }
+
+    #[test]
+    fn navigation_paints_loading_only_if_the_listing_is_slow() {
+        let tmp = test_dir(&[("parent.txt", "parent")]);
+        let child = tmp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("child.txt"), "child").unwrap();
+        for submit in [K::Backspace, K::Enter] {
+            let mut c = Controller::new(child.clone());
+            settle(&mut c);
+            if submit == K::Enter {
+                c.handle(key(K::Char('g'), M::empty()), 80, 24);
+                c.handle(Event::Paste("..".into()), 80, 24);
+            }
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| c.draw(frame)).unwrap();
+
+            let started = Instant::now();
+            let (hold_tx, hold_rx) = mpsc::channel();
+            c.list_worker = Some((c.list_rev, hold_rx));
+            c.handle(key(submit, M::empty()), 80, 24);
+            c.poll_at(started);
+            assert!(
+                !c.needs_redraw(),
+                "{submit:?}: quick navigation must not paint loading"
+            );
+            c.handle(key(K::Char('y'), M::empty()), 80, 24);
+            assert!(c.clip.is_none(), "copy must not target the old listing");
+            drop(hold_tx);
+            c.poll_at(started);
+            // Deliver the real worker result with the clock still inside the grace period.
+            let (rev, rx) = c.list_worker.take().unwrap();
+            let listing = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(listing).unwrap();
+            c.list_worker = Some((rev, rx));
+            c.poll_at(started);
+            assert!(c.needs_redraw(), "the destination should paint immediately");
+            terminal.draw(|frame| c.draw(frame)).unwrap();
+            let frame = terminal.backend().to_string();
+            assert!(frame.contains("parent.txt"), "{frame}");
+            assert!(!frame.contains("Loading folder"), "{frame}");
+        }
+
+        let mut c = Controller::new(tmp.path().to_path_buf());
+        settle(&mut c);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        let started = Instant::now();
+        let (_hold_tx, hold_rx) = mpsc::channel();
+        c.list_worker = Some((c.list_rev, hold_rx));
+        c.handle(key(K::Enter, M::empty()), 80, 24);
+        c.poll_at(started + Duration::from_secs(1));
+        assert!(c.needs_redraw(), "slow navigation must paint loading");
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        let frame = terminal.backend().to_string();
+        assert!(frame.contains("Loading folder"), "{frame}");
+        assert!(!frame.contains("parent.txt"), "{frame}");
     }
 
     #[test]
@@ -1635,7 +1965,7 @@ mod controller_tests {
         let max =
             c.ui.preview
                 .as_ref()
-                .map_or(0, |p| p.lines.len())
+                .map_or(0, |p| p.lines().len())
                 .saturating_sub(rows);
         assert_eq!(c.ui.preview_y, max);
 
@@ -1644,7 +1974,7 @@ mod controller_tests {
         let max =
             c.ui.preview
                 .as_ref()
-                .map_or(0, |p| p.lines.len())
+                .map_or(0, |p| p.lines().len())
                 .saturating_sub(rows);
         assert_eq!(c.ui.preview_y, max);
     }
@@ -2257,20 +2587,45 @@ mod controller_tests {
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 24)).unwrap();
-        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         assert!(screen.contains(&format!("Files  /  {}", shortcut.display())));
         assert!(screen.contains("original-marker"));
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
+        assert!(!c.needs_redraw(), "an unchanged breadcrumb must stay quiet");
 
         std::fs::remove_file(&shortcut).unwrap();
         std::os::unix::fs::symlink(&replacement, &shortcut).unwrap();
-        c.handle(Event::Resize(124, 28), 124, 28);
-        terminal.backend_mut().resize(124, 28);
-        terminal.draw(|frame| ui::draw(frame, &c.ui)).unwrap();
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
+        assert!(
+            c.needs_redraw(),
+            "ignored input must still catch the retarget"
+        );
+        terminal.draw(|frame| c.draw(frame)).unwrap();
         let screen = terminal.backend().to_string();
         let physical = original.canonicalize().unwrap();
         assert!(
             screen.contains(&format!("Files  /  {}", physical.display())),
+            "{screen}"
+        );
+        assert!(screen.contains("original-marker"));
+        c.handle(key(K::Char('z'), M::empty()), 120, 24);
+        settle(&mut c);
+        assert!(!c.needs_redraw(), "the fallback breadcrumb must stay quiet");
+
+        // A redraw without input must also revalidate the current directory.
+        std::fs::remove_file(&shortcut).unwrap();
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+        terminal.backend_mut().resize(124, 28);
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        settle(&mut c);
+        assert!(c.needs_redraw());
+        terminal.draw(|frame| c.draw(frame)).unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(
+            screen.contains(&format!("Files  /  {}", shortcut.display())),
             "{screen}"
         );
         assert!(screen.contains("original-marker"), "{screen}");

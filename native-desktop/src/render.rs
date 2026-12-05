@@ -66,7 +66,16 @@ pub fn layout(config: &Config) -> Result<String> {
 
 pub fn settings(config: &Config) -> Result<String> {
     let mut text = String::from(include_str!("theme.kdl"));
-    text.push_str("\nkeybinds {\n shared_except \"locked\" {\n");
+    text.push_str(
+        r#"
+keybinds {
+ session {
+  unbind "w" "c" "p" "a" "s" "l"
+ }
+ shared_except "locked" {
+  unbind "Alt p" "Alt Shift p"
+"#,
+    );
     let count = config
         .views
         .iter()

@@ -15,6 +15,9 @@ serde_json = "1"
 tempfile = "3"
 tdnext-manager = { path = "../../native-manager" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

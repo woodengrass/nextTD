@@ -1,0 +1,80 @@
+diff --git a/zellij-server/src/background_jobs.rs b/zellij-server/src/background_jobs.rs
+index 38db3b7..0ca5037 100644
+--- a/zellij-server/src/background_jobs.rs
++++ b/zellij-server/src/background_jobs.rs
+@@ -65,6 +65,7 @@ pub enum BackgroundJob {
+     ),
+     HighlightPanesWithMessage(Vec<PaneId>, String),
+     RenderToClients,
++    RenderToClientsAfterPtyOutput,
+     QueryZellijWebServerStatus,
+     ClearHelpText {
+         client_id: ClientId,
+@@ -94,7 +95,9 @@ impl From<&BackgroundJob> for BackgroundJobContext {
+             BackgroundJob::RunCommand(..) => BackgroundJobContext::RunCommand,
+             BackgroundJob::WebRequest(..) => BackgroundJobContext::WebRequest,
+             BackgroundJob::ReportPluginList(..) => BackgroundJobContext::ReportPluginList,
+-            BackgroundJob::RenderToClients => BackgroundJobContext::ReportPluginList,
++            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput => {
++                BackgroundJobContext::ReportPluginList
++            },
+             BackgroundJob::HighlightPanesWithMessage(..) => {
+                 BackgroundJobContext::HighlightPanesWithMessage
+             },
+@@ -164,6 +167,7 @@ pub(crate) fn background_jobs_main(
+     let serialization_interval = serialization_interval.map(|s| s * 1000); // convert to
+                                                                            // milliseconds
+     let last_render_request: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
++    let mut last_pty_render_request: Option<Instant> = None;
+     let pending_help_text_clear: Arc<Mutex<HashMap<ClientId, Instant>>> =
+         Arc::new(Mutex::new(HashMap::new()));
+     let pending_command_output_flash_clear: Arc<Mutex<HashMap<PaneId, Instant>>> =
+@@ -451,7 +455,20 @@ pub(crate) fn background_jobs_main(
+                     });
+                 }
+             },
+-            BackgroundJob::RenderToClients => {
++            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput => {
++                if matches!(job, BackgroundJob::RenderToClientsAfterPtyOutput) {
++                    let now = Instant::now();
++                    let quiet_period = Duration::from_millis(2 * REPAINT_DELAY_MS);
++                    let was_quiet = last_pty_render_request
++                        .replace(now)
++                        .is_none_or(|last| now.duration_since(last) >= quiet_period);
++                    if was_quiet {
++                        // Forwarding a key can already have scheduled a render.
++                        // Let the first PTY output lead; keep that timer for follow-up work.
++                        let _ = bus.senders.send_to_screen(ScreenInstruction::RenderToClients);
++                        continue;
++                    }
++                }
+                 // last_render_request being Some() represents a render request that is pending
+                 // last_render_request is only ever set to Some() if an async task is spawned to
+                 // send the actual render instruction
+diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
+index 0f6c5c9..529c4bc 100644
+--- a/zellij-server/src/screen.rs
++++ b/zellij-server/src/screen.rs
+@@ -8246,7 +8246,7 @@ pub(crate) fn screen_thread_main(
+                 let _ = screen
+                     .bus
+                     .senders
+-                    .send_to_background_jobs(BackgroundJob::RenderToClients);
++                    .send_to_background_jobs(BackgroundJob::RenderToClientsAfterPtyOutput);
+             },
+             ScreenInstruction::PluginBytes(mut plugin_render_assets) => {
+                 for plugin_render_asset in plugin_render_assets.iter_mut() {
+diff --git a/zellij-server/src/unit/screen_tests.rs b/zellij-server/src/unit/screen_tests.rs
+index ddc7a67..65fd124 100644
+--- a/zellij-server/src/unit/screen_tests.rs
++++ b/zellij-server/src/unit/screen_tests.rs
+@@ -802,7 +802,8 @@ impl MockScreen {
+                         .expect("failed to receive event on channel");
+                     received_background_jobs.lock().unwrap().push(event.clone());
+                     match event {
+-                        BackgroundJob::RenderToClients => {
++                        BackgroundJob::RenderToClients
++                        | BackgroundJob::RenderToClientsAfterPtyOutput => {
+                             let _ = to_screen.send(ScreenInstruction::RenderToClients);
+                         },
+                         BackgroundJob::Exit => {

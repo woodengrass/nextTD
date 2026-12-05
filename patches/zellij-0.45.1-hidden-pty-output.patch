@@ -1,0 +1,707 @@
+diff --git a/zellij-server/src/background_jobs.rs b/zellij-server/src/background_jobs.rs
+index 0ca5037..75ecdf0 100644
+--- a/zellij-server/src/background_jobs.rs
++++ b/zellij-server/src/background_jobs.rs
+@@ -65,7 +65,7 @@ pub enum BackgroundJob {
+     ),
+     HighlightPanesWithMessage(Vec<PaneId>, String),
+     RenderToClients,
+-    RenderToClientsAfterPtyOutput,
++    RenderToClientsAfterPtyOutput(Instant),
+     QueryZellijWebServerStatus,
+     ClearHelpText {
+         client_id: ClientId,
+@@ -95,7 +95,7 @@ impl From<&BackgroundJob> for BackgroundJobContext {
+             BackgroundJob::RunCommand(..) => BackgroundJobContext::RunCommand,
+             BackgroundJob::WebRequest(..) => BackgroundJobContext::WebRequest,
+             BackgroundJob::ReportPluginList(..) => BackgroundJobContext::ReportPluginList,
+-            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput => {
++            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput(_) => {
+                 BackgroundJobContext::ReportPluginList
+             },
+             BackgroundJob::HighlightPanesWithMessage(..) => {
+@@ -129,6 +129,28 @@ static REPAINT_DELAY_MS: u64 = 10;
+ static HELP_TEXT_DEBOUNCE_DURATION: u64 = 5000;
+ static COMMAND_OUTPUT_FLASH_DURATION_MS: u64 = 400;
+
++fn first_pty_render_after_quiet(last_arrival: &mut Option<Instant>, arrival: Instant) -> bool {
++    let previous = last_arrival.replace(last_arrival.map_or(arrival, |last| last.max(arrival)));
++    let quiet_period = Duration::from_millis(2 * REPAINT_DELAY_MS);
++    previous.is_none_or(|last| arrival.saturating_duration_since(last) >= quiet_period)
++}
++
++#[test]
++fn pty_render_quiet_period_uses_arrival_even_when_requests_queue() {
++    let first = Instant::now();
++    let second = first + Duration::from_millis(32);
++    let mut last_arrival = None;
++
++    // The worker drains pending requests together, but the writes were separated by quiet.
++    assert!(first_pty_render_after_quiet(&mut last_arrival, first));
++    assert!(first_pty_render_after_quiet(&mut last_arrival, second));
++    assert!(!first_pty_render_after_quiet(&mut last_arrival, first));
++    assert!(!first_pty_render_after_quiet(
++        &mut last_arrival,
++        second + Duration::from_millis(4)
++    ));
++}
++
+ #[derive(Clone)]
+ pub struct SessionScanState {
+     pub current_session_name: Arc<Mutex<String>>,
+@@ -455,14 +477,9 @@ pub(crate) fn background_jobs_main(
+                     });
+                 }
+             },
+-            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput => {
+-                if matches!(job, BackgroundJob::RenderToClientsAfterPtyOutput) {
+-                    let now = Instant::now();
+-                    let quiet_period = Duration::from_millis(2 * REPAINT_DELAY_MS);
+-                    let was_quiet = last_pty_render_request
+-                        .replace(now)
+-                        .is_none_or(|last| now.duration_since(last) >= quiet_period);
+-                    if was_quiet {
++            BackgroundJob::RenderToClients | BackgroundJob::RenderToClientsAfterPtyOutput(_) => {
++                if let BackgroundJob::RenderToClientsAfterPtyOutput(arrival) = job {
++                    if first_pty_render_after_quiet(&mut last_pty_render_request, arrival) {
+                         // Forwarding a key can already have scheduled a render.
+                         // Let the first PTY output lead; keep that timer for follow-up work.
+                         let _ = bus.senders.send_to_screen(ScreenInstruction::RenderToClients);
+diff --git a/zellij-server/src/pty.rs b/zellij-server/src/pty.rs
+index 68a2371..0d617b0 100644
+--- a/zellij-server/src/pty.rs
++++ b/zellij-server/src/pty.rs
+@@ -608,7 +608,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>) -> Result<()> {
+                             if run_command.hold_on_close {
+                                 pty.bus
+                                     .senders
+-                                    .send_to_screen(ScreenInstruction::PtyBytes(
++                                    .send_to_screen(ScreenInstruction::pty_bytes(
+                                         *terminal_id,
+                                         format!(
+                                             "Command not found: {}",
+@@ -660,7 +660,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>) -> Result<()> {
+                             if run_command.hold_on_close {
+                                 pty.bus
+                                     .senders
+-                                    .send_to_screen(ScreenInstruction::PtyBytes(
++                                    .send_to_screen(ScreenInstruction::pty_bytes(
+                                         *terminal_id,
+                                         format!(
+                                             "Command not found: {}",
+@@ -2378,7 +2378,7 @@ fn send_command_not_found_to_screen(
+ ) -> Result<()> {
+     let err_context = || format!("failed to send command_not_fount for terminal {terminal_id}");
+     senders
+-        .send_to_screen(ScreenInstruction::PtyBytes(
++        .send_to_screen(ScreenInstruction::pty_bytes(
+             terminal_id,
+             format!("Command not found: {}\n\rIf you were including arguments as part of the command, try including them as 'args' instead.", run_command.command.display())
+                 .as_bytes()
+diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
+index 529c4bc..d24d4aa 100644
+--- a/zellij-server/src/screen.rs
++++ b/zellij-server/src/screen.rs
+@@ -94,7 +94,7 @@ use crate::{
+     plugins::{DumpSessionLayoutResponse, PluginId, PluginInstruction, PluginRenderAsset},
+     pty::{get_default_shell, ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
+     pty_writer::PtyWriteInstruction,
+-    tab::{GuestChoiceIndicator, SuppressedPanes, Tab},
++    tab::{GuestChoiceIndicator, PaneOutputVisibility, SuppressedPanes, Tab},
+     thread_bus::Bus,
+     ui::loading_indication::LoadingIndication,
+     ClientId, ServerInstruction,
+@@ -352,7 +352,7 @@ pub struct TabOverrideResult {
+ /// Instructions that can be sent to the [`Screen`].
+ #[derive(Debug, Clone)]
+ pub enum ScreenInstruction {
+-    PtyBytes(u32, VteBytes),
++    PtyBytes(u32, VteBytes, Instant),
+     PluginBytes(Vec<PluginRenderAsset>),
+     Render,
+     RenderToClients,
+@@ -969,6 +969,12 @@ pub enum ScreenInstruction {
+     ToggleHostFullscreen(ClientId, Option<NotificationEnd>),
+ }
+
++impl ScreenInstruction {
++    pub fn pty_bytes(pid: u32, bytes: VteBytes) -> Self {
++        Self::PtyBytes(pid, bytes, Instant::now())
++    }
++}
++
+ impl From<&ScreenInstruction> for ScreenContext {
+     fn from(screen_instruction: &ScreenInstruction) -> Self {
+         match *screen_instruction {
+@@ -4324,7 +4330,7 @@ impl Screen {
+                 );
+
+                 let focused_tab_index_of_followed_client_id =
+-                    *self.active_tab_ids.get(&followed_client_id).unwrap_or(&0);
++                    self.watched_tab_index(followed_client_id);
+                 let followed_content_size = self
+                     .tabs
+                     .get(&focused_tab_index_of_followed_client_id)
+@@ -4408,6 +4414,10 @@ impl Screen {
+         &self.tabs
+     }
+
++    fn watched_tab_index(&self, followed_client_id: ClientId) -> usize {
++        self.active_tab_ids.get(&followed_client_id).copied().unwrap_or(0)
++    }
++
+     /// Returns an immutable reference to this [`Screen`]'s active [`Tab`].
+     pub fn get_active_tab(&self, client_id: ClientId) -> Result<&Tab> {
+         match self.active_tab_ids.get(&client_id) {
+@@ -8222,31 +8232,75 @@ pub(crate) fn screen_thread_main(
+         let _resize_cache = ResizeCache::new(thread_senders.clone());
+
+         match event {
+-            ScreenInstruction::PtyBytes(pid, vte_bytes) => {
+-                screen
+-                    .pane_output_activity
+-                    .insert(PaneId::Terminal(pid), Instant::now());
+-                let all_tabs = screen.get_tabs_mut();
+-                let mut vte_bytes = Some(vte_bytes);
+-                for tab in all_tabs.values_mut() {
+-                    if tab.has_terminal_pid(pid) {
+-                        if let Some(bytes) = vte_bytes.take() {
+-                            tab.handle_pty_bytes(pid, bytes)
+-                                .context("failed to process pty bytes")?;
+-                        }
+-                        break;
+-                    }
+-                }
+-                if let Some(vte_bytes) = vte_bytes {
++            ScreenInstruction::PtyBytes(pid, vte_bytes, arrival) => {
++                let pane_id = PaneId::Terminal(pid);
++                screen.pane_output_activity.insert(pane_id, arrival);
++                let watched_tab_index = screen
++                    .followed_client_id
++                    .filter(|_| !screen.watcher_clients.is_empty())
++                    .map(|client_id| screen.watched_tab_index(client_id));
++                let Some((&tab_index, tab)) = screen
++                    .tabs
++                    .iter_mut()
++                    .find(|(_, tab)| tab.has_terminal_pid(pid))
++                else {
+                     pending_events_waiting_for_pane
+-                        .entry(PaneId::Terminal(pid))
++                        .entry(pane_id)
+                         .or_default()
+-                        .push(ScreenInstruction::PtyBytes(pid, vte_bytes));
++                        .push(ScreenInstruction::PtyBytes(pid, vte_bytes, arrival));
++                    continue;
++                };
++                let output_visibility =
++                    if !tab.has_no_connected_clients() || watched_tab_index == Some(tab_index) {
++                        tab.pane_output_visibility(pane_id)
++                    } else {
++                        PaneOutputVisibility::Hidden
++                    };
++                let content_visible = matches!(output_visibility, PaneOutputVisibility::Content);
++                let old_tab_title = if content_visible {
++                    None
++                } else {
++                    tab.single_pane_tab_name()
++                };
++                tab.handle_pty_bytes(pid, vte_bytes)
++                    .context("failed to process pty bytes")?;
++                let stack_header_changed = if let PaneOutputVisibility::Title { text, scroll } =
++                    output_visibility
++                {
++                    match tab.pane_output_visibility(pane_id) {
++                        PaneOutputVisibility::Title { text: new_text, scroll: new_scroll } => {
++                            text != new_text
++                                || (scroll != new_scroll
++                                    && tab.get_pane_with_id(pane_id).is_some_and(|pane| {
++                                        pane.header_scroll_changed(scroll.unwrap_or_default())
++                                    }))
++                        },
++                        _ => true,
++                    }
++                } else {
++                    false
++                };
++                // Hidden output can still change a visible title or ring the host bell.
++                if content_visible
++                    || stack_header_changed
++                    || old_tab_title != tab.single_pane_tab_name()
++                    || tab
++                        .get_pane_with_id(pane_id)
++                        .is_some_and(|pane| pane.has_bell())
++                {
++                    let _ = screen
++                        .bus
++                        .senders
++                        .send_to_background_jobs(BackgroundJob::RenderToClientsAfterPtyOutput(
++                            arrival,
++                        ));
++                } else if screen
++                    .pane_render_subscribers
++                    .values()
++                    .any(|subscriber| subscriber.pane_ids.contains(&pane_id.into()))
++                {
++                    screen.deliver_to_pane_subscribers_directly();
+                 }
+-                let _ = screen
+-                    .bus
+-                    .senders
+-                    .send_to_background_jobs(BackgroundJob::RenderToClientsAfterPtyOutput);
+             },
+             ScreenInstruction::PluginBytes(mut plugin_render_assets) => {
+                 for plugin_render_asset in plugin_render_assets.iter_mut() {
+diff --git a/zellij-server/src/tab/mod.rs b/zellij-server/src/tab/mod.rs
+index 8e5a6d0..d3654f9 100644
+--- a/zellij-server/src/tab/mod.rs
++++ b/zellij-server/src/tab/mod.rs
+@@ -52,7 +52,7 @@ use crate::{
+     panes::kitty_graphics::{KittyHostSupport, KittyImageStore},
+     panes::nested_session_modal::GuestModalShortcuts,
+     panes::sixel::SixelImageStore,
+-    panes::{FloatingPanes, TiledPanes},
++    panes::{pane_geom_is_inside_viewport, FloatingPanes, TiledPanes},
+     panes::{LinkHandler, PaneId, PluginPane, TerminalPane, EMPTY_TERMINAL_CHARACTER},
+     plugins::PluginInstruction,
+     pty::{ClientTabIndexOrPaneId, PtyInstruction, VteBytes},
+@@ -185,6 +185,15 @@ enum BufferedTabInstruction {
+     HoldPane(PaneId, Option<i32>, bool, RunCommand), // Option<i32> is the exit status, bool is is_first_run
+ }
+
++pub(crate) enum PaneOutputVisibility {
++    Hidden,
++    Title {
++        text: String,
++        scroll: Option<(usize, usize)>,
++    },
++    Content,
++}
++
+ pub(crate) struct Tab {
+     pub id: usize,
+     pub position: usize,
+@@ -729,6 +738,9 @@ pub trait Pane {
+     fn scroll_position(&self) -> (usize, usize) {
+         (0, 0)
+     }
++    fn header_scroll_changed(&self, _previous: (usize, usize)) -> bool {
++        false
++    }
+     fn is_held(&self) -> bool {
+         false
+     }
+@@ -3922,6 +3934,56 @@ impl Tab {
+     pub fn has_non_suppressed_pane_with_pid(&self, pid: &PaneId) -> bool {
+         self.tiled_panes.panes_contain(pid) || self.floating_panes.panes_contain(pid)
+     }
++    pub fn pane_output_visibility(&self, pane_id: PaneId) -> PaneOutputVisibility {
++        use PaneOutputVisibility::{Content, Hidden, Title};
++
++        let floating_fullscreen = self.floating_panes.fullscreen_pane_id();
++        if let Some(pane) = self.floating_panes.get_pane(pane_id) {
++            let visible = !self.tiled_panes.fullscreen_covers_ui()
++                && floating_fullscreen.map_or_else(
++                    || pane.position_and_size().is_pinned || self.floating_panes.panes_are_visible(),
++                    |fullscreen| fullscreen == pane_id,
++                );
++            return if visible { Content } else { Hidden };
++        }
++
++        let covered_by_fullscreen = |geom: &PaneGeom| {
++            // Regular floating fullscreen leaves any UI outside its viewport visible.
++            floating_fullscreen
++                .and_then(|id| self.floating_panes.get_pane(id))
++                .is_some_and(|pane| pane_geom_is_inside_viewport(&pane.current_geom().into(), geom))
++        };
++        if let Some(pane) = self.tiled_panes.get_pane(pane_id) {
++            let geom = pane.current_geom();
++            if self.tiled_panes.panes_to_hide_contains(pane_id) || covered_by_fullscreen(&geom) {
++                return Hidden;
++            }
++            return if geom.is_stacked() && geom.rows.is_fixed() {
++                Title {
++                    text: pane.current_title(),
++                    scroll: pane.selectable().then(|| pane.scroll_position()),
++                }
++            } else {
++                Content
++            };
++        }
++        let visible_stack_pane = self
++            .stack_list_id_of_member(&pane_id)
++            .and_then(|id| self.stack_lists.get(&id))
++            .and_then(|list| self.tiled_panes.get_pane(list.visible));
++        if !self.tiled_panes.fullscreen_is_active()
++            && visible_stack_pane.is_some_and(|pane| !covered_by_fullscreen(&pane.position_and_size()))
++        {
++            if let Some((_, pane)) = self.suppressed_panes.get(&pane_id) {
++                return Title {
++                    text: pane.stack_list_entry_label(),
++                    // Stack-list headers show scrollback even for suppressed panes.
++                    scroll: Some(pane.scroll_position()),
++                };
++            }
++        }
++        Hidden
++    }
+     pub fn set_pane_is_nested_guest(&mut self, pane_id: PaneId, is_nested_guest: bool) {
+         if let Some(pane) = self
+             .tiled_panes
+diff --git a/zellij-server/src/panes/terminal_pane.rs b/zellij-server/src/panes/terminal_pane.rs
+--- a/zellij-server/src/panes/terminal_pane.rs
++++ b/zellij-server/src/panes/terminal_pane.rs
+@@ -1174,6 +1174,12 @@ impl Pane for TerminalPane {
+     fn scroll_position(&self) -> (usize, usize) {
+         self.grid.scrollback_position_and_length()
+     }
++    fn header_scroll_changed(&self, previous: (usize, usize)) -> bool {
++        let current = self.scroll_position();
++        self.frame
++            .values()
++            .any(|frame| frame.header_scroll_changed(previous, current))
++    }
+     fn exit_status(&self) -> Option<i32> {
+         self.is_held
+             .as_ref()
+diff --git a/zellij-server/src/ui/pane_boundaries_frame.rs b/zellij-server/src/ui/pane_boundaries_frame.rs
+--- a/zellij-server/src/ui/pane_boundaries_frame.rs
++++ b/zellij-server/src/ui/pane_boundaries_frame.rs
+@@ -105,4 +105,4 @@ pub struct FrameParams {
+-#[derive(Default, PartialEq)]
++#[derive(Clone, Default, PartialEq)]
+ pub struct PaneFrame {
+     pub geom: Viewport,
+     pub title: String,
+@@ -846,6 +846,29 @@ impl PaneFrame {
+         line.append(&mut scroll_part);
+         line
+     }
++    pub(crate) fn header_scroll_changed(
++        &self,
++        previous: (usize, usize),
++        current: (usize, usize),
++    ) -> bool {
++        if self.omit_title {
++            return false;
++        }
++        // Use the client's header layout: there may be no room for the
++        // indicator, or only enough room for its abbreviated form.
++        let header = |frame: &Self| {
++            if let Some(entry) = &frame.stack_list_entry {
++                Some(frame.render_stack_list_entry(entry))
++            } else {
++                frame.render_one_line_title().ok()
++            }
++        };
++        let mut frame = self.clone();
++        frame.scroll_position = previous;
++        let before = header(&frame);
++        frame.scroll_position = current;
++        before != header(&frame)
++    }
+     fn render_one_line_title(&self) -> Result<Vec<TerminalCharacter>> {
+         if self.should_draw_pane_frames {
+             let total_title_length = self.geom.cols.saturating_sub(2);
+diff --git a/zellij-server/src/terminal_bytes.rs b/zellij-server/src/terminal_bytes.rs
+index 0fcdc4c..c6a8e38 100644
+--- a/zellij-server/src/terminal_bytes.rs
++++ b/zellij-server/src/terminal_bytes.rs
+@@ -59,6 +59,7 @@ impl TerminalBytes {
+                     break;
+                 },
+                 Ok(n_bytes) => {
++                    let arrival = Instant::now();
+                     self.activity_flag.store(true, Ordering::Relaxed);
+                     let bytes = &buf[..n_bytes];
+                     if self.debug {
+@@ -67,6 +68,7 @@ impl TerminalBytes {
+                     self.async_send_to_screen(ScreenInstruction::PtyBytes(
+                         self.terminal_id,
+                         bytes.to_vec(),
++                        arrival,
+                     ))
+                     .await
+                     .with_context(err_context)?;
+diff --git a/zellij-server/src/unit/screen_tests.rs b/zellij-server/src/unit/screen_tests.rs
+index 65fd124..7bf230f 100644
+--- a/zellij-server/src/unit/screen_tests.rs
++++ b/zellij-server/src/unit/screen_tests.rs
+@@ -803,7 +803,7 @@ impl MockScreen {
+                     received_background_jobs.lock().unwrap().push(event.clone());
+                     match event {
+                         BackgroundJob::RenderToClients
+-                        | BackgroundJob::RenderToClientsAfterPtyOutput => {
++                        | BackgroundJob::RenderToClientsAfterPtyOutput(_) => {
+                             let _ = to_screen.send(ScreenInstruction::RenderToClients);
+                         },
+                         BackgroundJob::Exit => {
+@@ -2971,7 +2971,7 @@ pub fn send_cli_dump_screen_action() {
+         pane_id: None,
+         ansi: false,
+     };
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "fill pane up with something".as_bytes().to_vec(),
+     ));
+@@ -3005,7 +3005,7 @@ pub fn send_cli_edit_scrollback_action() {
+         pane_id: None,
+         ansi: false,
+     };
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "fill pane up with something".as_bytes().to_vec(),
+     ));
+@@ -3061,7 +3061,7 @@ pub fn send_cli_scroll_up_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3106,7 +3106,7 @@ pub fn send_cli_scroll_down_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3153,7 +3153,7 @@ pub fn send_cli_scroll_to_bottom_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3202,7 +3202,7 @@ pub fn send_cli_scroll_to_top_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3245,7 +3245,7 @@ pub fn send_cli_page_scroll_up_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3288,7 +3288,7 @@ pub fn send_cli_page_scroll_down_action() {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+     std::thread::sleep(std::time::Duration::from_millis(100)); // give time for the async render
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3338,7 +3338,7 @@ pub fn send_cli_half_page_scroll_up_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -3381,7 +3381,7 @@ pub fn send_cli_half_page_scroll_down_action() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -6426,7 +6426,7 @@ fn integration_pty_bytes_delivered_to_subscriber() {
+         });
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "hello world\r\n".as_bytes().to_vec(),
+     ));
+@@ -6554,7 +6554,7 @@ fn integration_scrollback_from_pre_subscription_pty_bytes() {
+     }
+     let _ = mock_screen
+         .to_screen
+-        .send(ScreenInstruction::PtyBytes(0, data.as_bytes().to_vec()));
++        .send(ScreenInstruction::pty_bytes(0, data.as_bytes().to_vec()));
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+     let _ = mock_screen
+@@ -6567,7 +6567,7 @@ fn integration_scrollback_from_pre_subscription_pty_bytes() {
+         });
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "post subscribe line\r\n".as_bytes().to_vec(),
+     ));
+@@ -6671,7 +6671,7 @@ fn integration_no_scrollback_when_not_requested() {
+     }
+     let _ = mock_screen
+         .to_screen
+-        .send(ScreenInstruction::PtyBytes(0, data.as_bytes().to_vec()));
++        .send(ScreenInstruction::pty_bytes(0, data.as_bytes().to_vec()));
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+     let _ = mock_screen
+@@ -6684,7 +6684,7 @@ fn integration_no_scrollback_when_not_requested() {
+         });
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "post subscribe\r\n".as_bytes().to_vec(),
+     ));
+@@ -6750,7 +6750,7 @@ fn integration_subscriber_survives_after_regular_client_detach() {
+         .send(ScreenInstruction::RemoveClient(1));
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "after detach\r\n".as_bytes().to_vec(),
+     ));
+@@ -7648,7 +7648,7 @@ pub fn send_cli_dump_screen_action_with_ansi() {
+         pane_id: None,
+         ansi: true,
+     };
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "\x1b[31mred text\x1b[0m".as_bytes().to_vec(),
+     ));
+@@ -7688,7 +7688,7 @@ pub fn send_cli_dump_screen_action_without_ansi_strips_codes() {
+         pane_id: None,
+         ansi: false,
+     };
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "\x1b[31mred text\x1b[0m".as_bytes().to_vec(),
+     ));
+@@ -7726,7 +7726,7 @@ pub fn send_cli_edit_scrollback_action_with_ansi() {
+         pane_id: None,
+         ansi: true,
+     };
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "\x1b[31mred text\x1b[0m".as_bytes().to_vec(),
+     ));
+@@ -7927,7 +7927,7 @@ fn integration_subscribe_with_ansi_flag() {
+         });
+     std::thread::sleep(std::time::Duration::from_millis(100));
+
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         "\x1b[31mred text\x1b[0m\r\n".as_bytes().to_vec(),
+     ));
+@@ -8790,7 +8790,7 @@ pub fn pty_bytes_and_hold_pane_buffered_before_new_pane() {
+     let new_pane_id = 2;
+
+     // Simulate the race: send PtyBytes for the new pane BEFORE NewPane
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         new_pane_id,
+         "hello\r\n".as_bytes().to_vec(),
+     ));
+@@ -12344,7 +12344,7 @@ pub fn keep_scroll_position_when_exiting_scroll_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -12435,7 +12435,7 @@ fn assert_focus_change_syncs_scroll_mode(default_mode: InputMode) {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -12546,7 +12546,7 @@ pub fn focusing_a_scrolled_pane_with_the_mouse_enters_scroll_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -12618,7 +12618,7 @@ fn fill_and_scroll_focused_pane(
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -12912,7 +12912,7 @@ pub fn scrolling_syncs_scroll_mode_for_a_client_that_never_changed_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -12955,7 +12955,7 @@ pub fn scrolling_the_focused_pane_syncs_scroll_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -13022,7 +13022,7 @@ pub fn scrolling_the_focused_pane_with_the_mouse_syncs_scroll_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -13072,7 +13072,7 @@ pub fn scrolling_does_not_sync_scroll_mode_when_disabled_in_the_config() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         0,
+         pane_contents.as_bytes().to_vec(),
+     ));
+@@ -13153,7 +13153,7 @@ pub fn scrolling_an_unfocused_pane_does_not_sync_scroll_mode() {
+     for i in 0..20 {
+         pane_contents.push_str(&format!("fill pane up with something {}\n\r", i));
+     }
+-    let _ = mock_screen.to_screen.send(ScreenInstruction::PtyBytes(
++    let _ = mock_screen.to_screen.send(ScreenInstruction::pty_bytes(
+         1,
+         pane_contents.as_bytes().to_vec(),
+     ));

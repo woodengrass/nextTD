@@ -27,6 +27,16 @@ pub enum Section {
     General,
     Plugins,
 }
+
+impl Section {
+    fn reminder(self) -> &'static str {
+        match self {
+            Self::General => "Icons: restart. Editor: next file open.",
+            Self::Plugins => "Changes apply after restarting the desktop.",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Provider,
@@ -81,6 +91,7 @@ pub struct App {
     pub general_follow_focus: bool,
     pub feedback: String,
     pub feedback_top: u16,
+    catalog_error: Option<String>,
     pub dialog: Option<Dialog>,
     pub busy: bool,
     pub protected: BTreeSet<String>,
@@ -91,6 +102,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> anyhow::Result<Self> {
+        let manager = Manager::load()?;
         let (tx, rx) = mpsc::channel();
         let mut protected = BTreeSet::from([
             "settings".to_owned(),
@@ -105,7 +117,7 @@ impl App {
         }
         let protection_valid = error.is_none();
         let mut app = Self {
-            root: Manager::load()?.root,
+            root: manager.root.clone(),
             appearance: None,
             editor: None,
             plugins: Vec::new(),
@@ -116,8 +128,9 @@ impl App {
             general_top: 0,
             general_size: (0, 0),
             general_follow_focus: true,
-            feedback: error.unwrap_or_else(|| "Icons: restart. Editor: next file open.".into()),
+            feedback: error.unwrap_or_else(|| Section::General.reminder().into()),
             feedback_top: 0,
+            catalog_error: None,
             dialog: None,
             busy: false,
             protected,
@@ -125,11 +138,17 @@ impl App {
             tx,
             rx,
         };
-        app.refresh();
+        app.refresh_preferences();
+        app.refresh_plugins(Ok(manager));
         Ok(app)
     }
 
     pub fn refresh(&mut self) {
+        self.refresh_preferences();
+        self.refresh_plugins(Manager::load());
+    }
+
+    pub fn refresh_preferences(&mut self) {
         match preferences::appearance(&self.root) {
             Ok(value) => self.appearance = Some(value),
             Err(e) => {
@@ -144,7 +163,29 @@ impl App {
                 self.feedback = format!("{e:#}. Repair the file to change editor.");
             }
         }
-        match Manager::load().and_then(|manager| {
+    }
+
+    pub fn switch_section(&mut self, section: Section) {
+        self.section = section;
+        self.feedback_top = 0;
+        self.feedback = section.reminder().into();
+        match section {
+            Section::General => {
+                self.focus = Focus::Provider;
+                self.general_follow_focus = true;
+            }
+            Section::Plugins => {
+                self.focus = Focus::List;
+            }
+        }
+        self.refresh_preferences();
+        if let Some(error) = &self.catalog_error {
+            self.feedback.clone_from(error);
+        }
+    }
+
+    fn refresh_plugins(&mut self, manager: anyhow::Result<Manager>) {
+        self.catalog_error = match manager.and_then(|manager| {
             let state = manager.state()?;
             let mut ids: BTreeSet<_> = manager.manifests.keys().cloned().collect();
             ids.extend(state.installed.iter().cloned());
@@ -174,9 +215,20 @@ impl App {
                 })
                 .collect())
         }) {
-            Ok(plugins) => self.plugins = plugins,
-            Err(e) => self.feedback = format!("Cannot load plugins: {e:#}"),
-        }
+            Ok(plugins) => {
+                self.plugins = plugins;
+                if self.catalog_error.as_ref() == Some(&self.feedback) {
+                    self.feedback = self.section.reminder().into();
+                    self.feedback_top = 0;
+                }
+                None
+            }
+            Err(e) => {
+                let error = format!("Cannot load plugins: {e:#}");
+                self.feedback.clone_from(&error);
+                Some(error)
+            }
+        };
         self.row = self.row.min(self.plugins.len().saturating_sub(1));
     }
 
@@ -392,7 +444,8 @@ impl App {
         });
     }
 
-    pub fn poll(&mut self, back: &mut Option<crate::back::Back>) {
+    pub fn poll(&mut self, back: &mut Option<crate::back::Back>) -> bool {
+        let mut redraw = false;
         if let Some(command) = back {
             match command.finished() {
                 Ok(false) => {}
@@ -400,6 +453,7 @@ impl App {
                 Err(error) => {
                     self.feedback = format!("Cannot return to origin: {error}");
                     *back = None;
+                    redraw = true;
                 }
             }
         }
@@ -410,7 +464,8 @@ impl App {
                         match crate::back::Back::start() {
                             Ok(command) => *back = Some(command),
                             Err(error) => {
-                                self.feedback = format!("Cannot return to origin: {error}")
+                                self.feedback = format!("Cannot return to origin: {error}");
+                                redraw = true;
                             }
                         }
                     }
@@ -421,12 +476,14 @@ impl App {
                         text,
                         reply,
                         yes: false,
-                    })
+                    });
+                    redraw = true;
                 }
                 Message::Changed(action, id, affected) => {
                     self.busy = false;
                     self.feedback = "Affected plugins changed. Review the new list.".into();
                     self.show_preview(action, id, affected);
+                    redraw = true;
                 }
                 Message::Done(result) => {
                     self.busy = false;
@@ -436,9 +493,11 @@ impl App {
                         Ok(text) => text,
                         Err(error) => format!("Operation failed: {error}"),
                     };
+                    redraw = true;
                 }
             }
         }
+        redraw
     }
 
     pub fn back(&mut self) {

@@ -1,0 +1,3918 @@
+diff --git a/zellij-utils/assets/config/default.kdl b/zellij-utils/assets/config/default.kdl
+--- a/zellij-utils/assets/config/default.kdl
++++ b/zellij-utils/assets/config/default.kdl
+@@ -127,48 +127,6 @@
+         bind "]" { FocusHostSession; SwitchToMode "Normal"; }
+         bind "[" { FocusGuestSession; SwitchToMode "Normal"; }
+         bind "f" { ToggleHostFullscreen; SwitchToMode "Normal"; }
+-        bind "w" {
+-            LaunchOrFocusPlugin "session-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+-        bind "c" {
+-            LaunchOrFocusPlugin "configuration" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+-        bind "p" {
+-            LaunchOrFocusPlugin "plugin-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+-        bind "a" {
+-            LaunchOrFocusPlugin "zellij:about" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+-        bind "s" {
+-            LaunchOrFocusPlugin "zellij:share" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+-        bind "l" {
+-            LaunchOrFocusPlugin "zellij:layout-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            };
+-            SwitchToMode "Normal"
+-        }
+     }
+     tmux {
+         bind "[" { SwitchToMode "Scroll"; }
+@@ -208,8 +166,6 @@
+         bind "Alt -" { Resize "Decrease"; }
+         bind "Alt [" { PreviousSwapLayout; }
+         bind "Alt ]" { NextSwapLayout; }
+-        bind "Alt p" { TogglePaneInGroup; }
+-        bind "Alt Shift p" { ToggleGroupMarking; }
+     }
+     shared_except "normal" "locked" {
+         bind "Enter" "Esc" { SwitchToMode "Normal"; }
+@@ -235,32 +191,6 @@
+     shared_except "tmux" "locked" {
+         bind "Ctrl b" { SwitchToMode "Tmux"; }
+     }
+-}
+-
+-// Plugin aliases - can be used to change the implementation of Zellij
+-// changing these requires a restart to take effect
+-plugins {
+-    tab-bar location="zellij:tab-bar"
+-    status-bar location="zellij:status-bar"
+-    strider location="zellij:strider"
+-    compact-bar location="zellij:compact-bar"
+-    session-manager location="zellij:session-manager"
+-    welcome-screen location="zellij:session-manager" {
+-        welcome_screen true
+-    }
+-    filepicker location="zellij:strider" {
+-        cwd "/"
+-    }
+-    configuration location="zellij:configuration"
+-    plugin-manager location="zellij:plugin-manager"
+-    about location="zellij:about"
+-}
+-
+-// Plugins to load in the background when a new session starts
+-load_plugins {
+-    "zellij:link"
+-    // "file:/path/to/my-plugin.wasm"
+-    // "https://example.com/my-plugin.wasm"
+ }
+
+ // Choose what to do when zellij receives SIGTERM, SIGINT, SIGQUIT or SIGHUP
+diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
+--- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
++++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
+@@ -152,132 +152,7 @@
+     },
+     themes: {},
+     plugins: PluginAliases {
+-        aliases: {
+-            "about": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "about",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "compact-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "compact-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "configuration": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "configuration",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "filepicker": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: Some(
+-                    "/",
+-                ),
+-            },
+-            "plugin-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "plugin-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "session-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "status-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "status-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "strider": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "tab-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "tab-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "welcome-screen": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {
+-                        "welcome_screen": "true",
+-                    },
+-                ),
+-                initial_cwd: None,
+-            },
+-        },
++        aliases: {},
+     },
+     ui: UiConfig {
+         pane_frames: FrameConfig {
+@@ -286,22 +161,7 @@
+         },
+     },
+     env: {},
+-    background_plugins: {
+-        RunPlugin(
+-            RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "link",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-        ),
+-    },
++    background_plugins: {},
+     web_client: WebClientConfig {
+         font: "monospace",
+         theme: None,
+diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
+--- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
++++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
+@@ -274,27 +274,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -790,27 +769,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1311,27 +1269,6 @@
+                 SwitchToMode {
+                     input_mode: Normal,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1948,27 +1885,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2476,27 +2392,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2851,27 +2746,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3352,27 +3226,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3722,27 +3575,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4075,27 +3907,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4270,38 +4081,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'a',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "about",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'b',
+                 ),
+                 key_modifiers: {
+@@ -4310,36 +4089,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tmux,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'c',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "configuration",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4441,38 +4190,6 @@
+             }: [
+                 MoveFocus {
+                     direction: Up,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'l',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "layout-manager",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4541,36 +4258,6 @@
+                 bare_key: Char(
+                     'p',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "plugin-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4581,27 +4268,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4614,38 +4280,6 @@
+                 bare_key: Char(
+                     's',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "share",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    's',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4664,36 +4298,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tab,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'w',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "session-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -5089,27 +4693,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -5434,27 +5017,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -5998,27 +5560,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -6157,132 +5698,7 @@
+     },
+     themes: {},
+     plugins: PluginAliases {
+-        aliases: {
+-            "about": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "about",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "compact-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "compact-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "configuration": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "configuration",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "filepicker": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: Some(
+-                    "/",
+-                ),
+-            },
+-            "plugin-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "plugin-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "session-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "status-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "status-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "strider": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "tab-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "tab-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "welcome-screen": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {
+-                        "welcome_screen": "true",
+-                    },
+-                ),
+-                initial_cwd: None,
+-            },
+-        },
++        aliases: {},
+     },
+     ui: UiConfig {
+         pane_frames: FrameConfig {
+@@ -6295,22 +5711,7 @@
+         "LAYOUT_ENV_VAR": "make sure I'm also here",
+         "MY_ENV_VAR": "from layout",
+     },
+-    background_plugins: {
+-        RunPlugin(
+-            RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "link",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-        ),
+-    },
++    background_plugins: {},
+     web_client: WebClientConfig {
+         font: "monospace",
+         theme: None,
+diff --git a/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string.snap b/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string.snap
+--- a/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string.snap
++++ b/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string.snap
+@@ -105,50 +105,8 @@
+     session {
+         bind "[" { FocusGuestSession; SwitchToMode "normal"; }
+         bind "]" { FocusHostSession; SwitchToMode "normal"; }
+-        bind "a" {
+-            LaunchOrFocusPlugin "zellij:about" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "c" {
+-            LaunchOrFocusPlugin "configuration" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+         bind "f" { ToggleHostFullscreen; SwitchToMode "normal"; }
+-        bind "l" {
+-            LaunchOrFocusPlugin "zellij:layout-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+         bind "Ctrl o" { SwitchToMode "normal"; }
+-        bind "p" {
+-            LaunchOrFocusPlugin "plugin-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "s" {
+-            LaunchOrFocusPlugin "zellij:share" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "w" {
+-            LaunchOrFocusPlugin "session-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+     }
+     shared_except "locked" {
+         bind "Alt left" { MoveFocusOrTab "left"; }
+@@ -169,8 +127,6 @@
+         bind "Alt l" { MoveFocusOrTab "right"; }
+         bind "Alt n" { NewPane; }
+         bind "Alt o" { MoveTab "right"; }
+-        bind "Alt p" { TogglePaneInGroup; }
+-        bind "Alt Shift p" { ToggleGroupMarking; }
+         bind "Ctrl q" { Quit; }
+     }
+     shared_except "locked" "move" {
+@@ -264,23 +220,8 @@
+     }
+ }
+ plugins {
+-    about location="zellij:about"
+-    compact-bar location="zellij:compact-bar"
+-    configuration location="zellij:configuration"
+-    filepicker location="zellij:strider" {
+-        cwd "/"
+-    }
+-    plugin-manager location="zellij:plugin-manager"
+-    session-manager location="zellij:session-manager"
+-    status-bar location="zellij:status-bar"
+-    strider location="zellij:strider"
+-    tab-bar location="zellij:tab-bar"
+-    welcome-screen location="zellij:session-manager" {
+-        welcome_screen true
+-    }
+ }
+ load_plugins {
+-    zellij:link
+ }
+ web_client {
+     font "monospace"
+diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
+--- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
++++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
+@@ -274,27 +274,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -790,27 +769,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1311,27 +1269,6 @@
+                 SwitchToMode {
+                     input_mode: Normal,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1948,27 +1885,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2476,27 +2392,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2851,27 +2746,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3352,27 +3226,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3722,27 +3575,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4075,27 +3907,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4270,38 +4081,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'a',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "about",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'b',
+                 ),
+                 key_modifiers: {
+@@ -4310,36 +4089,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tmux,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'c',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "configuration",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4441,38 +4190,6 @@
+             }: [
+                 MoveFocus {
+                     direction: Up,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'l',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "layout-manager",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4541,36 +4258,6 @@
+                 bare_key: Char(
+                     'p',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "plugin-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4581,27 +4268,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4614,38 +4280,6 @@
+                 bare_key: Char(
+                     's',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "share",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    's',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4664,36 +4298,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tab,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'w',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "session-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -5089,27 +4693,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -5434,27 +5017,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -5998,27 +5560,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -6157,132 +5698,7 @@
+     },
+     themes: {},
+     plugins: PluginAliases {
+-        aliases: {
+-            "about": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "about",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "compact-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "compact-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "configuration": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "configuration",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "filepicker": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: Some(
+-                    "/",
+-                ),
+-            },
+-            "plugin-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "plugin-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "session-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "status-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "status-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "strider": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "tab-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "tab-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "welcome-screen": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {
+-                        "welcome_screen": "true",
+-                    },
+-                ),
+-                initial_cwd: None,
+-            },
+-        },
++        aliases: {},
+     },
+     ui: UiConfig {
+         pane_frames: FrameConfig {
+@@ -6291,22 +5707,7 @@
+         },
+     },
+     env: {},
+-    background_plugins: {
+-        RunPlugin(
+-            RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "link",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-        ),
+-    },
++    background_plugins: {},
+     web_client: WebClientConfig {
+         font: "monospace",
+         theme: None,
+diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
+--- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
++++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
+@@ -274,27 +274,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -790,27 +769,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1311,27 +1269,6 @@
+                 SwitchToMode {
+                     input_mode: Normal,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1948,27 +1885,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2476,27 +2392,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2851,27 +2746,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3352,27 +3226,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3722,27 +3575,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4075,27 +3907,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4270,38 +4081,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'a',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "about",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'b',
+                 ),
+                 key_modifiers: {
+@@ -4310,36 +4089,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tmux,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'c',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "configuration",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4441,38 +4190,6 @@
+             }: [
+                 MoveFocus {
+                     direction: Up,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'l',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "layout-manager",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4541,36 +4258,6 @@
+                 bare_key: Char(
+                     'p',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "plugin-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4581,27 +4268,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4614,38 +4280,6 @@
+                 bare_key: Char(
+                     's',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "share",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    's',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4664,36 +4298,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tab,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'w',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "session-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -5089,27 +4693,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -5434,27 +5017,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -5998,27 +5560,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -6157,132 +5698,7 @@
+     },
+     themes: {},
+     plugins: PluginAliases {
+-        aliases: {
+-            "about": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "about",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "compact-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "compact-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "configuration": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "configuration",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "filepicker": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: Some(
+-                    "/",
+-                ),
+-            },
+-            "plugin-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "plugin-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "session-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "status-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "status-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "strider": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "tab-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "tab-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "welcome-screen": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {
+-                        "welcome_screen": "true",
+-                    },
+-                ),
+-                initial_cwd: None,
+-            },
+-        },
++        aliases: {},
+     },
+     ui: UiConfig {
+         pane_frames: FrameConfig {
+@@ -6291,22 +5707,7 @@
+         },
+     },
+     env: {},
+-    background_plugins: {
+-        RunPlugin(
+-            RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "link",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-        ),
+-    },
++    background_plugins: {},
+     web_client: WebClientConfig {
+         font: "monospace",
+         theme: None,
+diff --git a/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string_with_comments.snap b/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string_with_comments.snap
+--- a/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string_with_comments.snap
++++ b/zellij-utils/src/kdl/snapshots/zellij_utils__kdl__bare_config_from_default_assets_to_string_with_comments.snap
+@@ -105,50 +105,8 @@
+     session {
+         bind "[" { FocusGuestSession; SwitchToMode "normal"; }
+         bind "]" { FocusHostSession; SwitchToMode "normal"; }
+-        bind "a" {
+-            LaunchOrFocusPlugin "zellij:about" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "c" {
+-            LaunchOrFocusPlugin "configuration" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+         bind "f" { ToggleHostFullscreen; SwitchToMode "normal"; }
+-        bind "l" {
+-            LaunchOrFocusPlugin "zellij:layout-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+         bind "Ctrl o" { SwitchToMode "normal"; }
+-        bind "p" {
+-            LaunchOrFocusPlugin "plugin-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "s" {
+-            LaunchOrFocusPlugin "zellij:share" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+-        bind "w" {
+-            LaunchOrFocusPlugin "session-manager" {
+-                floating true
+-                move_to_focused_tab true
+-            }
+-            SwitchToMode "normal"
+-        }
+     }
+     shared_except "locked" {
+         bind "Alt left" { MoveFocusOrTab "left"; }
+@@ -169,8 +127,6 @@
+         bind "Alt l" { MoveFocusOrTab "right"; }
+         bind "Alt n" { NewPane; }
+         bind "Alt o" { MoveTab "right"; }
+-        bind "Alt p" { TogglePaneInGroup; }
+-        bind "Alt Shift p" { ToggleGroupMarking; }
+         bind "Ctrl q" { Quit; }
+     }
+     shared_except "locked" "move" {
+@@ -267,27 +223,12 @@
+ // Plugin aliases - can be used to change the implementation of Zellij
+ // changing these requires a restart to take effect
+ plugins {
+-    about location="zellij:about"
+-    compact-bar location="zellij:compact-bar"
+-    configuration location="zellij:configuration"
+-    filepicker location="zellij:strider" {
+-        cwd "/"
+-    }
+-    plugin-manager location="zellij:plugin-manager"
+-    session-manager location="zellij:session-manager"
+-    status-bar location="zellij:status-bar"
+-    strider location="zellij:strider"
+-    tab-bar location="zellij:tab-bar"
+-    welcome-screen location="zellij:session-manager" {
+-        welcome_screen true
+-    }
+ }
+
+ // Plugins to load in the background when a new session starts
+ // eg. "file:/path/to/my-plugin.wasm"
+ // eg. "https://example.com/my-plugin.wasm"
+ load_plugins {
+-    zellij:link
+ }
+ web_client {
+     font "monospace"
+diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
+--- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
++++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
+@@ -274,27 +274,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -793,27 +772,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -1311,27 +1269,6 @@
+                 SwitchToMode {
+                     input_mode: Normal,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -1948,27 +1885,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2476,27 +2392,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -2851,27 +2746,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3352,27 +3226,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -3722,27 +3575,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4075,27 +3907,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4270,38 +4081,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'a',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "about",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'b',
+                 ),
+                 key_modifiers: {
+@@ -4310,36 +4089,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tmux,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'c',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "configuration",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4441,38 +4190,6 @@
+             }: [
+                 MoveFocus {
+                     direction: Up,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'l',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "layout-manager",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -4541,36 +4258,6 @@
+                 bare_key: Char(
+                     'p',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "plugin-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4581,27 +4268,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -4614,38 +4280,6 @@
+                 bare_key: Char(
+                     's',
+                 ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: RunPlugin(
+-                        RunPlugin {
+-                            _allow_exec_host_cmd: false,
+-                            location: Zellij(
+-                                PluginTag(
+-                                    "share",
+-                                ),
+-                            ),
+-                            configuration: PluginUserConfiguration(
+-                                {},
+-                            ),
+-                            initial_cwd: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    's',
+-                ),
+                 key_modifiers: {
+                     Ctrl,
+                 },
+@@ -4664,36 +4298,6 @@
+             }: [
+                 SwitchToMode {
+                     input_mode: Tab,
+-                },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'w',
+-                ),
+-                key_modifiers: {},
+-            }: [
+-                LaunchOrFocusPlugin {
+-                    plugin: Alias(
+-                        PluginAlias {
+-                            name: "session-manager",
+-                            configuration: Some(
+-                                PluginUserConfiguration(
+-                                    {},
+-                                ),
+-                            ),
+-                            initial_cwd: None,
+-                            run_plugin: None,
+-                        },
+-                    ),
+-                    should_float: true,
+-                    move_to_focused_tab: true,
+-                    should_open_in_place: false,
+-                    close_replaced_pane: false,
+-                    skip_cache: false,
+-                    tab_id: None,
+-                },
+-                SwitchToMode {
+-                    input_mode: Normal,
+                 },
+             ],
+             KeyWithModifier {
+@@ -5089,27 +4693,6 @@
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+                     'q',
+                 ),
+                 key_modifiers: {
+@@ -5434,27 +5017,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -5998,27 +5560,6 @@
+                 SwitchToMode {
+                     input_mode: Pane,
+                 },
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                },
+-            }: [
+-                TogglePaneInGroup,
+-            ],
+-            KeyWithModifier {
+-                bare_key: Char(
+-                    'p',
+-                ),
+-                key_modifiers: {
+-                    Alt,
+-                    Shift,
+-                },
+-            }: [
+-                ToggleGroupMarking,
+             ],
+             KeyWithModifier {
+                 bare_key: Char(
+@@ -7928,132 +7469,7 @@
+         },
+     },
+     plugins: PluginAliases {
+-        aliases: {
+-            "about": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "about",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "compact-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "compact-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "configuration": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "configuration",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "filepicker": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: Some(
+-                    "/",
+-                ),
+-            },
+-            "plugin-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "plugin-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "session-manager": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "status-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "status-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "strider": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "strider",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "tab-bar": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "tab-bar",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-            "welcome-screen": RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "session-manager",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {
+-                        "welcome_screen": "true",
+-                    },
+-                ),
+-                initial_cwd: None,
+-            },
+-        },
++        aliases: {},
+     },
+     ui: UiConfig {
+         pane_frames: FrameConfig {
+@@ -8062,22 +7478,7 @@
+         },
+     },
+     env: {},
+-    background_plugins: {
+-        RunPlugin(
+-            RunPlugin {
+-                _allow_exec_host_cmd: false,
+-                location: Zellij(
+-                    PluginTag(
+-                        "link",
+-                    ),
+-                ),
+-                configuration: PluginUserConfiguration(
+-                    {},
+-                ),
+-                initial_cwd: None,
+-            },
+-        ),
+-    },
++    background_plugins: {},
+     web_client: WebClientConfig {
+         font: "monospace",
+         theme: None,
+diff --git a/zellij-utils/assets/layouts/classic.kdl b/zellij-utils/assets/layouts/classic.kdl
+--- a/zellij-utils/assets/layouts/classic.kdl
++++ b/zellij-utils/assets/layouts/classic.kdl
+@@ -1,13 +1,3 @@
+ layout {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar" {
+-            hide_swap_layout_indication true
+-        }
+-    }
+     pane
+-    pane size=2 borderless=true {
+-        plugin location="status-bar" {
+-            classic true
+-        }
+-    }
+ }
+diff --git a/zellij-utils/assets/layouts/classic.swap.kdl b/zellij-utils/assets/layouts/classic.swap.kdl
+--- a/zellij-utils/assets/layouts/classic.swap.kdl
++++ b/zellij-utils/assets/layouts/classic.swap.kdl
+@@ -1,15 +1,5 @@
+ tab_template name="ui" {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar" {
+-            hide_swap_layout_indication true
+-        }
+-    }
+     children
+-    pane size=2 borderless=true {
+-        plugin location="status-bar" {
+-            classic true
+-        }
+-    }
+ }
+
+ swap_tiled_layout name="vertical" {
+diff --git a/zellij-utils/assets/layouts/compact.kdl b/zellij-utils/assets/layouts/compact.kdl
+--- a/zellij-utils/assets/layouts/compact.kdl
++++ b/zellij-utils/assets/layouts/compact.kdl
+@@ -1,6 +1,3 @@
+ layout {
+     pane
+-    pane size=1 borderless=true {
+-        plugin location="compact-bar"
+-    }
+ }
+diff --git a/zellij-utils/assets/layouts/compact.swap.kdl b/zellij-utils/assets/layouts/compact.swap.kdl
+--- a/zellij-utils/assets/layouts/compact.swap.kdl
++++ b/zellij-utils/assets/layouts/compact.swap.kdl
+@@ -1,8 +1,5 @@
+ tab_template name="ui" {
+    children
+-   pane size=1 borderless=true {
+-       plugin location="compact-bar"
+-   }
+ }
+
+ swap_tiled_layout name="vertical" {
+diff --git a/zellij-utils/assets/layouts/default.kdl b/zellij-utils/assets/layouts/default.kdl
+--- a/zellij-utils/assets/layouts/default.kdl
++++ b/zellij-utils/assets/layouts/default.kdl
+@@ -1,9 +1,3 @@
+ layout {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar"
+-    }
+     pane
+-    pane size=1 borderless=true {
+-        plugin location="status-bar"
+-    }
+ }
+diff --git a/zellij-utils/assets/layouts/default.swap.kdl b/zellij-utils/assets/layouts/default.swap.kdl
+--- a/zellij-utils/assets/layouts/default.swap.kdl
++++ b/zellij-utils/assets/layouts/default.swap.kdl
+@@ -1,11 +1,5 @@
+ tab_template name="ui" {
+-   pane size=1 borderless=true {
+-       plugin location="tab-bar"
+-   }
+    children
+-   pane size=1 borderless=true {
+-       plugin location="status-bar"
+-   }
+ }
+
+ swap_tiled_layout name="vertical" {
+diff --git a/zellij-utils/assets/layouts/disable-status-bar.kdl b/zellij-utils/assets/layouts/disable-status-bar.kdl
+--- a/zellij-utils/assets/layouts/disable-status-bar.kdl
++++ b/zellij-utils/assets/layouts/disable-status-bar.kdl
+@@ -1,6 +1,3 @@
+ layout {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar"
+-    }
+     pane
+ }
+diff --git a/zellij-utils/assets/layouts/strider.kdl b/zellij-utils/assets/layouts/strider.kdl
+--- a/zellij-utils/assets/layouts/strider.kdl
++++ b/zellij-utils/assets/layouts/strider.kdl
+@@ -1,14 +1,5 @@
+ layout {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar"
+-    }
+     pane split_direction="Vertical" {
+-        pane size="20%" {
+-            plugin location="strider"
+-        }
+         pane
+     }
+-    pane size=2 borderless=true {
+-        plugin location="status-bar"
+-    }
+ }
+diff --git a/zellij-utils/assets/layouts/strider.swap.kdl b/zellij-utils/assets/layouts/strider.swap.kdl
+--- a/zellij-utils/assets/layouts/strider.swap.kdl
++++ b/zellij-utils/assets/layouts/strider.swap.kdl
+@@ -1,18 +1,9 @@
+ tab_template name="ui" {
+-    pane size=1 borderless=true {
+-        plugin location="tab-bar"
+-    }
+     pane split_direction="Vertical" {
+-        pane size="20%" {
+-            plugin location="strider"
+-        }
+         pane {
+             children
+         }
+
+-    }
+-    pane size=2 borderless=true {
+-        plugin location="status-bar"
+     }
+ }
+
+diff --git a/zellij-utils/assets/layouts/welcome.kdl b/zellij-utils/assets/layouts/welcome.kdl
+--- a/zellij-utils/assets/layouts/welcome.kdl
++++ b/zellij-utils/assets/layouts/welcome.kdl
+@@ -1,6 +1,4 @@
+ layout {
+-    pane borderless=true {
+-        plugin location="welcome-screen"
+-    }
++    pane
+ }
+ session_serialization false // this will apply only to the initial welcome screen layout, and is intended to prevent lots of garbage sessions left around
+diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -31,7 +31,7 @@
+ use background_jobs::{background_jobs_main, BackgroundJob};
+ use log::info;
+ use pty_writer::{pty_writer_main, PtyWriteInstruction};
+-use std::collections::{BTreeMap, HashMap, HashSet};
++use std::collections::{HashMap, HashSet};
+ use std::{
+     net::{IpAddr, Ipv4Addr},
+     path::{Path, PathBuf},
+@@ -58,7 +58,7 @@
+ use zellij_utils::{
+     channels::{self, ChannelWithContext, SenderWithContext},
+     consts::{
+-        DEFAULT_SCROLL_BUFFER_SIZE, SCROLL_BUFFER_SIZE, ZELLIJ_SEEN_RELEASE_NOTES_CACHE_FILE,
++        DEFAULT_SCROLL_BUFFER_SIZE, SCROLL_BUFFER_SIZE,
+     },
+     data::{
+         ConnectToSession, Direction, InputMode, KeyWithModifier, LayoutInfo, LayoutWithError,
+@@ -71,7 +71,7 @@
+         command::{RunCommand, TerminalAction},
+         config::{watch_config_file_changes, watch_layout_dir_changes, Config},
+         keybinds::Keybinds,
+-        layout::{FloatingPaneLayout, Layout, PluginAlias, Run, RunPluginOrAlias},
++        layout::Layout,
+         options::Options,
+         plugins::PluginAliases,
+     },
+@@ -995,21 +995,10 @@
+                 let host_terminal_env = cli_assets.host_terminal_env.clone();
+                 let mut initial_panes = cli_assets.initial_panes.clone();
+                 let (config, layout) = cli_assets.load_config_and_layout();
+-                let layout_is_welcome_screen = cli_assets.layout
+-                    == Some(LayoutInfo::BuiltIn("welcome".to_owned()))
+-                    || config.options.default_layout == Some(PathBuf::from("welcome"));
+-
+-                let successfully_written_config = Config::write_config_to_disk_if_it_does_not_exist(
++                Config::write_config_to_disk_if_it_does_not_exist(
+                     config.to_string(true),
+                     &cli_assets.config_file_path,
+                 );
+-                // if we successfully wrote the config to disk, it means two things:
+-                // 1. It did not exist beforehand
+-                // 2. The config folder is writeable
+-                //
+-                // If these two are true, we should launch the setup wizard, if even one of them is
+-                // false, we should never launch it.
+-                let should_launch_setup_wizard = successfully_written_config;
+
+                 let runtime_config_options = match &cli_assets.configuration_options {
+                     Some(configuration_options) => {
+@@ -1136,26 +1125,7 @@
+                         );
+                     }
+                 } else {
+-                    let mut floating_panes =
+-                        layout.template.map(|t| t.1).clone().unwrap_or_default();
+-                    if should_launch_setup_wizard {
+-                        // we only do this here (and only once) because otherwise it will be
+-                        // intrusive
+-                        let setup_wizard = setup_wizard_floating_pane();
+-                        floating_panes.push(setup_wizard);
+-                    } else if should_show_release_notes(
+-                        runtime_config_options.show_release_notes,
+-                        layout_is_welcome_screen,
+-                    ) {
+-                        let about = about_floating_pane();
+-                        floating_panes.push(about);
+-                    } else if should_show_startup_tip(
+-                        runtime_config_options.show_startup_tips,
+-                        layout_is_welcome_screen,
+-                    ) {
+-                        let tip = tip_floating_pane();
+-                        floating_panes.push(tip);
+-                    }
++                    let floating_panes = layout.template.map(|t| t.1).unwrap_or_default();
+                     spawn_tabs(
+                         None,
+                         floating_panes,
+@@ -2344,82 +2314,6 @@
+     }
+ }
+
+-fn setup_wizard_floating_pane() -> FloatingPaneLayout {
+-    let mut setup_wizard_pane = FloatingPaneLayout::new();
+-    let configuration = BTreeMap::from_iter([("is_setup_wizard".to_owned(), "true".to_owned())]);
+-    setup_wizard_pane.run = Some(Run::Plugin(RunPluginOrAlias::Alias(PluginAlias::new(
+-        "configuration",
+-        &Some(configuration),
+-        None,
+-    ))));
+-    setup_wizard_pane
+-}
+-
+-fn about_floating_pane() -> FloatingPaneLayout {
+-    let mut about_pane = FloatingPaneLayout::new();
+-    let configuration = BTreeMap::from_iter([("is_release_notes".to_owned(), "true".to_owned())]);
+-    about_pane.run = Some(Run::Plugin(RunPluginOrAlias::Alias(PluginAlias::new(
+-        "about",
+-        &Some(configuration),
+-        None,
+-    ))));
+-    about_pane
+-}
+-
+-fn tip_floating_pane() -> FloatingPaneLayout {
+-    let mut about_pane = FloatingPaneLayout::new();
+-    let configuration = BTreeMap::from_iter([("is_startup_tip".to_owned(), "true".to_owned())]);
+-    about_pane.run = Some(Run::Plugin(RunPluginOrAlias::Alias(PluginAlias::new(
+-        "about",
+-        &Some(configuration),
+-        None,
+-    ))));
+-    about_pane
+-}
+-
+-fn should_show_release_notes(
+-    should_show_release_notes_config: Option<bool>,
+-    layout_is_welcome_screen: bool,
+-) -> bool {
+-    if layout_is_welcome_screen {
+-        return false;
+-    }
+-    if let Some(should_show_release_notes_config) = should_show_release_notes_config {
+-        if !should_show_release_notes_config {
+-            // if we were explicitly told not to show release notes, we don't show them,
+-            // otherwise we make sure we only show them if they were not seen AND we know
+-            // we are able to write to the cache
+-            return false;
+-        }
+-    }
+-    if ZELLIJ_SEEN_RELEASE_NOTES_CACHE_FILE.exists() {
+-        return false;
+-    } else {
+-        if let Some(parent) = ZELLIJ_SEEN_RELEASE_NOTES_CACHE_FILE.parent() {
+-            let _ = std::fs::create_dir_all(parent);
+-        }
+-        if let Err(e) = std::fs::write(&*ZELLIJ_SEEN_RELEASE_NOTES_CACHE_FILE, &[]) {
+-            log::error!(
+-                "Failed to write seen release notes indication to disk: {}",
+-                e
+-            );
+-            return false;
+-        }
+-        return true;
+-    }
+-}
+-
+-fn should_show_startup_tip(
+-    should_show_startup_tip_config: Option<bool>,
+-    layout_is_welcome_screen: bool,
+-) -> bool {
+-    if layout_is_welcome_screen {
+-        false
+-    } else {
+-        should_show_startup_tip_config.unwrap_or(true)
+-    }
+-}
+-
+ fn report_changes_in_config_file(
+     config_file_path: PathBuf,
+     config_dir: Option<&Path>,
+diff --git a/zellij-utils/src/input/actions.rs b/zellij-utils/src/input/actions.rs
+--- a/zellij-utils/src/input/actions.rs
++++ b/zellij-utils/src/input/actions.rs
+@@ -753,6 +753,22 @@
+         get_current_dir: Box<dyn Fn() -> PathBuf>,
+         config: Option<Config>,
+     ) -> Result<Vec<Action>, String> {
++        let plugin = match &cli_action {
++            CliAction::NewPane { plugin, .. } | CliAction::Pipe { plugin, .. } => plugin.as_deref(),
++            CliAction::NewTab { initial_plugin, .. } => initial_plugin.as_deref(),
++            CliAction::StartOrReloadPlugin { url, .. }
++            | CliAction::LaunchOrFocusPlugin { url, .. } => Some(url.as_str()),
++            CliAction::LaunchPlugin { url, .. } => Some(url.as_str()),
++            _ => None,
++        };
++        if let Some(plugin) = plugin {
++            let builtin_url = url::Url::parse(plugin).is_ok_and(|url| url.scheme() == "zellij");
++            if cfg!(feature = "disable_automatic_asset_installation")
++                && builtin_url
++            {
++                return Err(format!("Built-in plugin '{plugin}' is not available in tdnext."));
++            }
++        }
+         match cli_action {
+             CliAction::Write { bytes, pane_id } => match pane_id {
+                 Some(pane_id_str) => {
+diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -336,6 +336,7 @@
+ pub(crate) struct SessionMetaData {
+     pub senders: ThreadSenders,
+     pub default_shell: Option<TerminalAction>,
++    pub plugin_aliases: PluginAliases,
+     pub current_input_modes: HashMap<ClientId, InputMode>,
+     pub session_configuration: SessionConfiguration,
+     pub key_passthrough_clients: HashMap<ClientId, PaneId>,
+@@ -2220,6 +2221,7 @@
+                 .clone()
+                 .or_else(|| default_layout_dir());
+             let background_plugins = config.background_plugins.clone();
++            let plugin_aliases = plugin_aliases.clone();
+             let session_env_vars = session_env_vars.clone();
+             move || {
+                 plugin_thread_main(
+@@ -2328,6 +2330,7 @@
+             should_silently_fail: false,
+         },
+         default_shell,
++        plugin_aliases,
+         session_configuration: Default::default(),
+         current_input_modes: HashMap::new(),
+         screen_thread: Some(screen_thread),
+diff --git a/zellij-server/src/unit/screen_tests.rs b/zellij-server/src/unit/screen_tests.rs
+--- a/zellij-server/src/unit/screen_tests.rs
++++ b/zellij-server/src/unit/screen_tests.rs
+@@ -715,6 +715,7 @@
+         SessionMetaData {
+             senders: self.session_metadata.senders.clone(),
+             default_shell: self.session_metadata.default_shell.clone(),
++            plugin_aliases: self.session_metadata.plugin_aliases.clone(),
+             screen_thread: None,
+             pty_thread: None,
+             plugin_thread: None,
+@@ -769,6 +770,7 @@
+                 should_silently_fail: true,
+             },
+             default_shell: None,
++            plugin_aliases: Default::default(),
+             screen_thread: None,
+             pty_thread: None,
+             plugin_thread: None,
+diff --git a/zellij-server/src/route.rs b/zellij-server/src/route.rs
+--- a/zellij-server/src/route.rs
++++ b/zellij-server/src/route.rs
+@@ -16,6 +16,7 @@
+ use uuid::Uuid;
+ use zellij_utils::{
+     channels::SenderWithContext,
++    consts::{BUILTIN_PLUGIN_NAMES, FEATURES},
+     data::{
+         BareKey, ConnectToSession, Direction, Event, InputMode, KeyModifier, ListPanesResponse,
+         ListTabsResponse, NewPanePlacement, PaneListEntry, ResizeStrategy, TabInfo,
+@@ -25,6 +26,8 @@
+     input::{
+         actions::{Action, SearchDirection, SearchOption},
+         command::TerminalAction,
++        layout::{RunPluginLocation, RunPluginOrAlias},
++        plugins::PluginAliases,
+     },
+     ipc::{
+         ClientToServerMsg, ExitReason, IpcReceiveError, IpcReceiverWithContext, ServerToClientMsg,
+@@ -2252,4 +2255,46 @@
+
++fn removed_plugin_target(action: &Action, aliases: &PluginAliases) -> Option<String> {
++    if !FEATURES.contains(&"disable_automatic_asset_installation") {
++        return None;
++    }
++    let check_target = |plugin: &RunPluginOrAlias| {
++        let location = match plugin {
++            RunPluginOrAlias::RunPlugin(plugin) => &plugin.location,
++            RunPluginOrAlias::Alias(alias) => match aliases.aliases.get(&alias.name) {
++                Some(plugin) => &plugin.location,
++                None => {
++                    return (BUILTIN_PLUGIN_NAMES.contains(&alias.name.as_str())
++                        || matches!(alias.name.as_str(), "filepicker" | "welcome-screen"))
++                    .then(|| alias.name.clone());
++                },
++            },
++        };
++        matches!(location, RunPluginLocation::Zellij(_)).then(|| location.display())
++    };
++    match action {
++        Action::NewTiledPluginPane { plugin, .. }
++        | Action::NewFloatingPluginPane { plugin, .. }
++        | Action::NewInPlacePluginPane { plugin, .. }
++        | Action::LaunchOrFocusPlugin { plugin, .. }
++        | Action::LaunchPlugin { plugin, .. }
++        | Action::StartOrReloadPlugin { plugin } => check_target(plugin),
++        Action::NewTab { initial_panes, .. } => initial_panes.iter().flatten().find_map(|pane| {
++            if let zellij_utils::data::CommandOrPlugin::Plugin(plugin) = pane {
++                check_target(plugin)
++            } else {
++                None
++            }
++        }),
++        Action::CliPipe { plugin: Some(plugin), .. } => {
++            RunPluginOrAlias::from_url(plugin, &None, None, None)
++                .ok()
++                .as_ref()
++                .and_then(check_target)
++        },
++        _ => None,
++    }
++}
++
+ pub(crate) fn route_thread_main(
+     session_data: Arc<RwLock<Option<SessionMetaData>>>,
+     session_state: Arc<RwLock<SessionState>>,
+@@ -2432,5 +2477,22 @@
+                                 maybe_client_id.unwrap_or(client_id)
+                             };
+
++                            // Use the same aliases as the plugin thread, not the CLI's config.
++                            if is_cli_client {
++                                let removed_plugin = session_data.read().unwrap().as_ref()
++                                    .and_then(|session| removed_plugin_target(&action, &session.plugin_aliases));
++                                if let Some(plugin) = removed_plugin {
++                                    os_input.send_to_client(
++                                        cli_client_id,
++                                        ServerToClientMsg::LogError {
++                                            lines: vec![format!(
++                                                "Built-in plugin '{plugin}' is not available in tdnext."
++                                            )],
++                                        },
++                                    ).with_context(err_context)?;
++                                    return Ok(false);
++                                }
++                            }
++
+                             // Send user input to plugin thread for logging
+                             if let Some(ref senders) = senders {

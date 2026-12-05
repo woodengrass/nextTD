@@ -23,12 +23,70 @@ fn general_app(root: &std::path::Path) -> App {
         general_follow_focus: true,
         feedback: String::new(),
         feedback_top: 0,
+        catalog_error: None,
         dialog: None,
         busy: false,
         protected: BTreeSet::new(),
         protection_valid: true,
         tx,
         rx,
+    }
+}
+
+#[test]
+fn opening_plugins_keeps_a_known_catalog_error_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("plugins.json"), "{not json").unwrap();
+    let mut app = general_app(dir.path());
+    app.refresh_plugins(tdnext_manager::Manager::at(dir.path().to_path_buf()));
+    let (_, targets) = settings_frame(&mut app, 120, 38);
+    assert!(app.feedback.starts_with("Cannot load plugins"));
+    for (key, modifiers) in [
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Enter, KeyModifiers::NONE),
+    ] {
+        crate::input::handle(
+            &mut app,
+            Event::Key(KeyEvent::new(key, modifiers)),
+            &targets,
+        );
+    }
+    let (screen, _) = settings_frame(&mut app, 120, 38);
+    let feedback: String = (0..screen.area.height)
+        .flat_map(|y| (0..screen.area.width).map(move |x| (x, y)))
+        .map(|pos| screen[pos].symbol())
+        .collect();
+    assert!(app.section == Section::Plugins);
+    assert!(
+        feedback.contains("Cannot load plugins"),
+        "Plugins lost the known catalog error: {:?}",
+        app.feedback
+    );
+}
+
+#[test]
+fn catalog_recovery_replaces_only_the_catalog_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plugins.json");
+    let load = || tdnext_manager::Manager::at(dir.path().to_path_buf());
+    for save_preference in [true, false] {
+        std::fs::write(&path, "{not json").unwrap();
+        let mut app = general_app(dir.path());
+        app.refresh_plugins(load());
+        app.switch_section(Section::Plugins);
+        assert!(app.feedback.starts_with("Cannot load plugins"));
+
+        let expected = if save_preference {
+            app.choose(Focus::Style, "codicons");
+            "Appearance saved. Restart desktop to apply."
+        } else {
+            "Changes apply after restarting the desktop."
+        };
+        std::fs::write(&path, r#"{"installed":[],"enabled":[]}"#).unwrap();
+        app.refresh_plugins(load());
+
+        assert!(app.plugins.iter().any(|plugin| plugin.id == "icons"));
+        assert_eq!(app.feedback, expected);
     }
 }
 

@@ -1,0 +1,706 @@
+--- a/src/commands.rs
++++ b/src/commands.rs
+@@ -6,15 +6,17 @@
+ use isahc::{config::RedirectPolicy, prelude::*, HttpClient, Request};
+ 
+ use zellij_client::{
+-    os_input_output::get_client_os_input, start_client as start_client_impl, ClientInfo,
++    os_input_output::get_client_os_input, start_client as start_client_impl, start_tdnext_desktop,
++    ClientInfo,
+ };
+ 
+ use zellij_utils::sessions::{
+     assert_dead_session, assert_session, assert_session_ne, delete_session as delete_session_impl,
+     generate_unique_session_name, get_active_session, get_resurrectable_sessions, get_sessions,
+-    get_sessions_sorted_by_mtime, kill_session as kill_session_impl, match_session_name,
+-    print_sessions, print_sessions_with_index, resurrection_layout, session_exists,
+-    session_listing_error_message, validate_session_name, ActiveSession, SessionNameMatch,
++    get_sessions_sorted_by_mtime, is_tdnext_session_name, kill_session as kill_session_impl,
++    match_session_name, print_sessions, print_sessions_with_index, resurrection_layout,
++    session_exists, session_listing_error_message, validate_session_name, ActiveSession,
++    SessionNameMatch,
+ };
+ 
+ use zellij_utils::consts::session_layout_cache_file_name;
+@@ -557,9 +559,14 @@
+     create: bool,
+ ) -> ClientInfo {
+     match &session_name {
+-        Some(session) if create => match session_exists(session) {
++        Some(session) if create || is_tdnext_session_name(session) => match session_exists(session)
++        {
+             Ok(true) => ClientInfo::Attach(session_name.unwrap(), config_options),
+-            Ok(false) => ClientInfo::New(session_name.unwrap(), None, None, None),
++            Ok(false) if create => ClientInfo::New(session_name.unwrap(), None, None, None),
++            Ok(false) => {
++                eprintln!("No session with the name '{}' found!", session);
++                process::exit(1);
++            },
+             Err(kind) => {
+                 eprintln!("{}", session_listing_error_message(kind));
+                 process::exit(1);
+@@ -764,16 +771,18 @@
+                         .as_ref()
+                         .and_then(|s| session_exists(&s).ok())
+                         .unwrap_or(false);
+-                    let resurrection_layout =
+-                        session_name
+-                            .as_ref()
+-                            .and_then(|s| match resurrection_layout(&s) {
+-                                Ok(layout) => layout,
+-                                Err(e) => {
+-                                    eprintln!("{}", e);
+-                                    process::exit(2);
+-                                },
+-                            });
++                    let resurrection_layout = session_name
++                        .as_ref()
++                        .filter(|name| {
++                            create || should_create_detached || !is_tdnext_session_name(name)
++                        })
++                        .and_then(|s| match resurrection_layout(&s) {
++                            Ok(layout) => layout,
++                            Err(e) => {
++                                eprintln!("{}", e);
++                                process::exit(2);
++                            },
++                        });
+                     if (create || should_create_detached)
+                         && !session_exists
+                         && resurrection_layout.is_none()
+@@ -920,19 +929,31 @@
+                     process::exit(0);
+                 }
+ 
+-                let session_name = generate_unique_session_name_or_exit();
+-                start_client_plan(session_name.clone());
+-                reconnect_to_session = start_client_impl(
+-                    Box::new(os_input),
+-                    opts,
+-                    config,
+-                    config_options,
+-                    ClientInfo::New(session_name, layout_info, new_session_cwd, None),
+-                    None,
+-                    None,
+-                    is_a_reconnect,
+-                    should_create_detached,
+-                );
++                reconnect_to_session =
++                    if !is_a_reconnect && std::env::var_os("TDNEXT_CHROME_FILE").is_some() {
++                        start_tdnext_desktop(
++                            Box::new(os_input),
++                            opts,
++                            config,
++                            config_options,
++                            layout_info,
++                            new_session_cwd,
++                        )
++                    } else {
++                        let session_name = generate_unique_session_name_or_exit();
++                        start_client_plan(session_name.clone());
++                        start_client_impl(
++                            Box::new(os_input),
++                            opts,
++                            config,
++                            config_options,
++                            ClientInfo::New(session_name, layout_info, new_session_cwd, None),
++                            None,
++                            None,
++                            is_a_reconnect,
++                            should_create_detached,
++                        )
++                    };
+             }
+         }
+         if reconnect_to_session.is_none() {
+--- a/zellij-client/src/lib.rs
++++ b/zellij-client/src/lib.rs
+@@ -936,6 +936,93 @@
+ }
+ 
+ pub fn start_client(
++    os_input: Box<dyn ClientOsApi>,
++    cli_args: CliArgs,
++    config: Config,
++    config_options: Options,
++    info: ClientInfo,
++    tab_position_to_focus: Option<usize>,
++    pane_id_to_focus: Option<(u32, bool)>,
++    is_a_reconnect: bool,
++    start_detached_and_exit: bool,
++) -> Option<ConnectToSession> {
++    start_client_inner(
++        os_input,
++        cli_args,
++        config,
++        config_options,
++        info,
++        tab_position_to_focus,
++        pane_id_to_focus,
++        is_a_reconnect,
++        start_detached_and_exit,
++        None,
++    )
++}
++
++pub fn start_tdnext_desktop(
++    os_input: Box<dyn ClientOsApi>,
++    cli_args: CliArgs,
++    config: Config,
++    config_options: Options,
++    layout: Option<LayoutInfo>,
++    cwd: Option<PathBuf>,
++) -> Option<ConnectToSession> {
++    let (name, launch_lock) = reserve_tdnext_session_name().unwrap_or_else(|e| {
++        exit_after_startup_error(
++            None,
++            format!("Could not reserve a desktop session name: {e}"),
++        )
++    });
++    start_client_inner(
++        os_input,
++        cli_args,
++        config,
++        config_options,
++        ClientInfo::New(name, layout, cwd, None),
++        None,
++        None,
++        false,
++        false,
++        Some(launch_lock),
++    )
++}
++
++fn reserve_tdnext_session_name() -> io::Result<(String, std::fs::File)> {
++    let mut dir = std::fs::DirBuilder::new();
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::DirBuilderExt;
++        dir.mode(0o700);
++    }
++    dir.recursive(true).create(&*ZELLIJ_SOCK_DIR)?;
++    let lock = std::fs::OpenOptions::new()
++        .write(true)
++        .create(true)
++        .truncate(false)
++        .open(ZELLIJ_SOCK_DIR.join(".tdnext-launch.lock"))?;
++    lock.lock()?;
++
++    #[cfg(unix)]
++    let sockets = zellij_utils::sessions::SessionSocketLock::acquire(&ZELLIJ_SOCK_DIR)?;
++    #[cfg(not(unix))]
++    let live = zellij_utils::sessions::get_sessions().map_err(io::Error::from)?;
++    let names = std::iter::once("tdnext".to_owned()).chain((2..).map(|n| format!("tdnext-{n}")));
++    for name in names {
++        let path = ZELLIJ_SOCK_DIR.join(&name);
++        check_ipc_pipe_length(&path);
++        #[cfg(unix)]
++        let occupied = sockets.is_occupied(&path)?;
++        #[cfg(not(unix))]
++        let occupied = live.iter().any(|(session, _)| session == &name);
++        if !occupied {
++            return Ok((name, lock));
++        }
++    }
++    unreachable!("desktop session names are generated until the socket path limit is reached")
++}
++
++fn start_client_inner(
+     mut os_input: Box<dyn ClientOsApi>,
+     cli_args: CliArgs,
+     config: Config,          // saved to disk (or default?)
+@@ -945,6 +1032,7 @@
+     pane_id_to_focus: Option<(u32, bool)>, // (pane_id, is_plugin)
+     is_a_reconnect: bool,
+     start_detached_and_exit: bool,
++    launch_lock: Option<std::fs::File>,
+ ) -> Option<ConnectToSession> {
+     if start_detached_and_exit {
+         start_server_detached(os_input, cli_args, config, config_options, info);
+@@ -970,6 +1058,9 @@
+         // attributes we want from it, and some terminals don't treat these atomically (looking at
+         // you Windows Terminal...)
+         let mut stdout = os_input.get_stdout_writer();
++        stdout
++            .write_all(zellij_utils::shared::TDNEXT_TERMINAL_TITLE.as_bytes())
++            .unwrap();
+         stdout.write_all(ENTER_ALTERNATE_SCREEN.as_bytes()).unwrap();
+         stdout
+             .write_all(CLEAR_CLIENT_TERMINAL_ATTRIBUTES.as_bytes())
+@@ -1178,6 +1269,8 @@
+ 
+     os_input.connect_to_server(&*ipc_pipe);
+     os_input.send_to_server(first_msg);
++    // Concurrent desktop launches may now find this name via the live socket.
++    drop(launch_lock);
+ 
+     let mut command_is_executing = CommandIsExecuting::new();
+ 
+--- a/zellij-client/src/stdin_handler.rs
++++ b/zellij-client/src/stdin_handler.rs
+@@ -45,10 +45,13 @@
+         let can_query_terminal = true;
+ 
+         if can_query_terminal {
+-            let query_string = build_startup_query_string(support_kitty_graphics_protocol);
+-            let _ = os_input
++            let mut query_string = build_startup_query_string(support_kitty_graphics_protocol);
++            // tmux can interpret the Kitty graphics APC probe as a title.
++            // Reassert our title in the same write as the host query batch.
++            query_string.push_str(zellij_utils::shared::TDNEXT_TERMINAL_TITLE);
++            os_input
+                 .get_stdout_writer()
+-                .write(query_string.as_bytes())
++                .write_all(query_string.as_bytes())
+                 .unwrap();
+             if support_kitty_graphics_protocol {
+                 stdin_ansi_parser.lock().unwrap().expect_kitty_probe_reply();
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -864,8 +864,17 @@
+     info!("Starting Zellij server!");
+ 
+     #[cfg(unix)]
+-    {
++    let listener = {
+         use nix::sys::stat::{umask, Mode};
++        // Bind before daemonizing so the spawning client learns whether it
++        // acquired this name, rather than connecting to a competing server.
++        let listener = bind_unix_session_socket(&socket_path).unwrap_or_else(|error| {
++            eprintln!(
++                "Could not bind session socket {}: {error}",
++                socket_path.display()
++            );
++            std::process::exit(1);
++        });
+         // preserve the current umask: read current value by setting to another mode, and then restoring it
+         let current_umask = umask(Mode::all());
+         umask(current_umask);
+@@ -874,7 +883,8 @@
+             .umask(current_umask.bits() as u32)
+             .start()
+             .expect("could not daemonize the server process");
+-    }
++        listener
++    };
+ 
+     #[cfg(windows)]
+     {
+@@ -890,15 +900,64 @@
+         }
+     }
+ 
++    #[cfg(unix)]
++    run_server(os_input, socket_path, true, listener);
++    #[cfg(windows)]
+     start_server_impl(os_input, socket_path, true);
+ }
+ 
+ pub fn start_server_impl(
++    os_input: Box<dyn ServerOsApi>,
++    socket_path: PathBuf,
++    install_panic_hook: bool,
++) {
++    #[cfg(unix)]
++    let listener = bind_unix_session_socket(&socket_path).expect("could not bind session socket");
++    run_server(
++        os_input,
++        socket_path,
++        install_panic_hook,
++        #[cfg(unix)]
++        listener,
++    );
++}
++
++#[cfg(unix)]
++fn bind_unix_session_socket(path: &std::path::Path) -> std::io::Result<UnixSessionSocket> {
++    use zellij_utils::{sessions::SessionSocketLock, shared::set_permissions};
++
++    let dir = path.parent().expect("session socket path has a parent");
++    let lock = SessionSocketLock::acquire(dir)?;
++    let (listener, owner) = lock.claim_socket(path)?;
++    // The sticky bit protects sockets in XDG_RUNTIME_DIR from periodic cleanup.
++    let _ = set_permissions(path, 0o1700);
++    Ok(UnixSessionSocket {
++        listener,
++        owner,
++        metadata: path.symlink_metadata()?,
++    })
++}
++
++#[cfg(unix)]
++struct UnixSessionSocket {
++    listener: interprocess::local_socket::Listener,
++    owner: std::fs::File,
++    metadata: std::fs::Metadata,
++}
++
++fn run_server(
+     mut os_input: Box<dyn ServerOsApi>,
+     socket_path: PathBuf,
+     install_panic_hook: bool,
++    #[cfg(unix)] socket: UnixSessionSocket,
+ ) {
+     envs::set_zellij("0".to_string());
++    #[cfg(unix)]
++    let UnixSessionSocket {
++        listener,
++        owner: _owner,
++        metadata: socket_metadata,
++    } = socket;
+ 
+     let (to_server, server_receiver): ChannelWithContext<ServerInstruction> = channels::bounded(50);
+     let to_server = SenderWithContext::new(to_server);
+@@ -919,24 +978,19 @@
+         .name("server_listener".to_string())
+         .spawn({
+             use interprocess::local_socket::prelude::*;
+-            use zellij_utils::consts::ipc_bind;
+-            #[cfg(unix)]
+-            use zellij_utils::shared::set_permissions;
+ 
+             let os_input = os_input.clone();
+             let session_data = session_data.clone();
+             let session_state = session_state.clone();
+             let to_server = to_server.clone();
++            #[cfg(windows)]
+             let socket_path = socket_path.clone();
+             move || {
+-                drop(std::fs::remove_file(&socket_path));
+-                let listener = ipc_bind(&socket_path).unwrap();
+-                // set the sticky bit to avoid the socket file being potentially cleaned up
+-                // https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html states that for XDG_RUNTIME_DIR:
+-                // "To ensure that your files are not removed, they should have their access time timestamp modified at least once every 6 hours of monotonic time or the 'sticky' bit should be set on the file. "
+-                // It is not guaranteed that all platforms allow setting the sticky bit on sockets!
+-                #[cfg(unix)]
+-                drop(set_permissions(&socket_path, 0o1700));
++                #[cfg(windows)]
++                let listener = {
++                    drop(std::fs::remove_file(&socket_path));
++                    zellij_utils::consts::ipc_bind(&socket_path).unwrap()
++                };
+ 
+                 // On Windows, named pipes are half-duplex, so we need a separate
+                 // reply pipe for server→client messages.
+@@ -2065,6 +2119,25 @@
+     // Drop cached session data before exit.
+     *session_data.write().unwrap() = None;
+ 
++    #[cfg(unix)]
++    {
++        use zellij_utils::sessions::SessionSocketLock;
++
++        let dir = socket_path
++            .parent()
++            .expect("session socket path has a parent");
++        if let Ok(lock) = SessionSocketLock::acquire(dir) {
++            // A renamed server can outlive another server taking its old
++            // name. Remove only the socket inode this server bound.
++            let renamed = envs::get_session_name().ok().map(|name| dir.join(name));
++            for path in std::iter::once(socket_path.as_path()).chain(renamed.as_deref()) {
++                if lock.remove_owned_socket(path, &socket_metadata) {
++                    break;
++                }
++            }
++        }
++    }
++    #[cfg(windows)]
+     drop(std::fs::remove_file(&socket_path));
+ }
+ 
+--- a/zellij-server/src/screen.rs
++++ b/zellij-server/src/screen.rs
+@@ -11506,6 +11506,34 @@
+                     let err_context = || format!("Failed to rename session");
+                     let old_session_name = screen.session_name.clone();
+ 
++                    // Claim the new pathname before changing the session's identity.
++                    let old_socket_file_path = ZELLIJ_SOCK_DIR.join(&old_session_name);
++                    let new_socket_file_path = ZELLIJ_SOCK_DIR.join(&name);
++                    #[cfg(unix)]
++                    let renamed = (|| {
++                        use zellij_utils::sessions::SessionSocketLock;
++                        let lock = SessionSocketLock::acquire(&ZELLIJ_SOCK_DIR)?;
++                        lock.rename_socket(&old_socket_file_path, &new_socket_file_path)?;
++                        // Shutdown resolves the current pathname under the same lock.
++                        set_session_name(name.clone());
++                        Ok::<_, std::io::Error>(())
++                    })();
++                    #[cfg(windows)]
++                    let renamed = std::fs::rename(&old_socket_file_path, &new_socket_file_path);
++                    if let Err(error) = renamed {
++                        let message = format!("Failed to rename session socket: {error}");
++                        log::error!("{message}");
++                        if let Some(os_input) = &mut screen.bus.os_input {
++                            let _ = os_input.send_to_client(
++                                client_id,
++                                ServerToClientMsg::LogError {
++                                    lines: vec![message],
++                                },
++                            );
++                        }
++                        continue;
++                    }
++
+                     // update state
+                     screen.session_name = name.clone();
+                     screen.default_mode_info.session_name = Some(name.clone());
+@@ -11516,13 +11544,6 @@
+                         tab.rename_session(name.clone()).with_context(err_context)?;
+                     }
+ 
+-                    // rename socket file
+-                    let old_socket_file_path = ZELLIJ_SOCK_DIR.join(&old_session_name);
+-                    let new_socket_file_path = ZELLIJ_SOCK_DIR.join(&name);
+-                    if let Err(e) = std::fs::rename(old_socket_file_path, new_socket_file_path) {
+-                        log::error!("Failed to rename ipc socket: {:?}", e);
+-                    }
+-
+                     // rename session_info folder (TODO: make this atomic, right now there is a
+                     // chance background_jobs will re-create this folder before it knows the
+                     // session was renamed)
+@@ -11541,6 +11562,7 @@
+                         .with_context(err_context)?;
+ 
+                     // set the env variable
++                    #[cfg(windows)]
+                     set_session_name(name.clone());
+                     let connected_client_ids: Vec<ClientId> =
+                         screen.active_tab_ids.keys().copied().collect();
+--- a/zellij-utils/src/consts.rs
++++ b/zellij-utils/src/consts.rs
+@@ -256,7 +256,10 @@
+ pub fn ipc_bind(path: &std::path::Path) -> std::io::Result<interprocess::local_socket::Listener> {
+     use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions};
+     let fs_name = path.to_fs_name::<GenericFilePath>()?;
+-    ListenerOptions::new().name(fs_name).create_sync()
++    ListenerOptions::new()
++        .name(fs_name)
++        .reclaim_name(false)
++        .create_sync()
+ }
+ 
+ #[cfg(windows)]
+--- a/zellij-utils/src/sessions.rs
++++ b/zellij-utils/src/sessions.rs
+@@ -140,16 +140,171 @@
+     }
+ }
+ 
+-/// Probe a session socket to check if a server is alive.
++pub fn is_tdnext_session_name(name: &str) -> bool {
++    name == "tdnext"
++        || name.strip_prefix("tdnext-").is_some_and(|suffix| {
++            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
++        })
++}
++
++#[cfg(unix)]
++fn connect_session_socket(path: &Path) -> io::Result<interprocess::local_socket::Stream> {
++    use interprocess::{
++        local_socket::{prelude::*, ConnectOptions, GenericFilePath},
++        ConnectWaitMode,
++    };
++    ConnectOptions::new()
++        .name(path.to_fs_name::<GenericFilePath>()?)
++        .wait_mode(ConnectWaitMode::Timeout(Duration::from_millis(100)))
++        .connect_sync()
++}
++
++#[cfg(unix)]
++fn connection_is_absent(error: &io::Error) -> bool {
++    matches!(
++        error.kind(),
++        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
++    )
++}
++
++#[cfg(unix)]
++fn session_socket_is_occupied(path: &Path) -> io::Result<bool> {
++    match path.symlink_metadata() {
++        Ok(metadata) if !is_ipc_socket(&metadata.file_type()) => return Ok(true),
++        Ok(_) => {},
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
++        Err(error) => return Err(error),
++    }
++    match fs::OpenOptions::new()
++        .write(true)
++        .open(socket_owner_path(path))
++    {
++        Ok(owner) => match owner.try_lock() {
++            Ok(()) => {},
++            Err(std::fs::TryLockError::WouldBlock) => return Ok(true),
++            Err(std::fs::TryLockError::Error(error)) => return Err(error),
++        },
++        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
++        Err(error) => return Err(error),
++    }
++    // Older cores do not leave an ownership lock. Fall back to a bounded
++    // connect for their sockets, keeping the name on inconclusive errors.
++    Ok(!connect_session_socket(path).is_err_and(|error| connection_is_absent(&error)))
++}
++
++#[cfg(unix)]
++fn socket_owner_path(path: &Path) -> std::path::PathBuf {
++    let mut name = std::ffi::OsString::from(".tdnext-owner-");
++    name.push(path.file_name().expect("session socket has a name"));
++    path.with_file_name(name)
++}
++
++#[cfg(unix)]
++pub struct SessionSocketLock {
++    _file: fs::File,
++}
++
++#[cfg(unix)]
++impl SessionSocketLock {
++    pub fn acquire(dir: &Path) -> io::Result<Self> {
++        let file = fs::OpenOptions::new()
++            .write(true)
++            .create(true)
++            .truncate(false)
++            .open(dir.join(".tdnext-sockets.lock"))?;
++        file.lock()?;
++        Ok(Self { _file: file })
++    }
++
++    pub fn is_occupied(&self, path: &Path) -> io::Result<bool> {
++        session_socket_is_occupied(path)
++    }
++
++    fn clear_stale_socket(&self, path: &Path) -> io::Result<()> {
++        if session_socket_is_occupied(path)? {
++            return Err(io::Error::new(
++                io::ErrorKind::AddrInUse,
++                format!("session socket is already in use: {}", path.display()),
++            ));
++        }
++        remove_if_present(path)
++    }
++
++    pub fn claim_socket(
++        &self,
++        path: &Path,
++    ) -> io::Result<(interprocess::local_socket::Listener, fs::File)> {
++        self.clear_stale_socket(path)?;
++        // This lock stays with the daemon, even if its listen queue fills.
++        let owner = fs::OpenOptions::new()
++            .write(true)
++            .create(true)
++            .truncate(false)
++            .open(socket_owner_path(path))?;
++        owner.lock()?;
++        let listener = crate::consts::ipc_bind(path)?;
++        Ok((listener, owner))
++    }
++
++    pub fn rename_socket(&self, from: &Path, to: &Path) -> io::Result<()> {
++        if from == to {
++            return Ok(());
++        }
++        self.clear_stale_socket(to)?;
++        let from_owner = socket_owner_path(from);
++        let to_owner = socket_owner_path(to);
++        remove_if_present(&to_owner)?;
++        fs::hard_link(&from_owner, &to_owner)?;
++        if let Err(error) = fs::rename(from, to) {
++            let _ = fs::remove_file(&to_owner);
++            return Err(error);
++        }
++        let _ = fs::remove_file(&from_owner);
++        Ok(())
++    }
++
++    pub fn remove_owned_socket(&self, path: &Path, owned_socket: &fs::Metadata) -> bool {
++        use std::os::unix::fs::MetadataExt;
++
++        let same_socket = path.symlink_metadata().is_ok_and(|metadata| {
++            (metadata.dev(), metadata.ino()) == (owned_socket.dev(), owned_socket.ino())
++        });
++        if same_socket && fs::remove_file(path).is_ok() {
++            let _ = fs::remove_file(socket_owner_path(path));
++            return true;
++        }
++        false
++    }
++}
++
++#[cfg(unix)]
++fn remove_if_present(path: &Path) -> io::Result<()> {
++    match fs::remove_file(path) {
++        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
++        result => result,
++    }
++}
++
++/// Probe a session socket without mutating the socket directory.
+ ///
+-/// On Unix, connects and sends a `ConnStatus` message to verify the server responds.
++/// Desktop names are reserved as long as the socket is listening. Other
++/// names use `ConnStatus` to distinguish Zellij sessions from other listeners.
+ /// On Windows, reads the server PID from the marker file and checks process liveness.
+ #[cfg(unix)]
+ fn assert_socket(name: &str) -> bool {
+-    use crate::consts::ipc_connect;
+-    let path = &*ZELLIJ_SOCK_DIR.join(name);
+-    match ipc_connect(path) {
++    use interprocess::local_socket::traits::Stream;
++    let path = ZELLIJ_SOCK_DIR.join(name);
++    if is_tdnext_session_name(name) {
++        return !connect_session_socket(&path).is_err_and(|error| connection_is_absent(&error));
++    }
++    match connect_session_socket(&path) {
+         Ok(stream) => {
++            let timeout = Some(Duration::from_millis(100));
++            if stream.set_recv_timeout(timeout).is_err()
++                || stream.set_send_timeout(timeout).is_err()
++            {
++                return false;
++            }
+             let mut sender: IpcSenderWithContext<ClientToServerMsg> =
+                 IpcSenderWithContext::new(stream);
+             let _ = sender.send_client_msg(ClientToServerMsg::ConnStatus);
+@@ -159,10 +314,6 @@
+                 None | Some((_, _)) => false,
+             }
+         },
+-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+-            drop(fs::remove_file(path));
+-            false
+-        },
+         Err(_) => false,
+     }
+ }
+--- a/zellij-utils/src/shared.rs
++++ b/zellij-utils/src/shared.rs
+@@ -4,7 +4,6 @@
+ use std::{iter, str::from_utf8};
+ 
+ use crate::data::{Palette, PaletteColor, PaletteSource, ThemeHue};
+-use crate::envs::get_session_name;
+ use crate::errors::prelude::*;
+ use crate::input::options::Options;
+ use colorsys::{Ansi256, Rgb};
+@@ -67,18 +66,10 @@
+         .join("\n\r")
+ }
+ 
+-pub fn make_terminal_title(pane_title: &str) -> String {
+-    format!(
+-        "\u{1b}]0;{}{}\u{07}",
+-        get_session_name()
+-            .map(|n| if pane_title.is_empty() {
+-                format!("{}", n)
+-            } else {
+-                format!("{} | ", n)
+-            })
+-            .unwrap_or_default(),
+-        pane_title
+-    )
++pub const TDNEXT_TERMINAL_TITLE: &str = "\u{1b}]0;tdnext\u{07}";
++
++pub fn make_terminal_title(_pane_title: &str) -> String {
++    TDNEXT_TERMINAL_TITLE.to_owned()
+ }
+ 
+ // Colors
