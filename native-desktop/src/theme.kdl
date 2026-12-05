@@ -1,6 +1,7 @@
 simplified_ui true
 mouse_mode true
 pane_frames false
+on_force_close "quit"
 session_serialization false
 show_startup_tips false
 show_release_notes false
