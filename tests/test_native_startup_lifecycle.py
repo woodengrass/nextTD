@@ -9,11 +9,40 @@ from pathlib import Path
 
 import pytest
 from native_environment import native_env_without_btop as native_env_without_btop
-from native_session import NativeSession
+from native_processes import tagged_processes, terminate_tagged
+from native_session import NativeSession, wait_for
 
 
 class StopBeforeLaunch(Exception):
     pass
+
+
+def test_closing_host_terminal_ends_desktop_session(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    env, binary = native_env_without_btop
+    session = NativeSession(tmp_path, env, binary)
+
+    def server_pids() -> set[int]:
+        return {pid for pid, _, command in tagged_processes(session.tmux_name) if b"--server" in command[1:]}
+
+    try:
+        assert session.name in session.sessions()
+        assert server_pids(), f"No server started for {session.name}"
+        session.stop_tmux()
+        try:
+            wait_for(lambda: not server_pids() and session.name not in session.sessions(), timeout=5)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"Closing the host terminal did not end {session.name}: "
+                f"server PIDs={server_pids()}, listed sessions={session.sessions()}"
+            ) from exc
+    finally:
+        try:
+            if session.name in session.sessions():
+                session.close()
+        finally:
+            terminate_tagged(session.tmux_name)
 
 
 def test_native_startup_does_not_unlink_an_in_progress_peer_socket(
