@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use tdnext_manager::Manager;
+use tdnext_manager::{Manager, current_exe};
 
 use crate::config::{build_config, session_icons};
 use crate::icons::read_appearance;
@@ -23,7 +23,7 @@ pub fn desktop(manager: &Manager, directory: &Path) -> Result<()> {
     let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
     let icons = session_icons(&session.views, &appearance, &state.enabled);
-    let current_exe = std::env::current_exe().context("cannot locate the running tdnext binary")?;
+    let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
     let desktop_bin = sibling(&current_exe, "tdnext-desktop")?;
     if !desktop_bin.is_file() {
         anyhow::bail!(

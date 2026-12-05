@@ -1,4 +1,6 @@
 mod config;
+#[path = "../../native-common/executable_path.rs"]
+mod executable_path;
 #[path = "../../native-common/logical_path.rs"]
 mod logical_path;
 mod render;
@@ -14,6 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use config::Config;
+use executable_path::current_exe;
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
 #[derive(Debug, Parser)]
@@ -83,7 +86,7 @@ fn run(args: Args) -> Result<ExitCode> {
         Some(path) => {
             fs::canonicalize(&path).with_context(|| format!("opening core {}", path.display()))?
         }
-        None => env::current_exe()?.with_file_name("tdnext-core"),
+        None => current_exe()?.with_file_name("tdnext-core"),
     };
     let probe = Command::new(&core)
         .arg("--tdnext-chrome-version")
@@ -104,7 +107,7 @@ fn run(args: Args) -> Result<ExitCode> {
     let config_path = match args.config {
         Some(path) => Some(path),
         None => {
-            let path = env::current_exe()?.with_file_name("desktop.json");
+            let path = current_exe()?.with_file_name("desktop.json");
             path.try_exists()?.then_some(path)
         }
     };

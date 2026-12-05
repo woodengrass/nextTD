@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::config::{Config, Placement, View};
+use crate::executable_path::current_exe;
 
 #[derive(Serialize)]
 struct Chrome<'a> {
@@ -36,7 +37,7 @@ fn quoted(value: &str) -> Result<String> {
 pub fn layout(config: &Config) -> Result<String> {
     let mut text = String::from("layout {\n");
     if config.views.is_empty() {
-        let executable = std::env::current_exe()?;
+        let executable = current_exe()?;
         let path = executable.to_str().context("launcher path is not UTF-8")?;
         text.push_str(&format!(
             "tab name=\"Desktop\" focus=true {{\n pane focus=true borderless=true command={} {{\n  args \"--internal-empty-pane\"\n }}\n}}\n",
