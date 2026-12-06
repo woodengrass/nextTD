@@ -4,7 +4,7 @@
 
 ## 接手時先分清楚
 
-交接時正式版是 v0.2.1；方向在 `docs/v1-plugin-desktop-goal`（當時 PR #24 尚未合併），本文件在其上的 `docs/v1-architecture`。若換機，先取得含本文件的 commit（僅在本機的分支可用 Git bundle 移交）。建置與執行見 [README](../README.md) 與 AGENTS.md。
+交接時正式版是 v0.2.1；方向已由 PR #24 併入 `main`，本文件隨後也併入 `main`。換機時 clone repo 即可。建置與執行見 [README](../README.md) 與 AGENTS.md。
 
 使用者定的是 GOALS.md 的目標與支援範圍。**「全部由插件組成」也包括 sidebar、header 等桌面外框**；驗收重點是外部插件是否能讓現有桌面多一種能力，例如新工具一經註冊，Files 就能用它開檔。不要把「像桌面」解讀為要優先做[視窗移動與疊放](../v1-integration-over-window-stacking.adr.md)。也不要把隨附插件等同[首次安裝就全部啟用](../native-manager/src/do-not-enable-all-builtins-on-first-install.adr.md)。下列設計是 agent 提案；使用者認可里程碑的方向，不代表已選定 IPC、資源預算或相容期限。
 
