@@ -97,10 +97,13 @@ jobs:
           echo "install-test: ok on $(. /etc/os-release && echo "$PRETTY_NAME")"
           EOF
           docker exec -u 1000:1000 "$name" bash /install-release-retention.sh /assets/install-verified-dist.sh
-          if [[ "$IMAGE" = debian:12 ]]; then
-            docker exec "$name" apt-get install -y -qq --no-install-recommends procps tmux
-            docker exec -u 1000:1000 "$name" bash /install-detached-sessions.sh /assets
-          fi
+          docker exec "$name" sh -euc '
+            if command -v apt-get >/dev/null; then
+              apt-get install -y -qq --no-install-recommends tmux
+            else
+              dnf install -y -q tmux
+            fi'
+          docker exec -u 1000:1000 "$name" bash /install-detached-sessions.sh /assets
 
   install-test-macos:
     name: install-test (macOS arm64)

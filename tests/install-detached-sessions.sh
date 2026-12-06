@@ -62,10 +62,6 @@ wait_for() {
   return 1
 }
 
-core() {
-  ZELLIJ_SOCKET_DIR="$socket_dir" "$old/tdnext-core" "$@"
-}
-
 start() {
   env -u TMUX tmux -f /dev/null -S "$tmux_socket" new-session -d -s "$1" -x 100 -y 32 "${@:2}"
 }
@@ -107,6 +103,7 @@ wait_for watcher_ready
 start standalone "$old_dist/tdnext-desktop" "$HOME"
 wait_for desktop_ready standalone
 standalone="$(listing "$socket_dir" | grep -Fxv -e "$detached" -e "$attached" -e "$watched")"
+test -n "$standalone"
 tmux -S "$tmux_socket" send-keys -t standalone C-o d
 wait_for client_detached standalone
 
@@ -119,17 +116,21 @@ tmux -S "$tmux_socket" kill-session -t unrelated
 unrelated="$(listing "$personal")"
 
 echo "Before update: detached=$detached; attached=$attached; watched=$watched; standalone=$standalone; unrelated=$unrelated"
-for name in "$detached" "$attached" "$watched"; do
-  echo "Server $name list-clients:"
-  core --session "$name" action list-clients
-done
-bash "$assets/install-verified-dist.sh" --archive "$archive" --dest "$dest" \
-  --digest-file "$archive.sha256" | tee "$work/install.log"
+before="$(listing "$socket_dir")"
+test "$before" = "$(printf '%s\n' "$detached" "$attached" "$watched" "$standalone" | sort)"
+state="$HOME/.local/share/tdnext"
+"$old/tdnext" enable files >/dev/null
+cp "$state/plugins.json" "$work/plugins.json"
+bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" \
+  --bin-dir "$work/bin" | tee "$work/install.log"
+test "$(readlink "$dest/current")" = "releases/$(cut -d ' ' -f 1 "$archive.sha256")"
+test ! "$dest/current" -ef "$old"
+cmp "$state/plugins.json" "$work/plugins.json"
 after="$(listing "$socket_dir")"
-echo "After install: desktop sessions=$(echo "$after" | paste -sd , -); unrelated=$(listing "$personal")"
-test "$after" = "$(printf '%s\n' "$attached" "$watched" "$standalone" | sort)" ||
-  { echo "Expected attached $attached, watched $watched and standalone $standalone to remain" >&2; exit 1; }
+echo "After update: desktop sessions=$(echo "$after" | paste -sd , -); unrelated=$(listing "$personal")"
+test "$after" = "$before" ||
+  { echo "Expected all legacy desktops to remain when safe cleanup is unavailable" >&2; exit 1; }
 test "$(listing "$personal")" = "$unrelated"
 desktop_ready attached
 watcher_ready
-grep -Fxq 'install-verified-dist: cleaned 1 detached tdnext desktop session(s).' "$work/install.log"
+grep -Fxq 'install-verified-dist: desktop session cleanup skipped; cleaned 0 detached tdnext desktop session(s).' "$work/install.log"
