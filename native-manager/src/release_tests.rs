@@ -15,11 +15,14 @@ use wait_timeout::ChildExt;
 const RELEASE: &str = "v0.2.1";
 const START_DESKTOP: &str = "printf 'desktop exited\\n' >&2\n";
 const WAIT_FOR_CACHE: &str = r#"
-for i in $(seq 100); do
-    if grep -q v0.2.2 "$TDNEXT_STATE_DIR/update-check.json" 2>/dev/null; then
-        printf 'desktop exited\n' >&2
-        exit 0
-    fi
+attempts=0
+while [ "$attempts" -lt 100 ]; do
+    cache=''
+    IFS= read -r cache 2>/dev/null < "$TDNEXT_STATE_DIR/update-check.json" || :
+    case "$cache" in
+        *v0.2.2*) printf 'desktop exited\n' >&2; exit 0 ;;
+    esac
+    attempts=$((attempts + 1))
     sleep 0.05
 done
 echo 'desktop never saw a completed update check' >&2
@@ -172,21 +175,18 @@ fn read_pid(path: &Path) -> Result<Pid> {
 #[test]
 fn interrupted_desktop_check_reaps_curl_and_later_launch_retries() -> Result<()> {
     let install = Installation::new()?;
-    install.desktop(
-        r#"
-for i in $(seq 100); do
-    if test -s "$TDNEXT_STATE_DIR/curl.pid"; then
-        exit 0
-    fi
-    sleep 0.05
-done
-echo 'curl did not start' >&2
-exit 1
-"#,
-    )?;
+    ensure!(
+        Command::new("mkfifo")
+            .arg(install.state.join("curl-started"))
+            .status()?
+            .success(),
+        "mkfifo failed"
+    );
+    install.desktop("read -r ready < \"$TDNEXT_STATE_DIR/curl-started\"\n")?;
     install.curl(
         r#"
 printf '%s\n' "$$" > "$TDNEXT_STATE_DIR/curl.pid"
+printf 'ready\n' > "$TDNEXT_STATE_DIR/curl-started"
 exec sleep 30
 "#,
     )?;
