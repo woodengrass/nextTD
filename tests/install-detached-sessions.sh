@@ -9,7 +9,7 @@ case "$(uname -s)" in
 esac
 work="$(mktemp -d /tmp/tdi.XXXXXX)"
 work="$(cd "$work" && pwd -P)"
-export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" TMPDIR="$work"
+export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" TMPDIR="$work" SHELL=/bin/sh
 unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_SOCKET_DIR TDNEXT_STATE_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 socket_dir="$XDG_RUNTIME_DIR/tdnext/zellij"
 tmux_socket="$work/tmux"
