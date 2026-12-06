@@ -76,10 +76,12 @@ def test_core_first_session_only_opens_terminal_panes(desktop: NativeSession) ->
 def test_removed_core_plugin_request_fails_without_creating_a_pane(
     desktop: NativeSession, arguments: tuple[str, ...], name: str,
 ) -> None:
-    def panes():
-        return json.loads(desktop.action("list-panes", "--json"))
+    def pane_ids() -> set[tuple[int, bool, int]]:
+        panes = json.loads(desktop.action("list-panes", "--all", "--json"))
+        # Terminal and plugin panes have separate ID namespaces.
+        return {(pane["tab_id"], pane["is_plugin"], pane["id"]) for pane in panes}
 
-    before = panes()
+    before = pane_ids()
     result = subprocess.run(
         [desktop.binary, "action", *arguments], env=desktop.target_env,
         capture_output=True, text=True, check=False, timeout=3,
@@ -87,7 +89,7 @@ def test_removed_core_plugin_request_fails_without_creating_a_pane(
     assert result.returncode != 0, result
     assert name in result.stderr and "not available in tdnext" in result.stderr, result
     assert not result.stdout, result
-    assert panes() == before
+    assert pane_ids() == before
 
 
 def test_session_alias_can_use_a_removed_builtin_name(desktop: NativeSession, tmp_path: Path) -> None:
