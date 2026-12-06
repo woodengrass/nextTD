@@ -27,6 +27,12 @@ def desktop(native_env_without_btop: tuple[dict[str, str], str], tmp_path: Path)
         session.close()
 
 
+def _pane_ids(raw: str) -> set[tuple[int, bool, int]]:
+    panes = json.loads(raw)
+    # Terminal and plugin panes have separate ID namespaces.
+    return {(pane["tab_id"], pane["is_plugin"], pane["id"]) for pane in panes}
+
+
 def test_core_layouts_only_open_terminal_panes(desktop: NativeSession) -> None:
     for layout in ("default", "compact", "classic", "disable-status-bar", "strider", "welcome"):
         desktop.action("new-tab", "--layout", layout, "--name", layout)
@@ -76,12 +82,7 @@ def test_core_first_session_only_opens_terminal_panes(desktop: NativeSession) ->
 def test_removed_core_plugin_request_fails_without_creating_a_pane(
     desktop: NativeSession, arguments: tuple[str, ...], name: str,
 ) -> None:
-    def pane_ids() -> set[tuple[int, bool, int]]:
-        panes = json.loads(desktop.action("list-panes", "--all", "--json"))
-        # Terminal and plugin panes have separate ID namespaces.
-        return {(pane["tab_id"], pane["is_plugin"], pane["id"]) for pane in panes}
-
-    before = pane_ids()
+    before = _pane_ids(desktop.action("list-panes", "--all", "--json"))
     result = subprocess.run(
         [desktop.binary, "action", *arguments], env=desktop.target_env,
         capture_output=True, text=True, check=False, timeout=3,
@@ -89,7 +90,7 @@ def test_removed_core_plugin_request_fails_without_creating_a_pane(
     assert result.returncode != 0, result
     assert name in result.stderr and "not available in tdnext" in result.stderr, result
     assert not result.stdout, result
-    assert pane_ids() == before
+    assert _pane_ids(desktop.action("list-panes", "--all", "--json")) == before
 
 
 def test_session_alias_can_use_a_removed_builtin_name(desktop: NativeSession, tmp_path: Path) -> None:
@@ -118,19 +119,19 @@ def test_session_alias_can_use_a_removed_builtin_name(desktop: NativeSession, tm
         )
 
     try:
-        wait_for(lambda: command("list-panes", "--json").stdout.strip().startswith("["))
+        wait_for(lambda: command("list-panes", "--all", "--json").stdout.strip().startswith("["))
         # Alias resolution belongs to the target session even when the CLI has no --config.
         result = command("new-pane", "--plugin", "about")
         assert result.returncode == 0 and result.stdout.strip().startswith("plugin_"), result
         log = wait_for(lambda: next(Path(env["TMPDIR"]).glob("zellij-*/zellij-log/zellij.log"), None))
         wait_for(lambda: f"Loaded plugin '{plugin}'" in log.read_text())
 
-        before = command("list-panes", "--json").stdout
+        before = _pane_ids(command("list-panes", "--all", "--json").stdout)
         for alias in ("retired", "zellij:about"):
             result = command("new-pane", "--plugin", alias)
             assert result.returncode == 2 and "not available in tdnext" in result.stderr, result
             assert not result.stdout, result
-        assert command("list-panes", "--json").stdout == before
+        assert _pane_ids(command("list-panes", "--all", "--json").stdout) == before
     finally:
         subprocess.run(
             [desktop.binary, "kill-session", "AliasReview"], env=env, capture_output=True, check=False, timeout=5,
