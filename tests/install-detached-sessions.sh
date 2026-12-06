@@ -13,14 +13,15 @@ export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" TMPDIR="$work" SHELL=/bin/s
 unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_SOCKET_DIR TDNEXT_STATE_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
 socket_dir="$XDG_RUNTIME_DIR/tdnext/zellij"
 tmux_socket="$work/tmux"
-old="${2:-$work/tdnext}"
+old_dist="${2:-$work/tdnext}"
+dest="$work/install"
 personal="$work/personal"
 
 cleanup() {
   local result=$?
-  if [[ -x "$old/tdnext-core" ]]; then
-    ZELLIJ_SOCKET_DIR="$socket_dir" "$old/tdnext-core" kill-all-sessions --yes >/dev/null 2>&1 || true
-    ZELLIJ_SOCKET_DIR="$personal" "$old/tdnext-core" kill-all-sessions --yes >/dev/null 2>&1 || true
+  if [[ -x "$old_dist/tdnext-core" ]]; then
+    ZELLIJ_SOCKET_DIR="$socket_dir" "$old_dist/tdnext-core" kill-all-sessions --yes >/dev/null 2>&1 || true
+    ZELLIJ_SOCKET_DIR="$personal" "$old_dist/tdnext-core" kill-all-sessions --yes >/dev/null 2>&1 || true
   fi
   tmux -S "$tmux_socket" kill-server 2>/dev/null || true
   rm -rf -- "$work"
@@ -30,8 +31,25 @@ trap cleanup EXIT
 mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" "$personal"
 if (($# == 1)); then tar -xzf "$archive" -C "$work"; fi
 
+# Install the old binaries under a different release digest so this is an
+# update, even when the fixture and candidate packages use the same binaries.
+mkdir "$work/previous"
+cp -R "$old_dist" "$work/previous/tdnext"
+printf '\nInstaller update fixture\n' >>"$work/previous/tdnext/LICENSE.zellij-0.45.1"
+tar -czf "$work/previous.tar.gz" -C "$work/previous" tdnext
+(
+  cd "$work"
+  case "$(uname -s)" in
+    Darwin) shasum -a 256 previous.tar.gz ;;
+    Linux) sha256sum previous.tar.gz ;;
+  esac
+) >"$work/previous.tar.gz.sha256"
+bash "$assets/install-verified-dist.sh" --archive "$work/previous.tar.gz" --dest "$dest" \
+  --digest-file "$work/previous.tar.gz.sha256" >/dev/null
+old="$(cd "$dest/current" && pwd -P)"
+
 listing() {
-  ZELLIJ_SOCKET_DIR="$1" "$old/tdnext-core" list-sessions --short 2>/dev/null | sort
+  ZELLIJ_SOCKET_DIR="$1" "$old_dist/tdnext-core" list-sessions --short 2>/dev/null | sort
 }
 
 wait_for() {
@@ -60,11 +78,10 @@ start detached "$old/tdnext-desktop" "$HOME"
 wait_for desktop_ready detached
 detached="$(listing "$socket_dir")"
 test -n "$detached"
-tmux -S "$tmux_socket" send-keys -t detached Enter
-core --session "$detached" action detach
 client_detached() {
   ! tmux -S "$tmux_socket" has-session -t "=$1" 2>/dev/null
 }
+tmux -S "$tmux_socket" send-keys -t detached C-o d
 wait_for client_detached detached
 test "$(listing "$socket_dir")" = "$detached"
 
@@ -83,9 +100,15 @@ watcher_ready() {
   tmux -S "$tmux_socket" capture-pane -t watcher -p | grep 'connected-watcher' >/dev/null
 }
 wait_for watcher_ready
-core --session "$watched" action detach
+tmux -S "$tmux_socket" send-keys -t watch_target C-o d
 wait_for client_detached watch_target
 wait_for watcher_ready
+
+start standalone "$old_dist/tdnext-desktop" "$HOME"
+wait_for desktop_ready standalone
+standalone="$(listing "$socket_dir" | grep -Fxv -e "$detached" -e "$attached" -e "$watched")"
+tmux -S "$tmux_socket" send-keys -t standalone C-o d
+wait_for client_detached standalone
 
 printf 'layout { pane; }\n' >"$HOME/personal.kdl"
 start unrelated env ZELLIJ_SOCKET_DIR="$personal" \
@@ -95,17 +118,17 @@ wait_for unrelated_ready
 tmux -S "$tmux_socket" kill-session -t unrelated
 unrelated="$(listing "$personal")"
 
-echo "Before install: detached=$detached; attached=$attached; watched=$watched; unrelated=$unrelated"
+echo "Before update: detached=$detached; attached=$attached; watched=$watched; standalone=$standalone; unrelated=$unrelated"
 for name in "$detached" "$attached" "$watched"; do
   echo "Server $name list-clients:"
   core --session "$name" action list-clients
 done
-bash "$assets/install-verified-dist.sh" --archive "$archive" --dest "$work/install" \
+bash "$assets/install-verified-dist.sh" --archive "$archive" --dest "$dest" \
   --digest-file "$archive.sha256" | tee "$work/install.log"
 after="$(listing "$socket_dir")"
 echo "After install: desktop sessions=$(echo "$after" | paste -sd , -); unrelated=$(listing "$personal")"
-test "$after" = "$(printf '%s\n' "$attached" "$watched" | sort)" ||
-  { echo "Expected only desktop $attached and watched desktop $watched to remain" >&2; exit 1; }
+test "$after" = "$(printf '%s\n' "$attached" "$watched" "$standalone" | sort)" ||
+  { echo "Expected attached $attached, watched $watched and standalone $standalone to remain" >&2; exit 1; }
 test "$(listing "$personal")" = "$unrelated"
 desktop_ready attached
 watcher_ready
