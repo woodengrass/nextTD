@@ -1,14 +1,19 @@
-# 安裝時清理已斷線的舊版桌面
+# 舊版斷線桌面：移走 socket 後確認無連線再清理
 
 Date: 2026-12-06
-Source: user
+Source: agent
 
-## Decision
-安裝或更新後，清理該安裝目的地目前與過往版本（包括已刪除版本）留下的斷線桌面，並回報數量。先移走 socket，再確認伺服器身分與目前有無已接受的連線；只要仍有連線（包括唯讀觀看者），或安裝程式收到 `SIGINT`／`SIGTERM`，即復原路徑。不使用 `SIGSTOP`，清理失敗不影響安裝。
-使用者接受與清理同時連入的客戶端可能被斷開，也接受安裝程式移走 socket 後若遭 `SIGKILL`，仍在執行的舊桌面可能失去原路徑。
+## Need
+安裝或更新時清理該安裝留下的斷線舊版桌面；仍有連線（包括唯讀觀看者）的不清。使用者決定要清理，並表示移走的 socket 路徑遺失「不會怎麼樣，清理就對了」。
 
 ## Tried
-macOS 上的 v0.2.0 `list-sessions` 只列出工作階段，`action list-clients` 用窗格焦點產生清單，未涵蓋唯讀觀看者。即使清單為空，後續 `kill-session` 也不會再次判斷連線。
-Linux 上，暫停 v0.2.0 伺服器後，客戶端的 `connect()` 仍可成功並在監聽佇列內等待；此時伺服器尚未持有已接受的描述符。暫停伺服器的程序若被強制結束，伺服器也不會自行恢復。
-以發行版 v0.2.0 在 macOS arm64 及 amd64 的 Debian 12、Fedora 43、Ubuntu 20.04 各試兩次：移走 socket 後立刻以 `SIGKILL` 結束執行搬移的程序，既有桌面仍能執行鍵入的指令，原路徑仍不存在。由測試程序移回 socket 後才又能從原路徑列出及結束該工作階段。伺服器只在進入 accept 迴圈前 bind 一次。
-Linux 6.1 的 [`unix_find_bsd` 與 `unix_stream_connect`](https://github.com/torvalds/linux/blob/v6.1/net/unix/af_unix.c) 先按路徑取得監聽 socket 的參照，再鎖定 socket 並排入佇列；成功路徑不會再次查詢檔名。兩步之間若執行緒被排程出去，重新命名後即使佇列暫時為空，該連線仍能成功。
+- v0.2.0（macOS）：`list-sessions` 只列工作階段；`action list-clients` 不含唯讀觀看者；`kill-session` 不再判斷連線。
+- `SIGSTOP` 後再檢查（Linux）：客戶端 `connect()` 仍成功並在佇列等待；暫停者被強制結束時伺服器停在 `T`。
+- 移走 socket 後立刻 `SIGKILL` 執行搬移的程序（macOS arm64、Debian 12、Fedora 43、Ubuntu 20.04 各兩次）：桌面仍可操作，原路徑不再出現；伺服器只在 accept 迴圈前 bind 一次。
+- Linux 6.1 `unix_stream_connect` 先依路徑取得監聽 socket 再排入佇列（未實測）：移走路徑後仍可能有同時進行中的連線成功。
+
+## Decision
+不用 `SIGSTOP`。先移走 socket，再確認身分與已接受的連線，有連線或收到 `SIGINT`／`SIGTERM` 就放回。被 `SIGKILL` 時路徑可能遺失，同一瞬間連入的客戶端可能被斷開；依使用者「清理就對了」的決定接受。
+
+## Revisit when
+需清理的伺服器能自行在拒絕新連線後判斷有無客戶端並結束。
