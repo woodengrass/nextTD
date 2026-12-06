@@ -63,6 +63,10 @@ cleanup() {
 }
 trap cleanup EXIT
 install -m 0755 -- "$root/native-manager/target/$target/release/tdnext" "$dist/tdnext"
+if [[ -n "${TDNEXT_RELEASE_TAG:-}" && "$("$dist/tdnext" version)" != "$TDNEXT_RELEASE_TAG" ]]; then
+  echo "build-dist: staged tdnext does not report the requested release tag: $TDNEXT_RELEASE_TAG" >&2
+  exit 1
+fi
 install -m 0755 -- "$root/native-panes/settings/target/$target/release/tdnext-settings" "$dist/tdnext-settings"
 install -m 0755 -- "$root/native-desktop/target/$target/release/tdnext-desktop" "$dist/tdnext-desktop"
 install -m 0755 -- "$root/native-panes/files/target/$target/release/tdnext-files" "$dist/tdnext-files"

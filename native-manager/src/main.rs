@@ -1,5 +1,5 @@
 //! The `tdnext` management CLI: list, install, enable, disable, uninstall,
-//! desktop, and run.
+//! desktop, run, version, and update.
 //!
 //! Settings and the CLI share the `tdnext_manager` library; content programs
 //! run as independent processes. Lifecycle commands resolve the shared
@@ -12,6 +12,7 @@ mod icons;
 mod launch;
 mod local_env;
 mod ops;
+mod release;
 mod run;
 mod session;
 
@@ -29,14 +30,16 @@ commands:
   disable <id>
   uninstall <id>
   desktop [DIR]
-  run <id>";
+  run <id>
+  version
+  update";
 
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("tdnext: {message}\n{USAGE}");
     ExitCode::from(2)
 }
 
-fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
+fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<ExitCode> {
     let (command, rest) = args
         .split_first()
         .map(|(first, rest)| (first.to_str().unwrap_or("<non-UTF-8>"), rest))
@@ -46,7 +49,15 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
     }
     if !matches!(
         command,
-        "list" | "install" | "enable" | "disable" | "uninstall" | "desktop" | "run"
+        "list"
+            | "install"
+            | "enable"
+            | "disable"
+            | "uninstall"
+            | "desktop"
+            | "run"
+            | "version"
+            | "update"
     ) {
         return Ok(usage_error(&format!("unknown command '{command}'")));
     }
@@ -54,6 +65,11 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
         id.to_str().context("plugin ID must be UTF-8")
     }
     match (command, rest) {
+        ("version", []) => println!(
+            "{}",
+            release_tag.unwrap_or("development build (not a release)")
+        ),
+        ("update", []) => release::update(release_tag)?,
         ("list", []) => {
             ops::list(&Manager::load().context("loading plugin state")?)?;
         }
@@ -89,12 +105,14 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
             desktop::desktop(
                 &Manager::load().context("loading plugin state")?,
                 std::path::Path::new("."),
+                release_tag,
             )?;
         }
         ("desktop", [directory]) => {
             desktop::desktop(
                 &Manager::load().context("loading plugin state")?,
                 std::path::Path::new(directory),
+                release_tag,
             )?;
         }
         ("run", [id]) => {
@@ -114,7 +132,7 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match dispatch(&args) {
+    match dispatch(&args, release::tag()) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("tdnext: {error:#}");
@@ -122,3 +140,6 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod release_tests;

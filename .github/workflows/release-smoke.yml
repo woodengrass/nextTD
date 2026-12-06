@@ -110,6 +110,9 @@ jobs:
           echo "ZELLIJ_SRC=${RUNNER_TEMP}/zellij-ci" >> "${GITHUB_ENV}"
 
       - name: Run the project check entry point (exports the tested archive)
+        env:
+          TDNEXT_RELEASE_TAG: ${{ github.ref_name }}
+          TDNEXT_NO_UPDATE_CHECK: "1"
         run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/${{ matrix.archive }}"
 
       - name: Add the install scripts from the verified commit

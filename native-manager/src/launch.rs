@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::local_env::{STATE_DIR_ENV, snapshot};
+use crate::release;
 
 /// Everything the launcher child needs, resolved before spawning.
 pub struct Launch {
@@ -49,7 +50,7 @@ pub fn child_env(
 
 /// Spawn the sibling desktop with the session environment. The owned process
 /// environment is untouched; the child receives an explicit map.
-pub fn launch(launch: &Launch) -> Result<()> {
+pub fn launch(launch: &Launch, release_tag: Option<&str>) -> Result<()> {
     let mut vars = child_env(
         &snapshot(),
         &launch.root,
@@ -57,6 +58,7 @@ pub fn launch(launch: &Launch) -> Result<()> {
         &launch.protected,
     )?;
     vars.extend(launch.extra.iter().cloned());
+    let check = release::check_for_desktop(&launch.root, release_tag);
     let status = Command::new(&launch.desktop_bin)
         .args(["--core"])
         .arg(&launch.core_bin)
@@ -66,10 +68,16 @@ pub fn launch(launch: &Launch) -> Result<()> {
         .arg(&launch.directory)
         .env_clear()
         .envs(&vars)
-        .status()
-        .with_context(|| format!("starting desktop {}", launch.desktop_bin.display()))?;
+        .status();
+    let notice = check.and_then(release::DesktopCheck::finish);
+    let status =
+        status.with_context(|| format!("starting desktop {}", launch.desktop_bin.display()))?;
     if !status.success() {
         anyhow::bail!("desktop exited with {status}");
+    }
+    // The core uses the alternate screen; this line stays visible at the shell.
+    if let Some(tag) = notice {
+        release::print_notice(&tag);
     }
     Ok(())
 }
@@ -114,25 +122,28 @@ mod tests {
         let config_path = dir.path().join("desktop.json");
         std::fs::write(&config_path, r#"{"views":[]}"#)?;
         let live_path = std::env::var_os("PATH");
-        launch(&Launch {
-            desktop_bin: script,
-            core_bin: dir.path().join("tdnext-core"),
-            config_path: config_path.clone(),
-            directory: dir.path().to_path_buf(),
-            host_id: "desktop".to_string(),
-            protected: vec!["desktop".to_string(), "settings".to_string()],
-            root: dir.path().join("state"),
-            extra: vec![
-                (
-                    OsString::from("TDNEXT_RECORD_ARGS"),
-                    args_path.clone().into_os_string(),
-                ),
-                (
-                    OsString::from("TDNEXT_RECORD_ENV"),
-                    env_path.clone().into_os_string(),
-                ),
-            ],
-        })?;
+        launch(
+            &Launch {
+                desktop_bin: script,
+                core_bin: dir.path().join("tdnext-core"),
+                config_path: config_path.clone(),
+                directory: dir.path().to_path_buf(),
+                host_id: "desktop".to_string(),
+                protected: vec!["desktop".to_string(), "settings".to_string()],
+                root: dir.path().join("state"),
+                extra: vec![
+                    (
+                        OsString::from("TDNEXT_RECORD_ARGS"),
+                        args_path.clone().into_os_string(),
+                    ),
+                    (
+                        OsString::from("TDNEXT_RECORD_ENV"),
+                        env_path.clone().into_os_string(),
+                    ),
+                ],
+            },
+            None,
+        )?;
         let args = std::fs::read_to_string(&args_path)?;
         assert!(args.contains("--core"), "{args}");
         assert!(

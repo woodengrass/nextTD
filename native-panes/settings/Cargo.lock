@@ -782,6 +782,7 @@ dependencies = [
  "anyhow",
  "fs2",
  "rustix",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
