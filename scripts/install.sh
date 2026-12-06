@@ -125,7 +125,13 @@ main() {
   fi
 
   TDNEXT_INSTALL_BIN_DIR="$BIN_DIR" \
-    bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256"
+    bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256" &
+  activator_pid=$!
+  # Let the activator restore a parked socket before deleting its work files.
+  trap 'interrupt_activation 130' INT
+  trap 'interrupt_activation 143' TERM
+  wait "$activator_pid"
+  trap - INT TERM
 
   DEST="$(cd -- "$DEST" && pwd -P)"
   TARGET="$DEST/current/tdnext"
@@ -154,6 +160,12 @@ The Monitor view needs btop, installed separately.
 To uninstall: rm -- "$LINK" && rm -rf -- "$DEST"
 (settings stay in the state directory, ~/.local/share/tdnext by default)
 EOF
+}
+
+interrupt_activation() {
+  kill -TERM "$activator_pid" 2>/dev/null || true
+  wait "$activator_pid" || true
+  exit "$1"
 }
 
 main "$@"

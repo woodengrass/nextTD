@@ -236,7 +236,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 WORK=""
 LINK_TMP=""
+PARKED_DIR=""
+SESSION_SOCKET=""
 cleanup() {
+  if [[ -n "$PARKED_DIR" ]]; then restore_session_socket || warn_session_cleanup; fi
   if [[ -n "$LINK_TMP" && -L "$LINK_TMP" ]]; then rm -f -- "$LINK_TMP"; fi
   if [[ -n "$WORK" && -d "$WORK" ]]; then rm -rf -- "$WORK"; fi
 }
@@ -468,6 +471,152 @@ else
   echo "$PROG: warning: the new release is active, but some obsolete releases could not be pruned (exit status 0)." >&2
 fi
 
-# Legacy servers cannot check for clients as part of shutting down.
-# See scripts/legacy-desktop-attachment-check.adr.md.
-echo "$PROG: desktop session cleanup skipped; cleaned 0 detached tdnext desktop session(s)."
+release_executable() {
+  local relative="${1#"$RELEASES/"}"
+  [[ "$relative" != "$1" && "$relative" =~ ^[0-9a-f]{64}/tdnext-core$ ]]
+}
+
+linux_server_socket() {
+  local executable option socket
+  IFS= read -r -d '' executable && IFS= read -r -d '' option &&
+    IFS= read -r -d '' socket && [[ "$option" = --server && "${executable##*/}" = tdnext-core ]] &&
+    ! IFS= read -r -d '' || return 1
+  printf '%s\n' "$socket"
+}
+
+desktop_identity() {
+  local pid="$1" socket="$2" executable start records line device inode owner
+  if [[ "$OS" = Darwin ]]; then
+    records="$(/bin/ps -ww -p "$pid" -o uid=,lstart=,args=)" || return 1
+    read -r owner _ <<<"$records"
+    [[ "$owner" = "$UID" && "$records" = *"/tdnext-core --server $socket" ]] || return 1
+    start="$records"
+    /bin/ps eww -p "$pid" -o args= | grep -E ' TDNEXT_CHROME_FILE=.+/chrome\.json( |$)' >/dev/null || return 1
+    records="$(/usr/sbin/lsof -nP -a -p "$pid" -d txt -FDin)" || return 1
+    while IFS= read -r line; do
+      case "$line" in
+        f*) device=""; inode="" ;;
+        D*) device="${line#D}" ;;
+        i*) inode="${line#i}" ;;
+        n*)
+          if [[ -n "${device:-}" && -n "${inode:-}" ]] && release_executable "${line#n}"; then
+            printf '%s:%s:%s\n' "$start" "$device" "$inode"
+            return 0
+          fi ;;
+      esac
+    done <<<"$records"
+    return 1
+  fi
+
+  local proc="/proc/$pid" stat_line fields
+  [[ -O "$proc" && "$(linux_server_socket <"$proc/cmdline")" = "$socket" ]] || return 1
+  executable="$(readlink -- "$proc/exe")" || return 1
+  release_executable "${executable% (deleted)}" || return 1
+  grep -zEq '^TDNEXT_CHROME_FILE=.+/chrome\.json$' "$proc/environ" || return 1
+  IFS= read -r stat_line <"$proc/stat" || return 1
+  read -r -a fields <<<"${stat_line##*) }"
+  start="${fields[19]}"  # /proc/pid/stat field 22, after pid and comm.
+  inode="$(stat -Lc '%d:%i' -- "$proc/exe")" || return 1
+  printf '%s:%s\n' "$start" "$inode"
+}
+
+only_listener() {
+  local pid="$1" socket="$2" records fd target flags type state inode path
+  local descriptors="" listener=0
+  if [[ "$OS" = Darwin ]]; then
+    # Darwin reports the same bound address for the listener and each
+    # accepted descriptor, including a read-only watcher.
+    records="$(/usr/sbin/lsof -nP -a -p "$pid" -U -Fn)" || return 1
+    [[ "$(grep -Fxc -- "n$socket" <<<"$records")" = 1 ]]
+    return
+  fi
+
+  # Match descriptors owned by this process to the kernel's bound addresses.
+  # Other IPC (e.g. unnamed socketpairs) does not count as a client.
+  for fd in /proc/"$pid"/fd/*; do
+    target="$(readlink -- "$fd")" || return 1
+    if [[ "$target" = socket:\[*\] ]]; then descriptors+="$target"$'\n'; fi
+  done
+  while read -r _ _ _ flags type state inode path; do
+    [[ "$path" = "$socket" && "$type" = 0001 && "$descriptors" = *"socket:[$inode]"$'\n'* ]] || continue
+    [[ "$flags:$state" = 00010000:01 ]] || return 1
+    listener=$((listener + 1))
+  done <"/proc/$pid/net/unix" || return 1
+  [[ "$listener" = 1 ]]
+}
+
+restore_session_socket() {
+  if [[ -S "$PARKED_DIR/socket" ]]; then
+    # Restore without overwriting a socket that has since rebound the name.
+    if [[ ! "$PARKED_DIR/socket" -ef "$SESSION_SOCKET" ]]; then
+      if [[ "$OS" = Darwin ]]; then
+        /usr/bin/perl -e 'exit !link($ARGV[0], $ARGV[1])' -- "$PARKED_DIR/socket" "$SESSION_SOCKET" || return 1
+      else
+        ln -T -- "$PARKED_DIR/socket" "$SESSION_SOCKET" || return 1
+      fi
+    fi
+    rm -- "$PARKED_DIR/socket" || return 1
+  fi
+  rmdir -- "$PARKED_DIR" || return 1
+  PARKED_DIR=""
+}
+
+clean_desktop() {
+  local pid="$1" bound="$2" identity dir mode cwd
+  [[ "$bound" = */contract_version_1/* ]] || return 0
+  identity="$(desktop_identity "$pid" "$bound")" || return 0
+  SESSION_SOCKET="$bound"
+  if [[ "$bound" != /* ]]; then
+    if [[ "$OS" = Darwin ]]; then
+      cwd="$(/usr/sbin/lsof -nP -a -p "$pid" -d cwd -Fn | sed -n 's/^n//p')" || return 0
+    else
+      cwd="$(readlink -- "/proc/$pid/cwd")" || return 0
+    fi
+    [[ "$cwd" = /* ]] || return 0
+    SESSION_SOCKET="$cwd/$bound"
+  fi
+  dir="${SESSION_SOCKET%/*}"
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" && -S "$SESSION_SOCKET" && ! -L "$SESSION_SOCKET" && -O "$SESSION_SOCKET" ]] || return 0
+  if [[ "$OS" = Darwin ]]; then mode="$(stat -f %Lp -- "$dir")"; else mode="$(stat -c %a -- "$dir")"; fi
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]] && (((8#$mode & 077) == 0)) || return 0
+  PARKED_DIR="$(mktemp -d "$dir/.cleanup.XXXXXX")" || return 1
+
+  # Stop new path lookups before inspecting accepted connections. An in-flight
+  # connect can still race with this check. See scripts/legacy-desktop-attachment-check.adr.md.
+  if ! mv -- "$SESSION_SOCKET" "$PARKED_DIR/socket"; then
+    restore_session_socket
+    return 1
+  fi
+  if [[ "$(desktop_identity "$pid" "$bound")" = "$identity" ]] &&
+     only_listener "$pid" "$bound" && kill -KILL "$pid" 2>/dev/null; then
+    CLEANED=$((CLEANED + 1))
+    rm -- "$PARKED_DIR/socket" || return 1
+  fi
+  restore_session_socket
+}
+
+clean_detached_desktops() {
+  local pid args proc socket processes
+  if [[ "$OS" = Darwin ]]; then
+    processes="$(/bin/ps -xww -U "$UID" -o pid=,args=)" || return 1
+    while read -r pid args; do
+      [[ "$args" =~ ^.*/tdnext-core\ --server\ (.+)$ ]] || continue
+      clean_desktop "$pid" "${BASH_REMATCH[1]}" || return 1
+    done <<<"$processes"
+  else
+    for proc in /proc/[0-9]*; do
+      [[ -O "$proc" ]] || continue
+      socket="$(linux_server_socket 2>/dev/null <"$proc/cmdline")" || continue
+      clean_desktop "${proc##*/}" "$socket" || return 1
+    done
+  fi
+}
+
+warn_session_cleanup() {
+  echo "$PROG: warning: desktop session cleanup could not finish; the release is active." >&2
+}
+
+RELEASES="${WORK%/*}"
+CLEANED=0
+clean_detached_desktops 2>/dev/null || warn_session_cleanup
+echo "$PROG: cleaned $CLEANED detached tdnext desktop session(s)."
