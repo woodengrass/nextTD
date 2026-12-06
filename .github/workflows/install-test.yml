@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           name="install-test-$$"
-          docker run -d --name "$name" -v "$PWD/assets:/assets:ro" \
+          docker run -d --init --name "$name" -v "$PWD/assets:/assets:ro" \
             -v "$PWD/tests/install-detached-sessions.sh:/install-detached-sessions.sh:ro" \
             -v "$PWD/tests/install-release-retention.sh:/install-release-retention.sh:ro" "$IMAGE" sleep infinity
           trap 'docker rm -f "$name" >/dev/null' EXIT
@@ -193,7 +193,7 @@ jobs:
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work" \
             /bin/bash tests/install-release-retention.sh "$PWD/assets/install-verified-dist.sh"
 
-      - name: Preserve connected desktop clients during cleanup
+      - name: Clean detached desktops and preserve connected clients
         run: |
           command -v tmux >/dev/null || brew install tmux
           bash tests/install-detached-sessions.sh "$PWD/assets"
