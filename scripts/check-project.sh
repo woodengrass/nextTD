@@ -38,8 +38,10 @@
 #      installed to native-desktop/target/release/tdnext-core only when that
 #      file is absent; otherwise the existing binary is probe-verified and the
 #      fresh build goes to a private temp path, never overwriting live state.
-#      The full pytest suite below always runs against the freshly built core
-#      via TDNEXT_CORE_BINARY.
+#      PR/main CI can set TDNEXT_CHECK_CORE_CACHE_HIT=true after restoring
+#      an exact cache hit at the standard path. Only this build and its
+#      sibling suites are skipped; pytest always uses the selected core via
+#      TDNEXT_CORE_BINARY.
 #   5. Project-local state/bin/btop is installed from PATH only when absent;
 #      an existing file is never overwritten, and a present-but-not-executable
 #      one fails loudly instead of being repaired silently. Every artifact
@@ -50,7 +52,7 @@
 #      file deselected via TDNEXT_GOLDEN_VIA_VERIFY_DIST=1; skips fail, an
 #      empty pass fails).
 #   7. uv build --wheel into a private temp dir (exactly one wheel).
-#   8. scripts/build-dist.sh stages the tested siblings (reusing the fresh
+#   8. scripts/build-dist.sh stages the tested siblings (reusing the selected
 #      core from step 4, no rebuild), the stage is archived exactly once
 #      into the platform archive, and scripts/verify-dist.py verifies
 #      that archive (same gate as `make verify-dist`: venv python when
@@ -263,13 +265,18 @@ done
 CURRENT="build pinned patched core with sibling suites (TDNEXT_TEST_PATCHED_CORE=1)"
 STANDARD_CORE="${ROOT}/native-desktop/target/release/tdnext-core"
 CORE_DEST="${STANDARD_CORE}"
-if test -e "${STANDARD_CORE}"; then
-  mktemp_dir tdnext-core
-  CORE_DEST="${MKTEMP_DIR}/tdnext-core"
-  echo "check-project: standard core exists; fresh build goes to ${CORE_DEST} (no overwrite)."
+if [[ "${TDNEXT_CHECK_CORE_CACHE_HIT:-}" == true ]]; then
+  CURRENT="use exact patched-core cache hit (skip core build and sibling suites)"
+  step "${CURRENT} -> ${CORE_DEST}"
+else
+  if test -e "${STANDARD_CORE}"; then
+    mktemp_dir tdnext-core
+    CORE_DEST="${MKTEMP_DIR}/tdnext-core"
+    echo "check-project: standard core exists; fresh build goes to ${CORE_DEST} (no overwrite)."
+  fi
+  step "${CURRENT} -> ${CORE_DEST}"
+  TDNEXT_TEST_PATCHED_CORE=1 bash scripts/build-zellij-core-navigation.sh "${ZELLIJ_SRC}" "${CORE_DEST}"
 fi
-step "${CURRENT} -> ${CORE_DEST}"
-TDNEXT_TEST_PATCHED_CORE=1 bash scripts/build-zellij-core-navigation.sh "${ZELLIJ_SRC}" "${CORE_DEST}"
 
 # 5. Project-local btop (additive only) and artifact probes.
 CURRENT="provide project-local btop without overwriting"
@@ -298,10 +305,12 @@ for binary in \
 done
 test "$("${STANDARD_CORE}" --tdnext-chrome-version)" = "1" \
   || fail "standard core is not native chrome version 1: ${STANDARD_CORE}"
-test "$("${CORE_DEST}" --tdnext-chrome-version)" = "1" \
-  || fail "freshly built core is not native chrome version 1: ${CORE_DEST}"
+if [[ "${CORE_DEST}" != "${STANDARD_CORE}" ]]; then
+  test "$("${CORE_DEST}" --tdnext-chrome-version)" = "1" \
+    || fail "freshly built core is not native chrome version 1: ${CORE_DEST}"
+fi
 
-# 6. Python lint, types, and the full suite once against the fresh core.
+# 6. Python lint, types, and the full suite once against the selected core.
 CURRENT="lint Python (uv run ruff check .)"
 step "${CURRENT}"
 uv run ruff check .
@@ -310,7 +319,7 @@ CURRENT="type-check Python (uv run basedpyright)"
 step "${CURRENT}"
 uv run basedpyright
 
-CURRENT="run the full suite once on the fresh core (scripts/ci-run-pytest.sh)"
+CURRENT="run the full suite once on the selected core (scripts/ci-run-pytest.sh)"
 step "${CURRENT}"
 export TDNEXT_CORE_BINARY="${CORE_DEST}"
 # The golden desktop file runs inside the archive gate below (step 8 owns it
@@ -337,8 +346,7 @@ STAGE_PARENT=""
 mktemp_dir tdnext-stage
 STAGE_PARENT="${MKTEMP_DIR}"
 DIST_STAGE="${STAGE_PARENT}/tdnext"
-# Reuse the probed fresh core: the core is built once per check (step 4),
-# and staging must archive those exact tested bytes, not a second build.
+# Stage the exact core tested above, without a second build.
 export TDNEXT_PREBUILT_CORE="${CORE_DEST}"
 bash scripts/build-dist.sh "${DIST_STAGE}" "${ZELLIJ_SRC}"
 ARCHIVE="${STAGE_PARENT}/${DIST_ARCHIVE}"
@@ -369,4 +377,4 @@ if test -n "${ARCHIVE_OUT:-}"; then
 fi
 
 DUR="$(( $(date +%s) - START ))"
-echo "check-project: ok in ${DUR}s (crates: ${#CRATE_MANIFESTS[@]}, fresh core: ${CORE_DEST}, wheel: $(basename "$(find "${WHEEL_DIR}" -maxdepth 1 -name '*.whl')"), archive: ${DIST_ARCHIVE})."
+echo "check-project: ok in ${DUR}s (crates: ${#CRATE_MANIFESTS[@]}, core: ${CORE_DEST}, wheel: $(basename "$(find "${WHEEL_DIR}" -maxdepth 1 -name '*.whl')"), archive: ${DIST_ARCHIVE})."

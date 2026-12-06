@@ -111,9 +111,55 @@ jobs:
           test "$(git -C zellij-ci rev-parse HEAD)" = "${pin}"
           echo "ZELLIJ_SRC=${RUNNER_TEMP}/zellij-ci" >> "${GITHUB_ENV}"
 
+      - name: Fingerprint the patched core build and sibling suites
+        id: core-key
+        run: |
+          source scripts/dist-platform.sh
+          # The build script pins the upstream tree, including Cargo.lock,
+          # Cargo config, sources, and tests. CI setup and the runner image
+          # cover the hosted build environment; record installed versions too.
+          digest="$(
+            set -e
+            {
+              git ls-files -z -- patches/ rust-toolchain.toml Makefile \
+                scripts/build-zellij-core-navigation.sh scripts/dist-platform.sh \
+                scripts/check-project.sh .github/workflows/ci.yml |
+                xargs -0 shasum -a 256
+              printf '%s\n' "$DIST_TARGET" "$ImageOS" "$ImageVersion"
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                # Linux uses the upstream toolchain file from the exported tree.
+                (cd "$ZELLIJ_SRC" && rustc -Vv && cargo -Vv)
+                dpkg-query -W | LC_ALL=C sort
+              else
+                # macOS copies our rust-toolchain.toml into that tree.
+                rustc -Vv
+                cargo -Vv
+                xcodebuild -version
+                xcrun --show-sdk-version
+                printf '%s\n' "$OPENSSL_DIR"
+                brew list --versions | LC_ALL=C sort
+              fi
+            } | shasum -a 256
+          )"
+          echo "key=tdnext-core-${DIST_TARGET}-${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the tested patched core
+        id: core-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native-desktop/target/release/tdnext-core
+          key: ${{ steps.core-key.outputs.key }}
+
       - name: Run the project check entry point (exports the tested archive)
         working-directory: ${{ github.workspace }}
-        run: make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/${{ matrix.archive }}"
+        env:
+          TDNEXT_CHECK_CORE_CACHE_HIT: ${{ steps.core-cache.outputs.cache-hit }}
+        run: |
+          # Only an exact hit can replace the upstream build and suites.
+          if [[ "$TDNEXT_CHECK_CORE_CACHE_HIT" != true ]]; then
+            rm -f native-desktop/target/release/tdnext-core
+          fi
+          make check ARCHIVE_OUT="${RUNNER_TEMP}/dist/${{ matrix.archive }}"
 
       - name: Add the install scripts a release publishes
         if: runner.os == 'Linux'
