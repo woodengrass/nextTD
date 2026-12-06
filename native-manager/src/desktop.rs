@@ -18,7 +18,7 @@ fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub fn desktop(manager: &Manager, directory: &Path) -> Result<()> {
+pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -> Result<()> {
     let state = manager.state()?;
     let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
@@ -56,14 +56,17 @@ pub fn desktop(manager: &Manager, directory: &Path) -> Result<()> {
     std::fs::write(&config_path, serde_json::to_string_pretty(&config)?)
         .with_context(|| format!("writing {}", config_path.display()))?;
     let protected: Vec<String> = session.protected.into_iter().collect();
-    launch(&Launch {
-        desktop_bin,
-        core_bin,
-        config_path,
-        directory: directory.to_owned(),
-        host_id: session.host_id,
-        protected,
-        root: manager.root.clone(),
-        extra: Vec::new(),
-    })
+    launch(
+        &Launch {
+            desktop_bin,
+            core_bin,
+            config_path,
+            directory: directory.to_owned(),
+            host_id: session.host_id,
+            protected,
+            root: manager.root.clone(),
+            extra: Vec::new(),
+        },
+        release_tag,
+    )
 }

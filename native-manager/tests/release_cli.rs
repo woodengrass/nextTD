@@ -124,7 +124,9 @@ set -eu
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o|--output) output="$2"; shift ;;
-        https://github.com/woodengrass/nextTD/releases/latest/download/*)
+        https://github.com/woodengrass/nextTD/releases/latest)
+            printf 'https://github.com/woodengrass/nextTD/releases/tag/v99.0.0'; exit 0 ;;
+        https://github.com/woodengrass/nextTD/releases/download/v99.0.0/*)
             asset="${1##*/}" ;;
     esac
     shift
@@ -149,7 +151,16 @@ cp "$TEST_RELEASE_ASSETS/$asset" "$output"
     assert_eq!(fs::read_link(dest.join("current"))?, Path::new(&old));
 
     fs::write(digest, recorded_hash.stdout)?;
-    checked(invoke(Path::new("tdnext"))?)?;
+    checked(
+        Command::new("/bin/sh")
+            .args(["-c", "exec tdnext update"])
+            .current_dir(&bin)
+            .env("HOME", &home)
+            .env("TDNEXT_STATE_DIR", &state)
+            .env("PATH", ":/usr/bin:/bin")
+            .env("TEST_RELEASE_ASSETS", &assets)
+            .output()?,
+    )?;
     assert_ne!(fs::read_link(dest.join("current"))?, Path::new(&old));
     assert_eq!(fs::read_link(&link)?, dest.join("current/tdnext"));
     assert_eq!(

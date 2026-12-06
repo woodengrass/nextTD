@@ -1,0 +1,221 @@
+use std::env;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use wait_timeout::ChildExt;
+
+const RELEASE: &str = "v0.2.1";
+const START_DESKTOP: &str = "printf 'desktop exited\\n' >&2\n";
+const WAIT_FOR_CACHE: &str = r#"
+for i in $(seq 100); do
+    if grep -q v0.2.2 "$TDNEXT_STATE_DIR/update-check.json" 2>/dev/null; then
+        printf 'desktop exited\n' >&2
+        exit 0
+    fi
+    sleep 0.05
+done
+echo 'desktop never saw a completed update check' >&2
+exit 1
+"#;
+
+// Run the real dispatcher with a release stamp in a separate process, including
+// when Cargo built the ordinary CLI as a development build.
+#[test]
+fn release_command_process() -> Result<()> {
+    let Some(command) = env::var_os("TEST_RELEASE_COMMAND") else {
+        return Ok(());
+    };
+    assert_eq!(
+        super::dispatch(&[command], Some(RELEASE))?,
+        std::process::ExitCode::SUCCESS
+    );
+    Ok(())
+}
+
+struct Installation {
+    _temp: tempfile::TempDir,
+    dest: PathBuf,
+    bin: PathBuf,
+    home: PathBuf,
+    state: PathBuf,
+    release: PathBuf,
+}
+
+impl Installation {
+    fn new() -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let dest = root.join("dest");
+        let bin = root.join("bin");
+        let state = root.join("state");
+        let home = root.join("home");
+        let active = PathBuf::from("releases").join("a".repeat(64));
+        let release = dest.join(&active);
+        for directory in [&bin, &state, &home, &release] {
+            fs::create_dir_all(directory)?;
+        }
+        fs::copy(env::current_exe()?, release.join("tdnext"))?;
+        fs::write(release.join("tdnext-core"), "")?;
+        fs::write(
+            state.join("plugins.json"),
+            r#"{"installed":["desktop"],"enabled":["desktop"]}"#,
+        )?;
+        symlink(active, dest.join("current"))?;
+        symlink(dest.join("current/tdnext"), bin.join("tdnext"))?;
+        Ok(Self {
+            _temp: temp,
+            dest,
+            bin,
+            home,
+            state,
+            release,
+        })
+    }
+
+    fn desktop(&self, body: &str) -> Result<()> {
+        script(&self.release.join("tdnext-desktop"), body)
+    }
+
+    fn curl(&self, body: &str) -> Result<()> {
+        script(&self.bin.join("curl"), body)
+    }
+
+    fn invoke(&self, command: &str) -> Result<String> {
+        let mut child = Command::new(self.bin.join("tdnext"))
+            .env(
+                "PATH",
+                env::join_paths([self.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])?,
+            )
+            .args([
+                "--exact",
+                "release_tests::release_command_process",
+                "--nocapture",
+            ])
+            .current_dir(&self.bin)
+            .env("TEST_RELEASE_COMMAND", command)
+            .env("HOME", &self.home)
+            .env("TDNEXT_STATE_DIR", &self.state)
+            .env_remove("TDNEXT_NO_UPDATE_CHECK")
+            .env_remove("ZELLIJ")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if child.wait_timeout(Duration::from_secs(8))?.is_none() {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("tdnext {command} did not return");
+        }
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = child.wait_with_output()?;
+        let (stdout, stderr) = (String::from_utf8(stdout)?, String::from_utf8(stderr)?);
+        ensure!(status.success(), "tdnext {command}: {stdout}{stderr}");
+        Ok(format!("{stdout}{stderr}"))
+    }
+}
+
+fn script(path: &Path, body: &str) -> Result<()> {
+    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}"))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_desktop_check_reaps_curl_and_later_launch_retries() -> Result<()> {
+    let install = Installation::new()?;
+    install.desktop(
+        r#"
+for i in $(seq 100); do
+    if test -s "$TDNEXT_STATE_DIR/curl.pid"; then
+        exit 0
+    fi
+    sleep 0.05
+done
+echo 'curl did not start' >&2
+exit 1
+"#,
+    )?;
+    install.curl(
+        r#"
+printf '%s\n' "$$" > "$TDNEXT_STATE_DIR/curl.pid"
+exec sleep 30
+"#,
+    )?;
+    let first = install.invoke("desktop");
+    let pid_file = install.state.join("curl.pid");
+    let pid = fs::read_to_string(pid_file).context("desktop did not start curl")?;
+    let pid = Pid::from_raw(pid.trim().parse()?).context("invalid curl PID")?;
+    let reaped = test_kill_process(pid).is_err();
+    if !reaped {
+        kill_process(pid, Signal::KILL)?;
+    }
+    first?;
+
+    install.curl("printf 'https://github.com/woodengrass/nextTD/releases/tag/v0.2.2'\n")?;
+    install.desktop(WAIT_FOR_CACHE)?;
+    let retry = install.invoke("desktop");
+    assert!(
+        reaped,
+        "curl was still alive after tdnext exited; retry result: {retry:?}"
+    );
+    retry?;
+    Ok(())
+}
+
+#[test]
+fn desktop_starts_with_a_fifo_in_place_of_the_cache() -> Result<()> {
+    let install = Installation::new()?;
+    install.desktop(START_DESKTOP)?;
+    install.curl("exit 1\n")?;
+    ensure!(
+        Command::new("mkfifo")
+            .arg(install.state.join("update-check.json"))
+            .status()?
+            .success(),
+        "mkfifo failed"
+    );
+    assert!(install.invoke("desktop")?.contains("desktop exited"));
+    Ok(())
+}
+
+#[test]
+fn desktop_checks_for_updates_and_shows_the_cached_notice_on_a_later_exit() -> Result<()> {
+    let install = Installation::new()?;
+    install.desktop(WAIT_FOR_CACHE)?;
+    install.curl("printf 'https://github.com/woodengrass/nextTD/releases/tag/v0.2.2'\n")?;
+    let notice = "tdnext v0.2.2 is available. Run `tdnext update`.";
+    assert!(!install.invoke("desktop")?.contains(notice));
+    install.desktop(START_DESKTOP)?;
+    let output = install.invoke("desktop")?;
+    let (desktop, _) = output
+        .split_once(notice)
+        .context("missing update notice after desktop exit")?;
+    assert!(desktop.contains("desktop exited"), "{output}");
+    Ok(())
+}
+
+#[test]
+fn update_skips_the_installer_when_the_release_is_current() -> Result<()> {
+    let install = Installation::new()?;
+    let previous = install.dest.join("releases").join("b".repeat(64));
+    fs::create_dir(&previous)?;
+    install.curl(
+        r#"
+case " $* " in
+    *" --head "*) printf 'https://github.com/woodengrass/nextTD/releases/tag/v0.2.1' ;;
+    *) echo 'unexpected installer download' >&2; exit 1 ;;
+esac
+"#,
+    )?;
+    let output = install.invoke("update")?;
+    assert!(output.contains("already up to date"), "{output}");
+    assert!(previous.is_dir());
+    Ok(())
+}
