@@ -1,5 +1,5 @@
 //! The `tdnext` management CLI: list, install, enable, disable, uninstall,
-//! desktop, and run.
+//! desktop, run, version, and update.
 //!
 //! Settings and the CLI share the `tdnext_manager` library; content programs
 //! run as independent processes. Lifecycle commands resolve the shared
@@ -12,6 +12,7 @@ mod icons;
 mod launch;
 mod local_env;
 mod ops;
+mod release;
 mod run;
 mod session;
 
@@ -29,7 +30,9 @@ commands:
   disable <id>
   uninstall <id>
   desktop [DIR]
-  run <id>";
+  run <id>
+  version
+  update";
 
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("tdnext: {message}\n{USAGE}");
@@ -46,7 +49,15 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
     }
     if !matches!(
         command,
-        "list" | "install" | "enable" | "disable" | "uninstall" | "desktop" | "run"
+        "list"
+            | "install"
+            | "enable"
+            | "disable"
+            | "uninstall"
+            | "desktop"
+            | "run"
+            | "version"
+            | "update"
     ) {
         return Ok(usage_error(&format!("unknown command '{command}'")));
     }
@@ -54,6 +65,11 @@ fn dispatch(args: &[std::ffi::OsString]) -> Result<ExitCode> {
         id.to_str().context("plugin ID must be UTF-8")
     }
     match (command, rest) {
+        ("version", []) => println!(
+            "{}",
+            release::tag().unwrap_or("development build (not a release)")
+        ),
+        ("update", []) => release::update()?,
         ("list", []) => {
             ops::list(&Manager::load().context("loading plugin state")?)?;
         }

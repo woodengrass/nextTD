@@ -8,6 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use crate::local_env::{STATE_DIR_ENV, snapshot};
+use crate::release;
 
 /// Everything the launcher child needs, resolved before spawning.
 pub struct Launch {
@@ -57,6 +58,7 @@ pub fn launch(launch: &Launch) -> Result<()> {
         &launch.protected,
     )?;
     vars.extend(launch.extra.iter().cloned());
+    let notice = release::check_for_desktop(&launch.root);
     let status = Command::new(&launch.desktop_bin)
         .args(["--core"])
         .arg(&launch.core_bin)
@@ -70,6 +72,10 @@ pub fn launch(launch: &Launch) -> Result<()> {
         .with_context(|| format!("starting desktop {}", launch.desktop_bin.display()))?;
     if !status.success() {
         anyhow::bail!("desktop exited with {status}");
+    }
+    // The core uses the alternate screen; this line stays visible at the shell.
+    if let Some(tag) = notice {
+        release::print_notice(&tag);
     }
     Ok(())
 }

@@ -125,6 +125,13 @@ From a staged distribution (or place its directory on `PATH`):
 ./tdnext desktop .
 ```
 
+`tdnext version` prints the release tag or identifies a development build.
+For installs made with the official installer, `tdnext update` runs that same
+installer against the latest release, keeping your install paths and settings.
+Release builds check for updates in the background at most once a day and show
+a cached update notice when you return to the shell after a desktop launch.
+Set `TDNEXT_NO_UPDATE_CHECK=1` to disable these checks and notices.
+
 Enabling a tool also enables its dependencies. Disabling or uninstalling a
 dependency disables its enabled dependants. Use `tdnext install ID` to install
 without enabling; `tdnext uninstall ID` removes its installed state.
