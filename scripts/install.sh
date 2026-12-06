@@ -11,13 +11,14 @@
 # published checksum only guards against a corrupted download, not against a
 # tampered release; the script says so.
 #
-# Writes only under DEST (default ~/.local/opt/tdnext; the active and previous
+# Installs under DEST (default ~/.local/opt/tdnext; the active and previous
 # releases are kept) and one `tdnext` symlink in BIN_DIR (default ~/.local/bin).
 # DEST may not overlap the settings directory (TDNEXT_STATE_DIR, else
 # ${XDG_DATA_HOME:-~/.local/share}/tdnext), so removing DEST never removes
 # settings. An existing BIN_DIR/tdnext that is not this installation's
-# symlink is never replaced. No root, no Python, no settings or sessions are
-# touched. Uses GNU tools on Linux and stock system tools on macOS.
+# symlink is never replaced. After activating the release, the installer
+# ends detached tdnext desktops. No root or Python; user settings are
+# untouched. Uses GNU tools on Linux and stock system tools on macOS.
 set -euo pipefail
 
 PROG="tdnext-install"
@@ -42,6 +43,7 @@ usage: install.sh [--version vX.Y.Z] [--dest DIR] [--bin-dir DIR] [--base-url UR
   -h, --help       print this help and exit
 
 Updates keep the active release and the release it replaced for rollback.
+The installer ends detached tdnext desktops and reports how many it cleaned.
 EOF
 }
 
@@ -123,7 +125,13 @@ main() {
   fi
 
   TDNEXT_INSTALL_BIN_DIR="$BIN_DIR" \
-    bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256"
+    bash "$WORK/$ACTIVATOR" --archive "$WORK/$ASSET" --dest "$DEST" --digest-file "$WORK/$ASSET.sha256" &
+  activator_pid=$!
+  # Let the activator restore a parked socket before deleting its work files.
+  trap 'interrupt_activation 130' INT
+  trap 'interrupt_activation 143' TERM
+  wait "$activator_pid"
+  trap - INT TERM
 
   DEST="$(cd -- "$DEST" && pwd -P)"
   TARGET="$DEST/current/tdnext"
@@ -152,6 +160,12 @@ The Monitor view needs btop, installed separately.
 To uninstall: rm -- "$LINK" && rm -rf -- "$DEST"
 (settings stay in the state directory, ~/.local/share/tdnext by default)
 EOF
+}
+
+interrupt_activation() {
+  kill -TERM "$activator_pid" 2>/dev/null || true
+  wait "$activator_pid" || true
+  exit "$1"
 }
 
 main "$@"

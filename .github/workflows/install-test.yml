@@ -45,7 +45,8 @@ jobs:
         run: |
           set -euo pipefail
           name="install-test-$$"
-          docker run -d --name "$name" -v "$PWD/assets:/assets:ro" \
+          docker run -d --init --name "$name" -v "$PWD/assets:/assets:ro" \
+            -v "$PWD/tests/install-detached-sessions.sh:/install-detached-sessions.sh:ro" \
             -v "$PWD/tests/install-release-retention.sh:/install-release-retention.sh:ro" "$IMAGE" sleep infinity
           trap 'docker rm -f "$name" >/dev/null' EXIT
           # Only the downloader and the standard tools install.sh documents.
@@ -96,6 +97,13 @@ jobs:
           echo "install-test: ok on $(. /etc/os-release && echo "$PRETTY_NAME")"
           EOF
           docker exec -u 1000:1000 "$name" bash /install-release-retention.sh /assets/install-verified-dist.sh
+          docker exec "$name" sh -euc '
+            if command -v apt-get >/dev/null; then
+              apt-get install -y -qq --no-install-recommends tmux
+            else
+              dnf install -y -q tmux
+            fi'
+          docker exec -u 1000:1000 "$name" bash /install-detached-sessions.sh /assets
 
   install-test-macos:
     name: install-test (macOS arm64)
@@ -184,3 +192,8 @@ jobs:
           EOF
           env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$work" \
             /bin/bash tests/install-release-retention.sh "$PWD/assets/install-verified-dist.sh"
+
+      - name: Clean detached desktops and preserve connected clients
+        run: |
+          command -v tmux >/dev/null || brew install tmux
+          bash tests/install-detached-sessions.sh "$PWD/assets"

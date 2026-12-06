@@ -76,9 +76,10 @@ the build tools to run.
 
 `scripts/install-verified-dist.sh` activates exactly the tarball that passed
 verification, for a local or VM operator target. It is not live deployment:
-it only writes under the given destination, keeps the active release and the
-release it replaced, never touches user settings or sessions, and performs no
-network or publish writes.
+it keeps the active release and the release it replaced under the given
+destination. After activation it ends detached tdnext desktops and reports
+the count. It leaves user settings alone and performs no network or publish
+writes.
 
 Choose exactly one trust option:
 
