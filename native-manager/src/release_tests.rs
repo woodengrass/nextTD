@@ -1,22 +1,28 @@
 use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use wait_timeout::ChildExt;
 
 const RELEASE: &str = "v0.2.1";
 const START_DESKTOP: &str = "printf 'desktop exited\\n' >&2\n";
 const WAIT_FOR_CACHE: &str = r#"
-for i in $(seq 100); do
-    if grep -q v0.2.2 "$TDNEXT_STATE_DIR/update-check.json" 2>/dev/null; then
-        printf 'desktop exited\n' >&2
-        exit 0
-    fi
+attempts=0
+while [ "$attempts" -lt 100 ]; do
+    cache=''
+    IFS= read -r cache 2>/dev/null < "$TDNEXT_STATE_DIR/update-check.json" || :
+    case "$cache" in
+        *v0.2.2*) printf 'desktop exited\n' >&2; exit 0 ;;
+    esac
+    attempts=$((attempts + 1))
     sleep 0.05
 done
 echo 'desktop never saw a completed update check' >&2
@@ -34,6 +40,18 @@ fn release_command_process() -> Result<()> {
         super::dispatch(&[command], Some(RELEASE))?,
         std::process::ExitCode::SUCCESS
     );
+    let state =
+        env::var_os(crate::local_env::STATE_DIR_ENV).context("missing test state directory")?;
+    let pid_file = PathBuf::from(state).join("curl.pid");
+    if pid_file.try_exists()? {
+        // Check while the launcher is still alive, before an orphaned curl
+        // could be adopted and reaped by the operating system.
+        assert_eq!(
+            test_kill_process(read_pid(&pid_file)?),
+            Err(Errno::SRCH),
+            "curl was not reaped by tdnext"
+        );
+    }
     Ok(())
 }
 
@@ -59,7 +77,26 @@ impl Installation {
         for directory in [&bin, &state, &home, &release] {
             fs::create_dir_all(directory)?;
         }
-        fs::copy(env::current_exe()?, release.join("tdnext"))?;
+        let executable = env::current_exe()?;
+        let installed = release.join("tdnext");
+        // A concurrent spawn can inherit a writable copy's descriptor until
+        // exec, making the installed executable temporarily busy on Linux.
+        match fs::hard_link(&executable, &installed) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::CrossesDevices => {
+                ensure!(
+                    Command::new("cp")
+                        .arg(&executable)
+                        .arg(&installed)
+                        .status()?
+                        .success(),
+                    "copying the test executable into the release failed"
+                );
+            }
+            Err(error) => {
+                return Err(error).context("linking the test executable into the release");
+            }
+        }
         fs::write(release.join("tdnext-core"), "")?;
         fs::write(
             state.join("plugins.json"),
@@ -102,11 +139,12 @@ impl Installation {
             .env("TDNEXT_STATE_DIR", &self.state)
             .env_remove("TDNEXT_NO_UPDATE_CHECK")
             .env_remove("ZELLIJ")
+            .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         if child.wait_timeout(Duration::from_secs(8))?.is_none() {
-            child.kill()?;
+            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             child.wait()?;
             anyhow::bail!("tdnext {command} did not return");
         }
@@ -116,7 +154,10 @@ impl Installation {
             stderr,
         } = child.wait_with_output()?;
         let (stdout, stderr) = (String::from_utf8(stdout)?, String::from_utf8(stderr)?);
-        ensure!(status.success(), "tdnext {command}: {stdout}{stderr}");
+        ensure!(
+            status.success(),
+            "tdnext {command} exited with {status}: {stdout}{stderr}"
+        );
         Ok(format!("{stdout}{stderr}"))
     }
 }
@@ -127,45 +168,45 @@ fn script(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
+fn read_pid(path: &Path) -> Result<Pid> {
+    Pid::from_raw(fs::read_to_string(path)?.trim().parse()?).context("invalid curl PID")
+}
+
 #[test]
 fn interrupted_desktop_check_reaps_curl_and_later_launch_retries() -> Result<()> {
     let install = Installation::new()?;
-    install.desktop(
-        r#"
-for i in $(seq 100); do
-    if test -s "$TDNEXT_STATE_DIR/curl.pid"; then
-        exit 0
-    fi
-    sleep 0.05
-done
-echo 'curl did not start' >&2
-exit 1
-"#,
-    )?;
+    ensure!(
+        Command::new("mkfifo")
+            .arg(install.state.join("curl-started"))
+            .status()?
+            .success(),
+        "mkfifo failed"
+    );
+    install.desktop("read -r ready < \"$TDNEXT_STATE_DIR/curl-started\"\n")?;
     install.curl(
         r#"
 printf '%s\n' "$$" > "$TDNEXT_STATE_DIR/curl.pid"
+printf 'ready\n' > "$TDNEXT_STATE_DIR/curl-started"
 exec sleep 30
 "#,
     )?;
     let first = install.invoke("desktop");
     let pid_file = install.state.join("curl.pid");
-    let pid = fs::read_to_string(pid_file).context("desktop did not start curl")?;
-    let pid = Pid::from_raw(pid.trim().parse()?).context("invalid curl PID")?;
-    let reaped = test_kill_process(pid).is_err();
-    if !reaped {
+    let pid = read_pid(&pid_file)
+        .with_context(|| format!("desktop did not start curl; first launch: {first:?}"))?;
+    if test_kill_process(pid) != Err(Errno::SRCH) {
         kill_process(pid, Signal::KILL)?;
     }
     first?;
+    assert!(
+        !install.state.join("update-check.json").try_exists()?,
+        "interrupted check was recorded as complete"
+    );
+    fs::remove_file(pid_file)?;
 
     install.curl("printf 'https://github.com/woodengrass/nextTD/releases/tag/v0.2.2'\n")?;
     install.desktop(WAIT_FOR_CACHE)?;
-    let retry = install.invoke("desktop");
-    assert!(
-        reaped,
-        "curl was still alive after tdnext exited; retry result: {retry:?}"
-    );
-    retry?;
+    install.invoke("desktop")?;
     Ok(())
 }
 
