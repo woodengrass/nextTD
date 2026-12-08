@@ -156,11 +156,15 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         "hold-probe": ("Hold Probe", f'provides = ["{OPEN_WITH}"]'),
     }
     with desktop(tmp_path, native_env_without_btop, companions, enable_shell=True) as (tmux, tag, chosen):
+        last_screen = ""
+
         def key(value: str) -> None:
             tmux("send-keys", "-t", tag, value)
 
         def screen() -> str:
-            return tmux("capture-pane", "-p", "-t", tag, check=False).stdout
+            nonlocal last_screen
+            last_screen = tmux("capture-pane", "-p", "-t", tag, check=False).stdout
+            return last_screen
 
         def visible(*parts: str) -> str:
             def match() -> str | None:
@@ -189,19 +193,44 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         for plugin in companions:
             wait_for((tmp_path / plugin).with_suffix(".ready").exists)
 
-        def open_menu(*labels: str) -> str | None:
-            key("o")
-            menu = wait_for(
-                lambda: text if "Open directory with" in (text := screen()) and "Looking for handlers" not in text
-                else None,
-            )
-            if all(label in menu for label in labels):
-                return menu
-            key("Escape")
-            wait_for(lambda: "Open directory with" not in screen())
-            return None
+        def menu_with(*labels: str) -> str:
+            before = last_screen
+            last_menu = None
 
-        choose("Shell", wait_for(lambda: open_menu("Exit Probe", "Hold Probe")))
+            def open_menu() -> str | None:
+                nonlocal last_menu
+                key("o")
+                last_menu = wait_for(
+                    lambda: text if "Open directory with" in (text := screen()) and "Looking for handlers" not in text
+                    else None,
+                )
+                if all(label in last_menu for label in labels):
+                    return last_menu
+                key("Escape")
+                wait_for(lambda: "Open directory with" not in screen())
+                return None
+
+            try:
+                return wait_for(open_menu)
+            except AssertionError as exc:
+                processes = [(pid, command) for pid, _, command in tagged_processes(tag)]
+                probes = []
+                for plugin in companions:
+                    marker = tmp_path / plugin
+                    stderr = marker.with_suffix(".stderr")
+                    probes.append(
+                        f"{plugin}: ready={marker.with_suffix('.ready').exists()}, "
+                        f"invoked={marker.exists()}, stderr={stderr.read_text() if stderr.exists() else '(no log)'}"
+                    )
+                raise AssertionError(
+                    f"Timed out opening a menu with {labels!r}.\n"
+                    f"Screen before 'o':\n{before}\n"
+                    f"Screen at timeout:\n{last_screen}\n"
+                    f"Last completed menu:\n{last_menu or '(none)'}\n"
+                    f"Tagged processes: {processes!r}\n" + "\n".join(probes)
+                ) from exc
+
+        choose("Shell", menu_with("Exit Probe", "Hold Probe"))
         visible("shell-here", f"│{SHELL_PROMPT}")
         pwd = tmp_path / "shell-cwd"
         key(f"pwd > {shlex.quote(str(pwd))}")
@@ -211,11 +240,11 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         key("Enter")
         wait_for(lambda: "shell-here" not in screen())
 
-        choose("Exit Probe", wait_for(lambda: open_menu("Exit Probe", "Hold Probe")))
+        choose("Exit Probe", menu_with("Exit Probe", "Hold Probe"))
         assert call_path("crash-probe") == os.fsencode(chosen.resolve())
         visible("Open with: provider_gone")
 
-        menu = wait_for(lambda: open_menu("Hold Probe"))
+        menu = menu_with("Hold Probe")
         assert "Exit Probe" not in menu
         choose("Hold Probe", menu)
         assert call_path("hold-probe") == os.fsencode(chosen.resolve())
@@ -272,4 +301,8 @@ def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
 
 
 if __name__ == "__main__":
-    run_companion(sys.argv[1], Path(sys.argv[2]))
+    marker = Path(sys.argv[2])
+    with marker.with_suffix(".stderr").open("w") as stderr:
+        os.dup2(stderr.fileno(), sys.stderr.fileno())
+    print(f"pid={os.getpid()}, socket={os.environ.get('TDNEXT_PLUGIN_SOCKET')!r}", file=sys.stderr, flush=True)
+    run_companion(sys.argv[1], marker)
