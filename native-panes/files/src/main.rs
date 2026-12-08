@@ -7,6 +7,7 @@ mod data;
 mod desktop_ui;
 #[path = "../../../native-common/logical_path.rs"]
 mod logical_path;
+mod open_with;
 mod terminal;
 #[cfg(test)]
 mod test_dirs;

@@ -22,6 +22,11 @@ pub enum Severity {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Dialog {
     Help,
+    OpenWith {
+        path: std::path::PathBuf,
+        handlers: Vec<tdnext_sdk::Handler>,
+        selected: usize,
+    },
     Name {
         title: String,
         value: String,
@@ -197,7 +202,7 @@ fn help_text() -> Paragraph<'static> {
         "File shortcuts\n",
         "Arrows/j/k: select   Enter/l: open   Backspace/h: parent\n",
         "v: preview / list   b: folders   Tab: desktop focus   g: go to path\n",
-        "n: new folder   f: new file   r: rename   e: edit\n",
+        "n: new folder   f: new file   r: rename   e: edit   o: open with\n",
         "y: copy   x: cut   p: paste   d: delete permanently\n",
         ".: hidden files   Ctrl+r: refresh\n\n",
         "Escape: close",
@@ -209,6 +214,7 @@ fn help_text() -> Paragraph<'static> {
 pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
     let width_limit = (u32::from(area.width) * 9 / 10) as u16;
     let (w, h) = match d {
+        Dialog::OpenWith { handlers, .. } => (56.min(width_limit), handlers.len().max(1) + 4),
         Dialog::Help => {
             let w = 68.min(width_limit);
             (w, help_text().line_count(w.saturating_sub(4)) + 2)
@@ -262,6 +268,30 @@ fn button(f: &mut Frame, r: Rect, s: &str, primary: bool, enabled: bool, focus: 
 fn modal(f: &mut Frame, d: &Dialog) {
     let (body, input, cancel, submit) = dialogs(f.area(), d);
     match d {
+        Dialog::OpenWith {
+            handlers, selected, ..
+        } => {
+            text(
+                f,
+                line(body, 0),
+                "Open directory with   ↑/↓ select   Enter open",
+                style().bold(),
+            );
+            let visible = usize::from(body.height.saturating_sub(2));
+            let top = (selected + 1).saturating_sub(visible);
+            if handlers.is_empty() {
+                text(f, line(body, 2), "Looking for handlers…", style());
+            }
+            for (index, handler) in handlers.iter().enumerate().skip(top).take(visible) {
+                let marker = if index == *selected { "> " } else { "  " };
+                text(
+                    f,
+                    line(body, 2 + (index - top) as u16),
+                    &format!("{marker}{}", handler.label),
+                    style(),
+                );
+            }
+        }
         Dialog::Help => f.render_widget(help_text(), body.intersection(f.area())),
         Dialog::Name {
             title,
@@ -599,7 +629,7 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     let pt = (x, y).into();
     if let Some(d) = &ui.dialog {
         let (_, input, cancel, submit) = dialogs(Rect::new(0, 0, w, h), d);
-        return if matches!(d, Dialog::Help) {
+        return if matches!(d, Dialog::Help | Dialog::OpenWith { .. }) {
             Hit::None
         } else if cancel.contains(pt) {
             Hit::Cancel

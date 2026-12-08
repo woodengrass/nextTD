@@ -102,6 +102,8 @@ impl MutationGate {
 }
 pub struct Controller {
     pub ui: Ui,
+    services: Option<crate::open_with::Channel>,
+    service_busy: bool,
     hidden: bool,
     clip: Option<(PathBuf, bool)>,
     name: Option<Name>,
@@ -141,6 +143,8 @@ impl Controller {
     }
     fn new_at(directory: Directory) -> Self {
         let mut c = Self {
+            services: crate::open_with::Channel::connect(),
+            service_busy: false,
             ui: Ui {
                 listing: Listing::empty(directory.clone()),
                 preview: None,
@@ -256,7 +260,55 @@ impl Controller {
     pub fn poll(&mut self) {
         self.poll_at(Instant::now());
     }
+    fn service_request(&mut self, action: crate::open_with::Action) {
+        if let Some(channel) = &self.services
+            && channel.requests.try_send(action).is_ok()
+        {
+            self.service_busy = true;
+        } else {
+            self.ui.dialog = None;
+            self.notify("No directory handler available.", Severity::Warning);
+        }
+    }
+    fn poll_services(&mut self) {
+        use crate::open_with::Reply;
+        if !self.service_busy {
+            return;
+        }
+        let Some(channel) = &self.services else {
+            return;
+        };
+        let result = match channel.replies.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(io::Error::other("service channel closed"))
+            }
+        };
+        self.service_busy = false;
+        self.redraw = true;
+        match result {
+            Ok(Reply::Handlers(list)) => {
+                if let Some(Dialog::OpenWith { handlers, .. }) = &mut self.ui.dialog {
+                    if list.is_empty() {
+                        self.ui.dialog = None;
+                        self.notify("No directory handler available.", Severity::Warning);
+                    } else {
+                        *handlers = list;
+                    }
+                }
+            }
+            Ok(Reply::Opened) => (),
+            Err(error) => {
+                if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
+                    self.ui.dialog = None;
+                }
+                self.notify(format!("Open with: {error}"), Severity::Error);
+            }
+        }
+    }
     fn poll_at(&mut self, now: Instant) {
+        self.poll_services();
         self.poll_breadcrumb();
         if self.expires.is_some_and(|t| now >= t) {
             self.expires = None;
@@ -877,6 +929,15 @@ impl Controller {
     }
     fn accept(&mut self) {
         match self.ui.dialog.take() {
+            Some(Dialog::OpenWith {
+                path,
+                handlers,
+                selected,
+            }) => {
+                if let Some(handler) = handlers.get(selected) {
+                    self.service_request(crate::open_with::Action::Open(path, handler.instance));
+                }
+            }
             Some(Dialog::Name { value, .. }) => self.submit(value),
             Some(Dialog::Delete { ready: true, .. }) => {
                 if self.mutation_busy() {
@@ -926,6 +987,14 @@ impl Controller {
             return;
         }
         match d {
+            Dialog::OpenWith {
+                handlers, selected, ..
+            } => match k.code {
+                K::Up => *selected = selected.saturating_sub(1),
+                K::Down => *selected = (*selected + 1).min(handlers.len().saturating_sub(1)),
+                K::Enter if !handlers.is_empty() => self.accept(),
+                _ => (),
+            },
             Dialog::Help => {
                 if k.code == K::Char('?') {
                     self.ui.dialog = None
@@ -1138,6 +1207,23 @@ impl Controller {
                             return self.enter();
                         }
                         K::Char('?') => self.ui.dialog = Some(Dialog::Help),
+                        K::Char('o') if !self.service_busy => {
+                            if let Some(path) = self.target() {
+                                if path.is_dir() {
+                                    self.ui.dialog = Some(Dialog::OpenWith {
+                                        path,
+                                        handlers: Vec::new(),
+                                        selected: 0,
+                                    });
+                                    self.service_request(crate::open_with::Action::List);
+                                } else {
+                                    self.notify(
+                                        "Select a directory to open with.",
+                                        Severity::Warning,
+                                    );
+                                }
+                            }
+                        }
                         K::Char('v') => {
                             if w.saturating_sub(2) < 58 {
                                 self.ui.compact_preview = !self.ui.compact_preview;

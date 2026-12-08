@@ -1,0 +1,11 @@
+id = "directory-list"
+name = "Directory listing"
+description = "List a directory selected in Files"
+version = "0.1.0"
+manifest_version = 2
+api_version = 1
+capabilities = ["desktop.service"]
+
+[ipc]
+companion = ["./directory-list"]
+provides = ["tdnext.open-with.v1"]
