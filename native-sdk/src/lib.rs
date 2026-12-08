@@ -14,7 +14,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-pub use wire::Handler;
+pub use wire::{Handler, ServiceChange};
+pub const SERVICES_CHANGED: Event<ServiceChange> = Event::new(wire::SERVICES_CHANGED_KEY);
 use wire::{Frame, Operation};
 const WAIT: Duration = Duration::from_secs(6);
 type Writer = Arc<Mutex<UnixStream>>;
@@ -139,7 +140,10 @@ impl Client {
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "service timed out"))?;
             self.reader.set_read_timeout(Some(remaining))?;
-            match wire::read(&mut self.reader)? {
+            match wire::read(&mut self.reader).inspect_err(|_| {
+                // A partial frame cannot be resumed as the next length prefix.
+                let _ = self.reader.shutdown(Shutdown::Both);
+            })? {
                 Frame::Reply { id: reply, result } if reply == id => {
                     return result.map_err(io::Error::other);
                 }

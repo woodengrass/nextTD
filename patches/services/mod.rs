@@ -32,6 +32,20 @@ struct Server {
 }
 static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
 impl Server {
+    fn missing<'a>(&self, permissions: &'a Permissions) -> Vec<&'a str> {
+        let registry = self.registry.lock().unwrap();
+        permissions
+            .requires
+            .iter()
+            .filter(|key| {
+                !registry
+                    .peers
+                    .values()
+                    .any(|peer| peer.ready && peer.services.contains_key(*key))
+            })
+            .map(String::as_str)
+            .collect()
+    }
     fn credential(&self, command: &mut Command, participant: &Participant) {
         let token = uuid::Uuid::new_v4().to_string();
         self.registry.lock().unwrap().tickets.insert(
@@ -76,6 +90,25 @@ impl Server {
                 },
             );
         }
+        let permissions = permit.unwrap().0;
+        // A terminal participant can connect before its dependencies have
+        // initialized. Only this connection waits, never the PTY launcher.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !permissions.requires.is_empty() {
+            let missing = self.missing(&permissions);
+            if missing.is_empty() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return wire::write(
+                    &mut socket,
+                    &Frame::Reject {
+                        reason: format!("required services unavailable: {}", missing.join(", ")),
+                    },
+                );
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         wire::write(
             &mut socket,
             &Frame::Welcome {
@@ -89,7 +122,7 @@ impl Server {
         let peer = Peer {
             socket: socket.try_clone()?,
             out,
-            permissions: permit.unwrap().0,
+            permissions,
             ready: false,
             services: Default::default(),
             subscriptions: Default::default(),
@@ -157,6 +190,8 @@ pub fn start(session: &Path) -> io::Result<()> {
             .iter()
             .filter(|p| p.companion.is_some())
             .collect();
+        let mut reported = BTreeSet::new();
+        let report_after = Instant::now() + Duration::from_secs(4);
         loop {
             let available = {
                 let mut r = s.registry.lock().unwrap();
@@ -169,6 +204,20 @@ pub fn start(session: &Path) -> io::Result<()> {
             };
             waiting.retain(|p| {
                 if !p.permissions.requires.iter().all(|k| available.contains(k)) {
+                    if Instant::now() >= report_after && reported.insert(&p.id) {
+                        let missing: Vec<_> = p
+                            .permissions
+                            .requires
+                            .iter()
+                            .filter(|k| !available.contains(*k))
+                            .map(String::as_str)
+                            .collect();
+                        log::warn!(
+                            "{} waiting for required services: {}",
+                            p.id,
+                            missing.join(", ")
+                        );
+                    }
                     return true;
                 }
                 let Some((program, args)) =

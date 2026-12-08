@@ -1,4 +1,4 @@
-use super::wire::{Frame, Handler, Operation};
+use super::wire::{Frame, Handler, Operation, ServiceChange, SERVICES_CHANGED_KEY};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -50,6 +50,28 @@ pub struct Registry {
     pub tickets: BTreeMap<String, (Permissions, Instant)>,
 }
 impl Registry {
+    fn emit(&self, key: &str, value: Value) {
+        for peer in self
+            .peers
+            .values()
+            .filter(|peer| peer.ready && peer.subscriptions.contains(key))
+        {
+            peer.send(Frame::Event {
+                key: key.into(),
+                value: value.clone(),
+            });
+        }
+    }
+    fn changed(&self, instance: u64, key: String, available: bool) {
+        self.emit(
+            SERVICES_CHANGED_KEY,
+            serde_json::json!(ServiceChange {
+                instance,
+                key,
+                available
+            }),
+        );
+    }
     pub fn sequence(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -73,7 +95,13 @@ impl Registry {
         }
     }
     pub fn disconnect(&mut self, id: u64) {
-        self.peers.remove(&id);
+        if let Some(peer) = self.peers.remove(&id) {
+            if peer.ready {
+                for key in peer.services.into_keys() {
+                    self.changed(id, key, false);
+                }
+            }
+        }
         self.calls.retain(|_, call| call.caller != id);
         self.cancel("provider_gone", |call| call.provider == id);
     }
@@ -92,14 +120,25 @@ impl Registry {
                 if peer.services.contains_key(&key) {
                     return Err("already registered".into());
                 }
-                peer.services.insert(key, label);
+                peer.services.insert(key.clone(), label);
+                if peer.ready {
+                    self.changed(caller, key, true);
+                }
             }
             Operation::Subscribe { key } if peer.permissions.subscribes.contains(&key) => {
                 if !peer.subscriptions.insert(key) {
                     return Err("already subscribed".into());
                 }
             }
-            Operation::Ready => peer.ready = true,
+            Operation::Ready => {
+                if !peer.ready {
+                    peer.ready = true;
+                    let keys: Vec<_> = peer.services.keys().cloned().collect();
+                    for key in keys {
+                        self.changed(caller, key, true);
+                    }
+                }
+            }
             Operation::List { key }
                 if peer.permissions.optional.contains(&key)
                     || peer.permissions.requires.contains(&key) =>
@@ -168,26 +207,21 @@ impl Registry {
                 }
             }
             Frame::Emit { key, value } => {
-                if !self.peers[&who].permissions.publishes.contains(&key) {
+                if key == SERVICES_CHANGED_KEY
+                    || !self.peers[&who].permissions.publishes.contains(&key)
+                {
                     return false;
                 }
-                for p in self
-                    .peers
-                    .values()
-                    .filter(|p| p.ready && p.subscriptions.contains(&key))
-                {
-                    p.send(Frame::Event {
-                        key: key.clone(),
-                        value: value.clone(),
-                    });
-                }
+                self.emit(&key, value);
             }
             Frame::Revoke { key, subscription } => {
                 let p = self.peers.get_mut(&who).unwrap();
                 if subscription {
                     p.subscriptions.remove(&key);
                 } else {
-                    p.services.remove(&key);
+                    if p.services.remove(&key).is_some() && p.ready {
+                        self.changed(who, key.clone(), false);
+                    }
                     self.cancel("provider_gone", |p| p.provider == who && p.key == key);
                 }
             }

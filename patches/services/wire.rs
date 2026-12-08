@@ -3,6 +3,13 @@ use serde_json::Value;
 use std::io::{self, Read, Write};
 
 pub const MAJOR: u16 = 1;
+pub const SERVICES_CHANGED_KEY: &str = "tdnext.services.changed";
+#[derive(Serialize, Deserialize)]
+pub struct ServiceChange {
+    pub key: String,
+    pub instance: u64,
+    pub available: bool,
+}
 pub const MINOR: u16 = 0;
 const MAX_FRAME: usize = 1024 * 1024;
 
