@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const ROLE_HOST: &str = "desktop.host";
 pub const ROLE_VIEW: &str = "desktop.view";
+pub const ROLE_SERVICE: &str = "desktop.service";
 pub const ROLE_ICONS: &str = "icons.provider";
 
 /// Native terminal interface every view speaks and the host provides.
@@ -24,11 +25,13 @@ pub enum Role {
     Host,
     View,
     Icons,
+    Service,
 }
 
 /// One trusted native plugin: an independent executable program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    pub ipc: Option<Ipc>,
     pub id: String,
     pub name: String,
     pub description: String,
@@ -53,6 +56,7 @@ impl Manifest {
             Role::Host => ROLE_HOST,
             Role::View => ROLE_VIEW,
             Role::Icons => ROLE_ICONS,
+            Role::Service => ROLE_SERVICE,
         }
     }
 
@@ -70,9 +74,10 @@ impl Manifest {
                 vec![TERMINAL_VIEW.to_string()],
                 Vec::new(),
             ),
-            Role::Icons => (None, Vec::new(), Vec::new()),
+            Role::Icons | Role::Service => (None, Vec::new(), Vec::new()),
         };
         Self {
+            ipc: None,
             id: id.to_string(),
             name: id.to_string(),
             description: id.to_string(),
@@ -91,11 +96,26 @@ impl Manifest {
     }
 }
 
+/// Capabilities of the single IPC participant supplied by this plugin. Without
+/// a companion command the terminal view itself receives the credential.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ipc {
+    #[serde(skip_serializing)]
+    pub companion: Vec<String>,
+    pub provides: Vec<String>,
+    pub requires: Vec<String>,
+    pub optional: Vec<String>,
+    pub publishes: Vec<String>,
+    pub subscribes: Vec<String>,
+}
+
 /// Raw on-disk shape. `entrypoint`/`dependency_hook` are accepted here only so
 /// they can be diagnosed as legacy Python instead of a bare TOML error.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    ipc: Option<Ipc>,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -260,8 +280,13 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
             path.display()
         ),
     };
-    if raw.manifest_version != Some(1) {
-        return Err(invalid("manifest_version must be 1"));
+    if !matches!(
+        (raw.manifest_version, raw.ipc.is_some()),
+        (Some(1), false) | (Some(2), true)
+    ) {
+        return Err(invalid(
+            "use manifest_version 1 for legacy plugins or 2 with [ipc]",
+        ));
     }
     if raw.api_version != Some(1) {
         return Err(invalid("api_version must be 1"));
@@ -284,12 +309,13 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         if (capability.starts_with("desktop.") || capability.starts_with("icons."))
             && *capability != ROLE_HOST
             && *capability != ROLE_VIEW
+            && *capability != ROLE_SERVICE
             && *capability != ROLE_ICONS
         {
             return Err(invalid(&format!("unknown structural role: {capability}")));
         }
     }
-    let roles = [ROLE_HOST, ROLE_VIEW, ROLE_ICONS]
+    let roles = [ROLE_HOST, ROLE_VIEW, ROLE_ICONS, ROLE_SERVICE]
         .into_iter()
         .filter(|role| capabilities.iter().any(|capability| capability == role))
         .count();
@@ -308,6 +334,8 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         .any(|capability| capability == ROLE_VIEW)
     {
         Role::View
+    } else if capabilities.iter().any(|c| c == ROLE_SERVICE) {
+        Role::Service
     } else {
         Role::Icons
     };
@@ -395,7 +423,7 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
                 return Err(invalid("only hosts may declare host_interfaces"));
             }
         }
-        Role::Icons => {
+        Role::Service | Role::Icons => {
             if !host_interfaces.is_empty() || !view_interfaces.is_empty() {
                 return Err(invalid(
                     "icons providers must not declare host or view interfaces",
@@ -403,7 +431,32 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
             }
         }
     }
+    if role == Role::Service && raw.ipc.as_ref().is_none_or(|ipc| ipc.companion.is_empty()) {
+        return Err(invalid("service plugins need an IPC companion command"));
+    }
+    if let Some(ipc) = &raw.ipc {
+        if !matches!(role, Role::Service | Role::View) {
+            return Err(invalid("IPC requires a view or service role"));
+        }
+        if ipc.companion.first().is_some_and(String::is_empty)
+            || ipc.companion.iter().any(|arg| has_control(arg))
+        {
+            return Err(invalid("invalid companion command"));
+        }
+        for keys in [
+            &ipc.provides,
+            &ipc.requires,
+            &ipc.optional,
+            &ipc.publishes,
+            &ipc.subscribes,
+        ] {
+            if keys.iter().any(|k| !is_interface(k)) {
+                return Err(invalid("invalid IPC service or event key"));
+            }
+        }
+    }
     Ok(Manifest {
+        ipc: raw.ipc,
         id,
         name,
         description,
@@ -439,7 +492,8 @@ host_interfaces = ["tdnext.terminal-view.v1"]
 "#,
         r#"
 id = "files"
-manifest_version = 1
+manifest_version = 2
+ipc = { optional = ["tdnext.open-with.v1"] }
 api_version = 1
 name = "Files"
 version = "0.1.0"
@@ -452,7 +506,8 @@ icon_key = "files"
 "#,
         r#"
 id = "shell"
-manifest_version = 1
+manifest_version = 2
+ipc = { provides = ["tdnext.open-with.v1"], companion = ["tdnext", "shell-provider"] }
 api_version = 1
 name = "Shell"
 version = "0.1.0"
@@ -520,6 +575,15 @@ capabilities = ["icons.provider"]
 /// custom view keeps working no matter where the manager runs from. Bare
 /// names stay bare for `PATH` lookup; the TOML schema is unchanged.
 fn absolutize_command(path: &Path, manifest: &mut Manifest) {
+    if let Some(program) = manifest
+        .ipc
+        .as_mut()
+        .and_then(|ipc| ipc.companion.first_mut())
+        && program.contains('/')
+        && let Some(dir) = path.parent()
+    {
+        *program = dir.join(&*program).display().to_string();
+    }
     let Some(command) = manifest.command.clone() else {
         return;
     };

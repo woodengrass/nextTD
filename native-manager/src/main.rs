@@ -44,6 +44,40 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         .split_first()
         .map(|(first, rest)| (first.to_str().unwrap_or("<non-UTF-8>"), rest))
         .unwrap_or(("", &[]));
+    if rest.is_empty() && command == "shell-provider" {
+        let executable = tdnext_manager::current_exe()?;
+        tdnext_sdk::open_with::serve("Shell", |directory| {
+            if !directory.is_dir() {
+                return Err(std::io::Error::other("directory no longer exists"));
+            }
+            let core = std::env::var_os("TDNEXT_ZELLIJ")
+                .ok_or_else(|| std::io::Error::other("no desktop core"))?;
+            let output = std::process::Command::new(core)
+                .args([
+                    "action",
+                    "new-pane",
+                    "--floating",
+                    "--close-on-exit",
+                    "--cwd",
+                ])
+                .arg(directory)
+                .arg("--")
+                .arg(&executable)
+                .arg("shell-here")
+                .output()?;
+            if !output.status.success() {
+                return Err(std::io::Error::other(
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ));
+            }
+            Ok(())
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if rest.is_empty() && command == "shell-here" {
+        run::run_view(&Manager::load()?, "shell", Some(std::env::current_dir()?))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if command.is_empty() {
         return Ok(usage_error("no command given"));
     }
@@ -119,6 +153,7 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
             run::run_view(
                 &Manager::load().context("loading plugin state")?,
                 plugin_id(id)?,
+                None,
             )?;
         }
         _ => {

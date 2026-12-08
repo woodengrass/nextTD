@@ -1,5 +1,6 @@
 //! Synchronous client for a session service channel. Drive it on a worker,
 //! not a UI thread. `next_message` yields notifications and provider calls.
+pub mod open_with;
 #[path = "../../patches/services/wire.rs"]
 mod wire;
 use serde::{Serialize, de::DeserializeOwned};
@@ -51,6 +52,29 @@ impl Registration {
 pub enum Message {
     Call { id: u64, key: String, value: Value },
     Event { key: String, value: Value },
+}
+/// Publish and subscribe using the same constant to bind a key to its payload.
+pub struct Event<T> {
+    key: &'static str,
+    payload: std::marker::PhantomData<fn(T)>,
+}
+impl<T> Event<T> {
+    pub const fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            payload: std::marker::PhantomData,
+        }
+    }
+}
+impl<T: DeserializeOwned> Event<T> {
+    pub fn decode(&self, message: &Message) -> io::Result<Option<T>> {
+        match message {
+            Message::Event { key, value } if key == self.key => {
+                Ok(Some(serde_json::from_value(value.clone())?))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 pub struct Client {
     reader: UnixStream,
@@ -136,7 +160,8 @@ impl Client {
             subscription: false,
         })
     }
-    pub fn subscribe(&mut self, key: &str) -> io::Result<Registration> {
+    pub fn subscribe<T: DeserializeOwned>(&mut self, event: &Event<T>) -> io::Result<Registration> {
+        let key = event.key;
         self.request(Operation::Subscribe { key: key.into() })?;
         Ok(Registration {
             writer: self.writer.clone(),
@@ -164,11 +189,11 @@ impl Client {
             value: serde_json::to_value(value)?,
         })?)?)
     }
-    pub fn emit<T: Serialize>(&self, key: &str, value: T) -> io::Result<()> {
+    pub fn emit<T: Serialize>(&self, event: &Event<T>, value: &T) -> io::Result<()> {
         send(
             &self.writer,
             Frame::Emit {
-                key: key.into(),
+                key: event.key.into(),
                 value: serde_json::to_value(value)?,
             },
         )
