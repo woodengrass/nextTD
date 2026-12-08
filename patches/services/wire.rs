@@ -43,11 +43,9 @@ pub enum Frame {
         key: String,
         value: Value,
     },
+    // Publishing and receiving use the same envelope, including at the size limit.
+    #[serde(rename = "emit", alias = "event")]
     Event {
-        key: String,
-        value: Value,
-    },
-    Emit {
         key: String,
         value: Value,
     },
@@ -97,13 +95,25 @@ pub fn read<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 pub fn write(output: &mut impl Write, frame: &Frame) -> io::Result<()> {
-    let bytes = serde_json::to_vec(frame)?;
-    if bytes.len() > MAX_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame exceeds 1 MiB",
-        ));
+    EncodedFrame::new(frame)?.write_to(output)
+}
+
+pub struct EncodedFrame(Vec<u8>);
+
+impl EncodedFrame {
+    pub fn new(frame: &Frame) -> io::Result<Self> {
+        let bytes = serde_json::to_vec(frame)?;
+        if bytes.len() > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "frame exceeds 1 MiB",
+            ));
+        }
+        Ok(Self(bytes))
     }
-    output.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    output.write_all(&bytes)
+
+    pub fn write_to(&self, output: &mut impl Write) -> io::Result<()> {
+        output.write_all(&(self.0.len() as u32).to_be_bytes())?;
+        output.write_all(&self.0)
+    }
 }

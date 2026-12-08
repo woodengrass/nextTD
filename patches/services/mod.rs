@@ -12,8 +12,8 @@ use std::{
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{mpsc, Arc, Mutex, OnceLock},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -135,7 +135,7 @@ impl Server {
         };
         thread::spawn(move || {
             for frame in receiver {
-                if wire::write(&mut writer, &frame).is_err() {
+                if frame.write_to(&mut writer).is_err() {
                     let _ = writer.shutdown(Shutdown::Both);
                     break;
                 }
@@ -166,9 +166,20 @@ pub fn prepare_pty(command: &mut Command, program: &Path, args: &[String]) {
     }
 }
 
-pub fn start(session: &Path) -> io::Result<()> {
+pub struct Companions(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
+
+impl Drop for Companions {
+    fn drop(&mut self) {
+        if let Some((stop, worker)) = self.0.take() {
+            drop(stop);
+            let _ = worker.join();
+        }
+    }
+}
+
+pub fn start(session: &Path) -> io::Result<Option<Companions>> {
     let Some(config) = std::env::var_os("TDNEXT_SERVICE_CONFIG") else {
-        return Ok(());
+        return Ok(None);
     };
     let config = PathBuf::from(config);
     let participants = serde_json::from_slice(&fs::read(&config)?)?;
@@ -184,7 +195,8 @@ pub fn start(session: &Path) -> io::Result<()> {
         .map_err(|_| io::Error::other("duplicate service registry"))?;
     let session = session.file_name().unwrap_or_default().to_owned();
     let s = server.clone();
-    thread::spawn(move || {
+    let (stop, stopped) = mpsc::channel();
+    let worker = thread::spawn(move || {
         let mut waiting: Vec<_> = s
             .participants
             .iter()
@@ -192,7 +204,9 @@ pub fn start(session: &Path) -> io::Result<()> {
             .collect();
         let mut reported = BTreeSet::new();
         let report_after = Instant::now() + Duration::from_secs(4);
+        let mut children = Vec::<Child>::new();
         loop {
+            children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
             let available = {
                 let mut r = s.registry.lock().unwrap();
                 r.expire();
@@ -234,16 +248,20 @@ pub fn start(session: &Path) -> io::Result<()> {
                     .stderr(Stdio::null());
                 s.credential(&mut command, p);
                 match command.spawn() {
-                    Ok(mut child) => {
-                        thread::spawn(move || {
-                            let _ = child.wait();
-                        });
-                    }
+                    Ok(child) => children.push(child),
                     Err(error) => log::error!("starting {}: {}", p.id, error),
                 }
                 false
             });
-            thread::sleep(Duration::from_millis(100));
+            if stopped.recv_timeout(Duration::from_millis(100))
+                != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                break;
+            }
+        }
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     });
     thread::spawn(move || {
@@ -254,5 +272,5 @@ pub fn start(session: &Path) -> io::Result<()> {
             });
         }
     });
-    Ok(())
+    Ok(Some(Companions(Some((stop, worker)))))
 }

@@ -5,13 +5,24 @@
 +#[cfg(unix)]
 +mod services;
  #[cfg(windows)]
-@@ -900,2 +902,6 @@
+@@ -900,2 +902,11 @@
  ) {
 +    #[cfg(unix)]
-+    if let Err(error) = services::start(&socket_path) {
-+        log::error!("cannot start session service channel: {}", error);
-+    }
++    let companions = match services::start(&socket_path) {
++        Ok(companions) => companions,
++        Err(error) => {
++            log::error!("cannot start session service channel: {}", error);
++            None
++        },
++    };
++
      envs::set_zellij("0".to_string());
+@@ -2065,2 +2076,5 @@
++    #[cfg(unix)]
++    drop(companions);
++
+     // Drop cached session data before exit.
+     *session_data.write().unwrap() = None;
 --- a/zellij-server/src/os_input_output_unix.rs
 +++ b/zellij-server/src/os_input_output_unix.rs
 @@ -212,3 +212,4 @@

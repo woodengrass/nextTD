@@ -20,10 +20,11 @@ use wire::{Frame, Operation};
 const WAIT: Duration = Duration::from_secs(6);
 type Writer = Arc<Mutex<UnixStream>>;
 fn send(writer: &Writer, frame: Frame) -> io::Result<()> {
+    let frame = wire::EncodedFrame::new(&frame)?;
     let mut socket = writer
         .lock()
         .map_err(|_| io::Error::other("writer stopped"))?;
-    let result = wire::write(&mut *socket, &frame);
+    let result = frame.write_to(&mut *socket);
     if result.is_err() {
         let _ = socket.shutdown(Shutdown::Both);
     }
@@ -203,7 +204,7 @@ impl Client {
     pub fn emit<T: Serialize>(&self, event: &Event<T>, value: &T) -> io::Result<()> {
         send(
             &self.writer,
-            Frame::Emit {
+            Frame::Event {
                 key: event.key.into(),
                 value: serde_json::to_value(value)?,
             },

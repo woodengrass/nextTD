@@ -1,11 +1,12 @@
-use super::wire::{Frame, Handler, Operation, ServiceChange, SERVICES_CHANGED_KEY};
+use super::wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY, ServiceChange};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io,
     net::Shutdown,
     os::unix::net::UnixStream,
-    sync::mpsc::SyncSender,
+    sync::{Arc, mpsc::SyncSender},
     time::{Duration, Instant},
 };
 
@@ -21,14 +22,14 @@ pub struct Permissions {
 
 pub struct Peer {
     pub socket: UnixStream,
-    pub out: SyncSender<Frame>,
+    pub out: SyncSender<Arc<EncodedFrame>>,
     pub permissions: Permissions,
     pub ready: bool,
     pub services: BTreeMap<String, String>,
     pub subscriptions: BTreeSet<String>,
 }
 impl Peer {
-    fn send(&self, frame: Frame) {
+    fn send(&self, frame: Arc<EncodedFrame>) {
         if self.out.try_send(frame).is_err() {
             let _ = self.socket.shutdown(Shutdown::Both);
         }
@@ -50,20 +51,22 @@ pub struct Registry {
     pub tickets: BTreeMap<String, (Permissions, Instant)>,
 }
 impl Registry {
-    fn emit(&self, key: &str, value: Value) {
+    fn emit(&self, key: &str, value: Value) -> io::Result<()> {
+        let encoded = Arc::new(EncodedFrame::new(&Frame::Event {
+            key: key.into(),
+            value,
+        })?);
         for peer in self
             .peers
             .values()
             .filter(|peer| peer.ready && peer.subscriptions.contains(key))
         {
-            peer.send(Frame::Event {
-                key: key.into(),
-                value: value.clone(),
-            });
+            peer.send(encoded.clone());
         }
+        Ok(())
     }
     fn changed(&self, instance: u64, key: String, available: bool) {
-        self.emit(
+        let _ = self.emit(
             SERVICES_CHANGED_KEY,
             serde_json::json!(ServiceChange {
                 instance,
@@ -78,7 +81,14 @@ impl Registry {
     }
     fn answer(&self, caller: u64, id: u64, result: Result<Value, String>) {
         if let Some(peer) = self.peers.get(&caller) {
-            peer.send(Frame::Reply { id, result })
+            let frame = EncodedFrame::new(&Frame::Reply { id, result }).unwrap_or_else(|_| {
+                EncodedFrame::new(&Frame::Reply {
+                    id,
+                    result: Err("frame_too_large".into()),
+                })
+                .expect("small error reply fits in a frame")
+            });
+            peer.send(Arc::new(frame));
         }
     }
     fn cancel(&mut self, reason: &str, condition: impl Fn(&Pending) -> bool) {
@@ -172,11 +182,13 @@ impl Registry {
                     .get(&instance)
                     .filter(|p| p.ready && p.services.contains_key(&key))
                     .ok_or("provider_gone")?;
-                provider.send(Frame::Invoke {
+                let invoke = EncodedFrame::new(&Frame::Invoke {
                     id: route,
                     key: key.clone(),
                     value,
-                });
+                })
+                .map_err(|_| "frame_too_large")?;
+                provider.send(Arc::new(invoke));
                 self.calls.insert(
                     route,
                     Pending {
@@ -206,13 +218,13 @@ impl Registry {
                     self.answer(p.caller, p.request, result);
                 }
             }
-            Frame::Emit { key, value } => {
+            Frame::Event { key, value } => {
                 if key == SERVICES_CHANGED_KEY
                     || !self.peers[&who].permissions.publishes.contains(&key)
                 {
                     return false;
                 }
-                self.emit(&key, value);
+                return self.emit(&key, value).is_ok();
             }
             Frame::Revoke { key, subscription } => {
                 let p = self.peers.get_mut(&who).unwrap();
