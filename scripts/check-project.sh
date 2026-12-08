@@ -27,7 +27,7 @@
 #      test prerequisites).
 #   2. Project-local .venv rebuilt when its prefix no longer matches this
 #      checkout (stale shebangs after a relocation), then uv sync --locked.
-#   3. For the launcher (native-desktop, mandatory) and every crate discovered
+#   3. For the launcher, manager, SDK, and every crate discovered
 #      via native-panes/*/Cargo.toml (at least one required): cargo fmt
 #      --check, cargo clippy --locked --all-targets -- -D warnings,
 #      cargo test --locked (a pass that ran zero tests fails), cargo build
@@ -117,11 +117,12 @@ discover_crates() {
   # $1 = root. Prints the launcher manifest first, then every native pane
   # manifest; fails when mandatory coverage is absent.
   local root="$1" manifest count
-  for manifest in "${root}/native-desktop/Cargo.toml" "${root}/native-manager/Cargo.toml" "${root}/native-panes/settings/Cargo.toml"; do
+  for manifest in "${root}/native-desktop/Cargo.toml" "${root}/native-manager/Cargo.toml" \
+    "${root}/native-sdk/Cargo.toml" "${root}/native-panes/settings/Cargo.toml"; do
     test -f "${manifest}" \
       || { echo "check-project: error: mandatory crate missing: ${manifest}" >&2; return 1; }
   done
-  printf '%s\n' "${root}/native-desktop/Cargo.toml" "${root}/native-manager/Cargo.toml"
+  printf '%s\n' "${root}/native-desktop/Cargo.toml" "${root}/native-manager/Cargo.toml" "${root}/native-sdk/Cargo.toml"
   count=0
   shopt -s nullglob
   for manifest in "${root}"/native-panes/*/Cargo.toml; do

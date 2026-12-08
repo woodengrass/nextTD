@@ -134,18 +134,25 @@ impl Client {
         self.sequence += 1;
         let id = self.sequence;
         send(&self.writer, Frame::Request { id, operation })?;
+        self.receive_reply(id)
+            .inspect_err(|_| {
+                // Without the reply, the server may have applied a request
+                // whose registration the client will never own.
+                let _ = self.reader.shutdown(Shutdown::Both);
+                self.queued.clear();
+            })?
+            .map_err(io::Error::other)
+    }
+    fn receive_reply(&mut self, id: u64) -> io::Result<Result<Value, String>> {
         let deadline = Instant::now() + WAIT;
         loop {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "service timed out"))?;
             self.reader.set_read_timeout(Some(remaining))?;
-            match wire::read(&mut self.reader).inspect_err(|_| {
-                // A partial frame cannot be resumed as the next length prefix.
-                let _ = self.reader.shutdown(Shutdown::Both);
-            })? {
+            match wire::read(&mut self.reader)? {
                 Frame::Reply { id: reply, result } if reply == id => {
-                    return result.map_err(io::Error::other);
+                    return Ok(result);
                 }
                 Frame::Reply { .. } => continue,
                 frame if self.queued.len() < 64 => self.queued.push_back(Self::message(frame)?),
