@@ -1,0 +1,22 @@
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -3,2 +3,4 @@
+ mod os_input_output_unix;
++#[cfg(unix)]
++mod services;
+ #[cfg(windows)]
+@@ -900,2 +902,6 @@
+ ) {
++    #[cfg(unix)]
++    if let Err(error) = services::start(&socket_path) {
++        log::error!("cannot start session service channel: {}", error);
++    }
+     envs::set_zellij("0".to_string());
+--- a/zellij-server/src/os_input_output_unix.rs
++++ b/zellij-server/src/os_input_output_unix.rs
+@@ -212,3 +212,4 @@
+         let cmd = cmd.clone();
+-        let command = &mut Command::new(cmd.command);
++        let command = &mut Command::new(&cmd.command);
++        crate::services::prepare_pty(command, &cmd.command, &cmd.args);
+         if let Some(current_dir) = cmd.cwd {

@@ -1,0 +1,209 @@
+//! Session-owned service registry. The screen thread never waits on plugin I/O.
+mod registry;
+mod wire;
+use self::{
+    registry::{Peer, Permissions, Registry},
+    wire::Frame,
+};
+use serde::Deserialize;
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    net::Shutdown,
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{mpsc, Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize)]
+struct Participant {
+    id: String,
+    launcher: PathBuf,
+    companion: Option<Vec<String>>,
+    permissions: Permissions,
+}
+struct Server {
+    path: PathBuf,
+    participants: Vec<Participant>,
+    registry: Mutex<Registry>,
+}
+static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
+impl Server {
+    fn credential(&self, command: &mut Command, participant: &Participant) {
+        let token = uuid::Uuid::new_v4().to_string();
+        self.registry.lock().unwrap().tickets.insert(
+            token.clone(),
+            (
+                participant.permissions.clone(),
+                Instant::now() + Duration::from_secs(30),
+            ),
+        );
+        command
+            .env("TDNEXT_PLUGIN_SOCKET", &self.path)
+            .env("TDNEXT_PLUGIN_TOKEN", token);
+    }
+    fn connect(&self, mut socket: UnixStream) -> io::Result<()> {
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let Frame::Hello {
+            token,
+            major,
+            min_minor,
+            max_minor,
+        } = wire::read(&mut socket)?
+        else {
+            return Err(io::Error::other("expected hello"));
+        };
+        let permit = self.registry.lock().unwrap().tickets.remove(&token);
+        let reason = if major != wire::MAJOR || !(min_minor..=max_minor).contains(&wire::MINOR) {
+            Some("unsupported protocol version; server supports 1.0")
+        } else if !permit
+            .as_ref()
+            .is_some_and(|(_, expiry)| *expiry > Instant::now())
+        {
+            Some("invalid or expired credential")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return wire::write(
+                &mut socket,
+                &Frame::Reject {
+                    reason: reason.into(),
+                },
+            );
+        }
+        wire::write(
+            &mut socket,
+            &Frame::Welcome {
+                major: wire::MAJOR,
+                minor: wire::MINOR,
+            },
+        )?;
+        socket.set_read_timeout(None)?;
+        let (out, receiver) = mpsc::sync_channel(16);
+        let mut writer = socket.try_clone()?;
+        let peer = Peer {
+            socket: socket.try_clone()?,
+            out,
+            permissions: permit.unwrap().0,
+            ready: false,
+            services: Default::default(),
+            subscriptions: Default::default(),
+        };
+        let id = {
+            let mut r = self.registry.lock().unwrap();
+            let id = r.sequence();
+            r.peers.insert(id, peer);
+            id
+        };
+        thread::spawn(move || {
+            for frame in receiver {
+                if wire::write(&mut writer, &frame).is_err() {
+                    let _ = writer.shutdown(Shutdown::Both);
+                    break;
+                }
+            }
+        });
+        while let Ok(frame) = wire::read(&mut socket) {
+            if !self.registry.lock().unwrap().dispatch(id, frame) {
+                break;
+            }
+        }
+        self.registry.lock().unwrap().disconnect(id);
+        Ok(())
+    }
+}
+
+pub fn prepare_pty(command: &mut Command, program: &Path, args: &[String]) {
+    command
+        .env_remove("TDNEXT_PLUGIN_SOCKET")
+        .env_remove("TDNEXT_PLUGIN_TOKEN");
+    let Some(server) = SERVER.get() else { return };
+    let [run, id] = args else { return };
+    if let Some(p) = server
+        .participants
+        .iter()
+        .find(|p| run == "run" && p.id == *id && p.launcher == program && p.companion.is_none())
+    {
+        server.credential(command, p);
+    }
+}
+
+pub fn start(session: &Path) -> io::Result<()> {
+    let Some(config) = std::env::var_os("TDNEXT_SERVICE_CONFIG") else {
+        return Ok(());
+    };
+    let config = PathBuf::from(config);
+    let participants = serde_json::from_slice(&fs::read(&config)?)?;
+    let path = config.with_file_name("services.sock");
+    let listener = UnixListener::bind(&path)?;
+    let server = Arc::new(Server {
+        path,
+        participants,
+        registry: Mutex::new(Registry::default()),
+    });
+    SERVER
+        .set(server.clone())
+        .map_err(|_| io::Error::other("duplicate service registry"))?;
+    let session = session.file_name().unwrap_or_default().to_owned();
+    let s = server.clone();
+    thread::spawn(move || {
+        let mut waiting: Vec<_> = s
+            .participants
+            .iter()
+            .filter(|p| p.companion.is_some())
+            .collect();
+        loop {
+            let available = {
+                let mut r = s.registry.lock().unwrap();
+                r.expire();
+                r.peers
+                    .values()
+                    .filter(|p| p.ready)
+                    .flat_map(|p| p.services.keys().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
+            waiting.retain(|p| {
+                if !p.permissions.requires.iter().all(|k| available.contains(k)) {
+                    return true;
+                }
+                let Some((program, args)) =
+                    p.companion.as_ref().and_then(|argv| argv.split_first())
+                else {
+                    return false;
+                };
+                let mut command = Command::new(program);
+                command
+                    .args(args)
+                    .env("ZELLIJ_SESSION_NAME", &session)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                s.credential(&mut command, p);
+                match command.spawn() {
+                    Ok(mut child) => {
+                        thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
+                    Err(error) => log::error!("starting {}: {}", p.id, error),
+                }
+                false
+            });
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    thread::spawn(move || {
+        for socket in listener.incoming().flatten() {
+            let s = server.clone();
+            thread::spawn(move || {
+                let _ = s.connect(socket);
+            });
+        }
+    });
+    Ok(())
+}
