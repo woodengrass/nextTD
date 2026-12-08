@@ -20,3 +20,95 @@
 +        let command = &mut Command::new(&cmd.command);
 +        crate::services::prepare_pty(command, &cmd.command, &cmd.args);
          if let Some(current_dir) = cmd.cwd {
+--- a/zellij-utils/src/client_server_contract/common_types.proto
++++ b/zellij-utils/src/client_server_contract/common_types.proto
+@@ -938,7 +938,7 @@
+ message RunCommandAction {
+   string command = 1;
+   repeated string args = 2;
+-  optional string cwd = 3;
++  optional bytes cwd = 3;
+   optional Direction direction = 4;                    // Added missing direction field
+   bool hold_on_close = 5;                              // Renumbered
+   bool hold_on_start = 6;                              // Renumbered
+--- a/zellij-utils/assets/prost_ipc/client_server_contract.rs
++++ b/zellij-utils/assets/prost_ipc/client_server_contract.rs
+@@ -1587,8 +1587,8 @@
+     pub command: ::prost::alloc::string::String,
+     #[prost(string, repeated, tag="2")]
+     pub args: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+-    #[prost(string, optional, tag="3")]
+-    pub cwd: ::core::option::Option<::prost::alloc::string::String>,
++    #[prost(bytes="vec", optional, tag="3")]
++    pub cwd: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+     /// Added missing direction field
+     #[prost(enumeration="Direction", optional, tag="4")]
+     pub direction: ::core::option::Option<i32>,
+--- a/zellij-utils/src/ipc/protobuf_conversion.rs
++++ b/zellij-utils/src/ipc/protobuf_conversion.rs
+@@ -4041,3 +4041,28 @@
+-// RunCommandAction conversion
++// Unix paths are bytes. Keep the length-delimited protobuf field identical
++// for UTF-8 paths, and preserve other filenames without a replacement glyph.
++fn encode_command_cwd(path: std::path::PathBuf) -> Vec<u8> {
++    #[cfg(unix)]
++    {
++        path.into_os_string().into_encoded_bytes()
++    }
++    #[cfg(not(unix))]
++    {
++        path.to_string_lossy().into_owned().into_bytes()
++    }
++}
++
++fn decode_command_cwd(bytes: Vec<u8>) -> std::path::PathBuf {
++    #[cfg(unix)]
++    {
++        use std::os::unix::ffi::OsStringExt;
++        std::ffi::OsString::from_vec(bytes).into()
++    }
++    #[cfg(not(unix))]
++    {
++        String::from_utf8_lossy(&bytes).into_owned().into()
++    }
++}
++
++// RunCommandAction conversion
+ impl From<crate::input::command::RunCommandAction>
+     for crate::client_server_contract::client_server_contract::RunCommandAction
+@@ -4046,7 +4065,7 @@
+         Self {
+             command: action.command.to_string_lossy().to_string(),
+             args: action.args,
+-            cwd: action.cwd.map(|p| p.to_string_lossy().to_string()),
++            cwd: action.cwd.map(encode_command_cwd),
+             direction: action.direction.map(|d| direction_to_proto_i32(d)),
+             hold_on_close: action.hold_on_close,
+             hold_on_start: action.hold_on_start,
+@@ -4148,7 +4167,7 @@
+                     crate::client_server_contract::client_server_contract::RunCommandAction {
+                         command: cmd.command.to_string_lossy().to_string(),
+                         args: cmd.args,
+-                        cwd: cmd.cwd.map(|p| p.to_string_lossy().to_string()),
++                        cwd: cmd.cwd.map(encode_command_cwd),
+                         direction: None, // RunCommand doesn't have direction field
+                         hold_on_close: cmd.hold_on_close,
+                         hold_on_start: cmd.hold_on_start,
+@@ -4531,7 +4550,7 @@
+                 crate::input::command::RunCommand {
+                     command: std::path::PathBuf::from(cmd.command),
+                     args: cmd.args,
+-                    cwd: cmd.cwd.map(std::path::PathBuf::from),
++                    cwd: cmd.cwd.map(decode_command_cwd),
+                     hold_on_close: cmd.hold_on_close,
+                     hold_on_start: cmd.hold_on_start,
+                     originating_plugin: cmd
+@@ -4639,7 +4658,7 @@
+         Ok(crate::input::command::RunCommandAction {
+             command: std::path::PathBuf::from(action.command),
+             args: action.args,
+-            cwd: action.cwd.map(std::path::PathBuf::from),
++            cwd: action.cwd.map(decode_command_cwd),
+             direction: action.direction.map(proto_i32_to_direction).transpose()?,
+             hold_on_close: action.hold_on_close,
+             hold_on_start: action.hold_on_start,
