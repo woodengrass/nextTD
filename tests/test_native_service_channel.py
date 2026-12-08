@@ -1,0 +1,255 @@
+"""Exercise the service registry through an isolated native desktop."""
+
+import json
+import os
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from typing import BinaryIO
+
+from native_environment import native_env_without_btop as native_env_without_btop
+from native_processes import tagged_processes, terminate_tagged
+from native_session import wait_for
+
+OPEN_WITH = "tdnext.open-with.v1"
+TOPIC = "test.service-event"
+MAX_FRAME = 1024 * 1024
+
+
+def encode(frame: object) -> bytes:
+    body = json.dumps(frame, separators=(",", ":")).encode()
+    return struct.pack(">I", len(body)) + body
+
+
+def receive(input: BinaryIO):
+    prefix = input.read(4)
+    assert len(prefix) == 4, "unexpected EOF on service socket"
+    size, = struct.unpack(">I", prefix)
+    return json.loads(input.read(size))
+
+
+def handshake(client: socket.socket, input: BinaryIO, token: str) -> None:
+    client.sendall(encode({"type": "hello", "token": token, "major": 1, "min_minor": 0, "max_minor": 0}))
+    assert receive(input) == {"type": "welcome", "major": 1, "minor": 0}
+
+
+def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -> None:
+    client.sendall(encode({"type": "request", "id": 1, "op": op, **fields}))
+    assert receive(input) == {"type": "reply", "id": 1, "result": {"Ok": None}}
+
+
+def run_companion(mode: str, marker: Path) -> None:
+    if mode in {"publisher", "subscriber"}:
+        # The test drives exactly the connections authorized for these companions.
+        marker.write_text(json.dumps([os.environ["TDNEXT_PLUGIN_SOCKET"], os.environ["TDNEXT_PLUGIN_TOKEN"]]))
+        signal.pause()
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, client.makefile("rb") as reader:
+        client.connect(os.environ["TDNEXT_PLUGIN_SOCKET"])
+        handshake(client, reader, os.environ["TDNEXT_PLUGIN_TOKEN"])
+        request(client, reader, "provide", key=OPEN_WITH, label=mode)
+        request(client, reader, "ready")
+        marker.with_suffix(".ready").touch()
+        invocation = receive(reader)
+        assert invocation["type"] == "invoke" and invocation["key"] == OPEN_WITH, invocation
+        marker.write_bytes(bytes(invocation["value"]["path"]))
+        if mode == "Hold Probe":
+            signal.pause()
+
+
+@contextmanager
+def desktop(
+    tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
+    *, enable_shell: bool = False,
+):
+    base, core = setup
+    bundle = tmp_path / "bin"
+    bundle.mkdir()
+    manager = Path(__file__).parents[1] / "native-manager/target/release/tdnext"
+    shutil.copy2(manager, bundle / "tdnext")
+    (bundle / "tdnext-core").symlink_to(core)
+    (bundle / "tdnext-desktop").symlink_to(base["TDNEXT_DESKTOP_BINARY"])
+    (bundle / "tdnext-files").symlink_to(base["TDNEXT_FILES_BINARY"])
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**base, "HOME": str(home), "SHELL": "/bin/sh", "ENV": "/dev/null"}
+    state = Path(env["TDNEXT_STATE_DIR"])
+    ids = ["desktop", "files"]
+    if enable_shell:
+        ids.append("shell")
+    for plugin_id, (label, permission) in companions.items():
+        folder = state / "plugins" / plugin_id
+        folder.mkdir(parents=True)
+        command = [sys.executable, str(Path(__file__).resolve()), label, str(tmp_path / plugin_id)]
+        (folder / "plugin.toml").write_text(
+            f'id = "{plugin_id}"\nmanifest_version = 2\napi_version = 1\nname = "{label}"\n'
+            'version = "0.1.0"\ndescription = "Test service"\ncapabilities = ["desktop.service"]\n'
+            f"[ipc]\n{permission}\ncompanion = {json.dumps(command)}\n"
+        )
+        ids.append(plugin_id)
+    (state / "plugins.json").write_text(json.dumps({"installed": ids, "enabled": ids}))
+    work = tmp_path / "work"
+    work.mkdir()
+    chosen = work / "chosen directory"
+    chosen.mkdir()
+    tag = f"services-{Path(env['ZELLIJ_SOCKET_DIR']).name}"
+
+    def tmux(*args: str, check: bool = True):
+        return subprocess.run(
+            ["tmux", "-S", env["TDNEXT_TEST_TMUX_SOCKET"], "-f", "/dev/null", *args],
+            env=env, capture_output=True, text=True, check=check, timeout=5,
+        )
+
+    tmux(
+        "new-session", "-d", "-s", tag, "-x", "140", "-y", "38",
+        "-e", f"TDNEXT_TEST_SESSION={tag}", str(bundle / "tdnext"), "desktop", str(work),
+    )
+    try:
+        yield tmux, tag, chosen
+    finally:
+        tmux("kill-session", "-t", tag, check=False)
+        terminate_tagged(tag)
+
+
+def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {
+        "crash-probe": ("Exit Probe", f'provides = ["{OPEN_WITH}"]'),
+        "hold-probe": ("Hold Probe", f'provides = ["{OPEN_WITH}"]'),
+    }
+    with desktop(tmp_path, native_env_without_btop, companions, enable_shell=True) as (tmux, tag, chosen):
+        def key(value: str) -> None:
+            tmux("send-keys", "-t", tag, value)
+
+        def screen() -> str:
+            return tmux("capture-pane", "-p", "-t", tag, check=False).stdout
+
+        def visible(*parts: str) -> str:
+            def match() -> str | None:
+                text = screen()
+                return text if all(part in text for part in parts) else None
+
+            try:
+                return wait_for(match)
+            except AssertionError as exc:
+                raise AssertionError(f"Expected {parts!r} on screen:\n{screen()}") from exc
+
+        def choose(label: str, menu: str) -> None:
+            labels = {"Exit Probe", "Hold Probe", "Shell"}
+            rows = [line.split("│", 1)[-1].strip() for line in menu.splitlines()]
+            options = [row.removeprefix("> ") for row in rows if row.removeprefix("> ") in labels]
+            for _ in range(options.index(label)):
+                key("Down")
+            visible(f"> {label}")
+            key("Enter")
+
+        def call_path(name: str) -> bytes:
+            marker = tmp_path / name
+            return wait_for(lambda: marker.read_bytes() if marker.exists() else None)
+
+        visible("Tool (Files)", "chosen directory/")
+        for plugin in companions:
+            wait_for((tmp_path / plugin).with_suffix(".ready").exists)
+
+        def open_menu(*labels: str) -> str | None:
+            key("o")
+            menu = wait_for(
+                lambda: text if "Open directory with" in (text := screen()) and "Looking for handlers" not in text
+                else None,
+            )
+            if all(label in menu for label in labels):
+                return menu
+            key("Escape")
+            wait_for(lambda: "Open directory with" not in screen())
+            return None
+
+        choose("Shell", wait_for(lambda: open_menu("Exit Probe", "Hold Probe")))
+        visible("shell-here", "│$")
+        pwd = tmp_path / "shell-cwd"
+        key(f"pwd > {shlex.quote(str(pwd))}")
+        key("Enter")
+        assert wait_for(lambda: pwd.read_text() if pwd.exists() else None).strip() == str(chosen.resolve())
+        key("exit")
+        key("Enter")
+        wait_for(lambda: "shell-here" not in screen())
+
+        choose("Exit Probe", wait_for(lambda: open_menu("Exit Probe", "Hold Probe")))
+        assert call_path("crash-probe") == os.fsencode(chosen.resolve())
+        visible("Open with: provider_gone")
+
+        menu = wait_for(lambda: open_menu("Hold Probe"))
+        assert "Exit Probe" not in menu
+        choose("Hold Probe", menu)
+        assert call_path("hold-probe") == os.fsencode(chosen.resolve())
+        assert any(b"Hold Probe" in command for _, _, command in tagged_processes(tag))
+
+        key("C-q")
+        env, core = native_env_without_btop
+        wait_for(lambda: subprocess.run(
+            [core, "list-sessions", "--no-formatting"], env=env, capture_output=True, text=True, timeout=5,
+        ).returncode != 0)
+        try:
+            wait_for(lambda: not [
+                pid for pid, _, command in tagged_processes(tag)
+                if b"Hold Probe" in command or b"shell-provider" in command
+            ], timeout=3)
+        except AssertionError as exc:
+            survivors = [pid for pid, _, command in tagged_processes(tag) if b"Hold Probe" in command]
+            raise AssertionError(f"Ctrl+Q left companion processes alive: {survivors}") from exc
+
+
+def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {
+        "publisher": ("publisher", f'publishes = ["{TOPIC}"]'),
+        "subscriber": ("subscriber", f'subscribes = ["{TOPIC}"]'),
+        "next-publisher": ("publisher", f'publishes = ["{TOPIC}"]'),
+    }
+
+    def connect(client: socket.socket, reader: BinaryIO, companion: str) -> None:
+        marker = tmp_path / companion
+        address, token = json.loads(wait_for(lambda: marker.read_text() if marker.exists() else None))
+        client.settimeout(5)
+        client.connect(address)
+        handshake(client, reader, token)
+
+    with (
+        desktop(tmp_path, native_env_without_btop, companions),
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as subscriber,
+        subscriber.makefile("rb") as incoming,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as publisher,
+        publisher.makefile("rb") as replies,
+    ):
+        connect(subscriber, incoming, "subscriber")
+        request(subscriber, incoming, "subscribe", key=TOPIC)
+        request(subscriber, incoming, "ready")
+        connect(publisher, replies, "publisher")
+
+        event = {"type": "emit", "key": TOPIC, "value": ""}
+        value = "x" * (MAX_FRAME + 4 - len(encode(event)))
+        frame = encode({**event, "value": value})
+        assert len(frame) - 4 == MAX_FRAME
+        publisher.sendall(frame)
+        assert receive(incoming)["value"] == value
+
+        publisher.sendall(struct.pack(">I", MAX_FRAME + 1))
+        assert replies.read(1) == b"", "the server accepted an oversized input frame"
+        with (
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as next_publisher,
+            next_publisher.makefile("rb") as reader,
+        ):
+            connect(next_publisher, reader, "next-publisher")
+            next_publisher.sendall(encode({**event, "value": "still subscribed"}))
+        assert receive(incoming)["value"] == "still subscribed"
+
+
+if __name__ == "__main__":
+    run_companion(sys.argv[1], Path(sys.argv[2]))
