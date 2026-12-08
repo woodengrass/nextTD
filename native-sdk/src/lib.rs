@@ -222,3 +222,60 @@ impl Client {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, thread};
+
+    #[test]
+    fn provide_inbox_overflow_closes_the_connection() {
+        let (reader, mut server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut client = Client {
+            writer: Arc::new(Mutex::new(reader.try_clone().unwrap())),
+            reader,
+            sequence: 0,
+            queued: VecDeque::new(),
+        };
+        let host = thread::spawn(move || {
+            let Frame::Request {
+                id,
+                operation: Operation::Provide { .. },
+            } = wire::read(&mut server).unwrap()
+            else {
+                panic!("expected a registration request");
+            };
+            for _ in 0..65 {
+                wire::write(
+                    &mut server,
+                    &Frame::Event {
+                        key: "other.event".into(),
+                        value: Value::Null,
+                    },
+                )
+                .unwrap();
+            }
+            // The host has already processed Provide and must see a disconnect
+            // to remove the registration that the client cannot own.
+            let _ = wire::write(
+                &mut server,
+                &Frame::Reply {
+                    id,
+                    result: Ok(Value::Null),
+                },
+            );
+            server.read(&mut [0])
+        });
+        let Err(error) = client.provide("example.service", "Example") else {
+            panic!("overflowing the inbox should fail provide");
+        };
+        assert_eq!(error.to_string(), "plugin inbox full");
+        assert!(
+            matches!(host.join().unwrap(), Ok(0)),
+            "provide failed with plugin inbox full but left the connection open"
+        );
+    }
+}
