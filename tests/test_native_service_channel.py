@@ -20,6 +20,7 @@ from native_session import wait_for
 OPEN_WITH = "tdnext.open-with.v1"
 TOPIC = "test.service-event"
 MAX_FRAME = 1024 * 1024
+SHELL_PROMPT = "tdnext-test$"
 
 
 def encode(frame: object) -> bytes:
@@ -78,7 +79,10 @@ def desktop(
     (bundle / "tdnext-files").symlink_to(base["TDNEXT_FILES_BINARY"])
     home = tmp_path / "home"
     home.mkdir()
-    env = {**base, "HOME": str(home), "SHELL": "/bin/sh", "ENV": "/dev/null"}
+    # Interactive Bash can replace an inherited PS1 before sourcing ENV.
+    startup = home / "shrc"
+    startup.write_text(f"PS1={shlex.quote(SHELL_PROMPT)}\n")
+    env = {**base, "HOME": str(home), "SHELL": "/bin/sh", "ENV": str(startup)}
     state = Path(env["TDNEXT_STATE_DIR"])
     ids = ["desktop", "files"]
     if enable_shell:
@@ -198,7 +202,7 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
             return None
 
         choose("Shell", wait_for(lambda: open_menu("Exit Probe", "Hold Probe")))
-        visible("shell-here", "│$")
+        visible("shell-here", f"│{SHELL_PROMPT}")
         pwd = tmp_path / "shell-cwd"
         key(f"pwd > {shlex.quote(str(pwd))}")
         key("Enter")
