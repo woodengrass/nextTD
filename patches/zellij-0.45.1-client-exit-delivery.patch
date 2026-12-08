@@ -1,0 +1,298 @@
+diff --git a/zellij-utils/src/ipc.rs b/zellij-utils/src/ipc.rs
+index c55d3bc..c3de730 100644
+--- a/zellij-utils/src/ipc.rs
++++ b/zellij-utils/src/ipc.rs
+@@ -397,7 +397,7 @@ impl<T: Serialize> IpcSenderWithContext<T> {
+     pub fn send_server_msg(&mut self, msg: ServerToClientMsg) -> Result<()> {
+         let proto_msg: ProtoServerToClientMsg = msg.into();
+         write_protobuf_message(&mut self.sender, &proto_msg)?;
+-        let _ = self.sender.flush();
++        self.sender.flush()?;
+         Ok(())
+     }
+
+diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
+index 8b2069c..b786515 100644
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -38,6 +38,7 @@ use std::{
+     path::{Path, PathBuf},
+     sync::{Arc, RwLock},
+     thread,
++    time::{Duration, Instant},
+ };
+ use zellij_utils::envs;
+ use zellij_utils::pane_size::Size;
+@@ -1061,7 +1062,7 @@ fn run_server(
+             }
+         });
+
+-    loop {
++    let exit_deliveries = loop {
+         let (instruction, mut err_ctx) = server_receiver.recv().unwrap();
+         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
+         match instruction {
+@@ -1411,12 +1412,7 @@ fn run_server(
+                 }
+             },
+             ServerInstruction::ClientExit(client_id, completion_tx) => {
+-                let _ = os_input.send_to_client(
+-                    client_id,
+-                    ServerToClientMsg::Exit {
+-                        exit_reason: ExitReason::Normal,
+-                    },
+-                );
++                let exit_delivery = os_input.queue_client_exit(client_id, ExitReason::Normal);
+
+                 // Check if this is a watcher
+                 let is_watcher = session_state.read().unwrap().is_watcher(&client_id);
+@@ -1471,16 +1467,13 @@ fn run_server(
+
+                         let watcher_client_ids: Vec<ClientId> =
+                             session_state.read().unwrap().watcher_client_ids();
++                        let mut exit_deliveries: Vec<_> = exit_delivery.into_iter().collect();
+                         for watcher_id in watcher_client_ids {
+-                            let _ = os_input.send_to_client(
+-                                watcher_id,
+-                                ServerToClientMsg::Exit {
+-                                    exit_reason: ExitReason::Normal,
+-                                },
+-                            );
++                            exit_deliveries
++                                .extend(os_input.queue_client_exit(watcher_id, ExitReason::Normal));
+                         }
+
+-                        break;
++                        break exit_deliveries;
+                     }
+                 }
+             },
+@@ -1534,16 +1527,13 @@ fn run_server(
+             },
+             ServerInstruction::KillSession => {
+                 let client_ids = session_state.read().unwrap().client_ids();
++                let mut exit_deliveries = Vec::new();
+                 for client_id in client_ids {
+-                    let _ = os_input.send_to_client(
+-                        client_id,
+-                        ServerToClientMsg::Exit {
+-                            exit_reason: ExitReason::Normal,
+-                        },
+-                    );
++                    exit_deliveries
++                        .extend(os_input.queue_client_exit(client_id, ExitReason::Normal));
+                     remove_client!(client_id, os_input, session_state, session_data);
+                 }
+-                break;
++                break exit_deliveries;
+             },
+             ServerInstruction::DisconnectAllClientsExcept(client_id) => {
+                 let client_ids: Vec<ClientId> = session_state
+@@ -1621,13 +1611,10 @@ fn run_server(
+                     }
+                 } else {
+                     // Session is exiting - disconnect all regular clients
++                    let mut exit_deliveries = Vec::new();
+                     for client_id in client_ids {
+-                        let _ = os_input.send_to_client(
+-                            client_id,
+-                            ServerToClientMsg::Exit {
+-                                exit_reason: ExitReason::Normal,
+-                            },
+-                        );
++                        exit_deliveries
++                            .extend(os_input.queue_client_exit(client_id, ExitReason::Normal));
+                         remove_client!(client_id, os_input, session_state, session_data);
+                     }
+
+@@ -1640,29 +1627,23 @@ fn run_server(
+                         .copied()
+                         .collect();
+                     for watcher_id in watcher_ids {
+-                        let _ = os_input.send_to_client(
+-                            watcher_id,
+-                            ServerToClientMsg::Exit {
+-                                exit_reason: ExitReason::Normal,
+-                            },
+-                        );
++                        exit_deliveries
++                            .extend(os_input.queue_client_exit(watcher_id, ExitReason::Normal));
+                         remove_client!(watcher_id, os_input, session_state, session_data);
+                     }
+-                    break;
++                    break exit_deliveries;
+                 }
+             },
+             ServerInstruction::Error(backtrace) => {
+                 let client_ids = session_state.read().unwrap().client_ids();
++                let mut exit_deliveries = Vec::new();
+                 for client_id in client_ids {
+-                    let _ = os_input.send_to_client(
+-                        client_id,
+-                        ServerToClientMsg::Exit {
+-                            exit_reason: ExitReason::Error(backtrace.clone()),
+-                        },
++                    exit_deliveries.extend(
++                        os_input.queue_client_exit(client_id, ExitReason::Error(backtrace.clone())),
+                     );
+                     remove_client!(client_id, os_input, session_state, session_data);
+                 }
+-                break;
++                break exit_deliveries;
+             },
+             ServerInstruction::ConnStatus(client_id) => {
+                 let _ = os_input.send_to_client(client_id, ServerToClientMsg::Connected);
+@@ -2110,6 +2091,16 @@ fn run_server(
+                 );
+             },
+         }
++    };
++
++    // The process can exit before its detached socket writers flush their final messages.
++    // Give all writers one shared deadline so a client that stops reading cannot hang shutdown.
++    let deadline = Instant::now() + Duration::from_secs(1);
++    for delivery in exit_deliveries {
++        if let Err(channels::RecvTimeoutError::Timeout) = delivery.recv_deadline(deadline) {
++            log::warn!("timed out delivering client exit messages");
++            break;
++        }
+     }
+
+     // Drop cached session data before exit.
+diff --git a/zellij-server/src/os_input_output.rs b/zellij-server/src/os_input_output.rs
+index be19d03..0217fd7 100644
+--- a/zellij-server/src/os_input_output.rs
++++ b/zellij-server/src/os_input_output.rs
+@@ -202,6 +202,11 @@ fn build_command(
+     (cmd, failover_cmd)
+ }
+
++struct ClientMessage {
++    message: ServerToClientMsg,
++    delivered: Option<channels::Sender<()>>,
++}
++
+ // The ClientSender is in charge of sending messages to the client on a special thread
+ // This is done so that when the unix socket buffer is full, we won't block the entire router
+ // thread
+@@ -214,7 +219,7 @@ fn build_command(
+ #[derive(Clone)]
+ struct ClientSender {
+     client_id: ClientId,
+-    client_buffer_sender: channels::Sender<ServerToClientMsg>,
++    client_buffer_sender: channels::Sender<ClientMessage>,
+ }
+
+ impl ClientSender {
+@@ -229,14 +234,16 @@ impl ClientSender {
+         // We, the zellij maintainers, have decided against an unbounded
+         // queue for the time being because we want to prevent e.g. the whole session being killed
+         // (by OOM-killers or some other mechanism) just because a single client doesn't respond.
+-        let (client_buffer_sender, client_buffer_receiver) = channels::bounded(5000);
++        let (client_buffer_sender, client_buffer_receiver) =
++            channels::bounded::<ClientMessage>(5000);
+         std::thread::spawn(move || {
+             let err_context = || format!("failed to send message to client {client_id}");
+-            for msg in client_buffer_receiver.iter() {
+-                sender
+-                    .send_server_msg(msg)
+-                    .with_context(err_context)
+-                    .non_fatal();
++            for ClientMessage { message, delivered } in client_buffer_receiver.iter() {
++                let result = sender.send_server_msg(message);
++                if let (Ok(()), Some(delivered)) = (&result, delivered) {
++                    let _ = delivered.send(());
++                }
++                result.with_context(err_context).non_fatal();
+             }
+             let _ = sender.send_server_msg(ServerToClientMsg::Exit {
+                 exit_reason: ExitReason::Disconnect,
+@@ -247,7 +254,7 @@ impl ClientSender {
+             client_buffer_sender,
+         }
+     }
+-    pub fn send_or_buffer(&self, msg: ServerToClientMsg) -> Result<()> {
++    fn send_or_buffer(&self, msg: ClientMessage) -> Result<()> {
+         let err_context = || {
+             format!(
+                 "failed to send or buffer message for client {}",
+@@ -277,6 +284,29 @@ pub struct ServerOsInputOutput {
+     cached_resizes: Arc<Mutex<Option<BTreeMap<u32, (u16, u16, Option<u16>, Option<u16>)>>>>,
+ }
+
++impl ServerOsInputOutput {
++    fn queue_client_message(
++        &self,
++        client_id: ClientId,
++        message: ServerToClientMsg,
++        delivered: Option<channels::Sender<()>>,
++    ) -> Result<()> {
++        let err_context = || format!("failed to send message to client {client_id}");
++        if let Some(sender) = self
++            .client_senders
++            .lock()
++            .to_anyhow()
++            .with_context(err_context)?
++            .get(&client_id)
++        {
++            sender
++                .send_or_buffer(ClientMessage { message, delivered })
++                .with_context(err_context)?;
++        }
++        Ok(())
++    }
++}
++
+ /// A null `AsyncReader` for held panes (produces EOF immediately).
+ pub(crate) struct NullAsyncReader;
+
+@@ -332,6 +362,14 @@ pub trait ServerOsApi: Send + Sync {
+     /// Returns a [`Box`] pointer to this [`ServerOsApi`] struct.
+     fn box_clone(&self) -> Box<dyn ServerOsApi>;
+     fn send_to_client(&self, client_id: ClientId, msg: ServerToClientMsg) -> Result<()>;
++    fn queue_client_exit(
++        &self,
++        client_id: ClientId,
++        exit_reason: ExitReason,
++    ) -> Option<channels::Receiver<()>> {
++        let _ = self.send_to_client(client_id, ServerToClientMsg::Exit { exit_reason });
++        None
++    }
+     fn new_client(
+         &mut self,
+         client_id: ClientId,
+@@ -446,19 +484,22 @@ impl ServerOsApi for ServerOsInputOutput {
+         self.pty_backend.send_sigint(pid)
+     }
+     fn send_to_client(&self, client_id: ClientId, msg: ServerToClientMsg) -> Result<()> {
+-        let err_context = || format!("failed to send message to client {client_id}");
++        self.queue_client_message(client_id, msg, None)
++    }
+
+-        if let Some(sender) = self
+-            .client_senders
+-            .lock()
+-            .to_anyhow()
+-            .with_context(err_context)?
+-            .get_mut(&client_id)
+-        {
+-            sender.send_or_buffer(msg).with_context(err_context)
+-        } else {
+-            Ok(())
+-        }
++    fn queue_client_exit(
++        &self,
++        client_id: ClientId,
++        exit_reason: ExitReason,
++    ) -> Option<channels::Receiver<()>> {
++        let (delivered, delivery) = channels::bounded(1);
++        self.queue_client_message(
++            client_id,
++            ServerToClientMsg::Exit { exit_reason },
++            Some(delivered),
++        )
++        .ok()?;
++        Some(delivery)
+     }
+
+     fn new_client(

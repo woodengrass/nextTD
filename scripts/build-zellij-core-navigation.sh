@@ -17,8 +17,8 @@
 #      directory (working-tree changes are never copied; the checkout is
 #      never modified).
 #   3. Applies the navigation, native chrome, built-in plugin removal,
-#      plugin defaults cleanup, desktop session, PTY render latency, and hidden
-#      PTY output patches.
+#      plugin defaults cleanup, desktop session, PTY render latency, hidden
+#      PTY output, and client exit delivery patches.
 #   4. Builds `cargo build --locked --release --no-default-features
 #      --features vendored_curl,disable_automatic_asset_installation --target <distribution target> --bin
 #      zellij` inside the exported source. Linux uses static musl;
@@ -61,6 +61,7 @@ PLUGIN_DEFAULTS_PATCH_NAME="zellij-0.45.1-clean-plugin-defaults.patch"
 SESSION_PATCH_NAME="zellij-0.45.1-desktop-session.patch"
 PTY_RENDER_PATCH_NAME="zellij-0.45.1-pty-render-latency.patch"
 HIDDEN_OUTPUT_PATCH_NAME="zellij-0.45.1-hidden-pty-output.patch"
+EXIT_DELIVERY_PATCH_NAME="zellij-0.45.1-client-exit-delivery.patch"
 LICENSE_NAME="LICENSE.zellij-0.45.1"
 DEST_NAME="tdnext"
 
@@ -78,6 +79,7 @@ PLUGIN_DEFAULTS_PATCH_FILE="${PROJECT_ROOT}/patches/${PLUGIN_DEFAULTS_PATCH_NAME
 SESSION_PATCH_FILE="${PROJECT_ROOT}/patches/${SESSION_PATCH_NAME}"
 PTY_RENDER_PATCH_FILE="${PROJECT_ROOT}/patches/${PTY_RENDER_PATCH_NAME}"
 HIDDEN_OUTPUT_PATCH_FILE="${PROJECT_ROOT}/patches/${HIDDEN_OUTPUT_PATCH_NAME}"
+EXIT_DELIVERY_PATCH_FILE="${PROJECT_ROOT}/patches/${EXIT_DELIVERY_PATCH_NAME}"
 LICENSE_FILE="${PROJECT_ROOT}/patches/${LICENSE_NAME}"
 DEST_FILE="${2:-${PROJECT_ROOT}/state/bin/${DEST_NAME}}"
 
@@ -127,6 +129,11 @@ fi
 
 if [ ! -f "${HIDDEN_OUTPUT_PATCH_FILE}" ]; then
   echo "error: patch not found: ${HIDDEN_OUTPUT_PATCH_FILE}" >&2
+  exit 1
+fi
+
+if [ ! -f "${EXIT_DELIVERY_PATCH_FILE}" ]; then
+  echo "error: patch not found: ${EXIT_DELIVERY_PATCH_FILE}" >&2
   exit 1
 fi
 
@@ -190,6 +197,7 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${SESSION_PATCH_FILE}" && git apply "${SESSION_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${PTY_RENDER_PATCH_FILE}" && git apply "${PTY_RENDER_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${HIDDEN_OUTPUT_PATCH_FILE}" && git apply "${HIDDEN_OUTPUT_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply --check "${EXIT_DELIVERY_PATCH_FILE}" && git apply "${EXIT_DELIVERY_PATCH_FILE}")
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.
