@@ -225,9 +225,18 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "tdnext-sdk",
  "tempfile",
  "toml",
  "wait-timeout",
+]
+
+[[package]]
+name = "tdnext-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

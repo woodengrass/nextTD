@@ -276,10 +276,10 @@ pub fn paint_modal(f: &mut Frame, dialog: &Dialog) {
             cell.bg = Color::White;
         }
     }
-    if !matches!(dialog, Dialog::Help) {
+    if !matches!(dialog, Dialog::Help | Dialog::OpenWith { .. }) {
         let focus = match dialog {
             Dialog::Name { button, .. } | Dialog::Delete { button, .. } => *button,
-            Dialog::Help => 0,
+            Dialog::Help | Dialog::OpenWith { .. } => 0,
         };
         let cancel_focus = matches!(dialog, Dialog::Delete { .. }) && focus == 0
             || matches!(dialog, Dialog::Name { .. }) && focus == 1;

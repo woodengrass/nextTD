@@ -50,11 +50,36 @@ pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -
     use std::os::unix::fs::PermissionsExt as _;
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in("/tmp")
         .context("creating the session config directory")?;
     let config_path = temp.path().join("desktop.json");
     std::fs::write(&config_path, serde_json::to_string_pretty(&config)?)
         .with_context(|| format!("writing {}", config_path.display()))?;
+    let mut participants = Vec::new();
+    for manifest in manager
+        .manifests
+        .values()
+        .filter(|m| state.enabled.contains(&m.id))
+    {
+        let Some(ipc) = &manifest.ipc else { continue };
+        let mut companion = ipc.companion.clone();
+        if let Some(program) = companion.first_mut() {
+            if program == "tdnext" {
+                *program = tdnext_exe.to_owned();
+            } else if !program.contains('/')
+                && let Some(path) = manager.executable(program)
+            {
+                *program = path.display().to_string();
+            }
+        }
+        participants.push(serde_json::json!({"id":manifest.id,"launcher":tdnext_exe,"companion":(!companion.is_empty()).then_some(companion),"permissions":ipc}));
+    }
+    let mut extra = Vec::new();
+    if !participants.is_empty() {
+        let path = temp.path().join("services.json");
+        std::fs::write(&path, serde_json::to_vec(&participants)?)?;
+        extra.push(("TDNEXT_SERVICE_CONFIG".into(), path.into_os_string()));
+    }
     let protected: Vec<String> = session.protected.into_iter().collect();
     launch(
         &Launch {
@@ -65,7 +90,7 @@ pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -
             host_id: session.host_id,
             protected,
             root: manager.root.clone(),
-            extra: Vec::new(),
+            extra,
         },
         release_tag,
     )

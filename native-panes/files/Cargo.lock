@@ -895,10 +895,19 @@ dependencies = [
  "shlex 1.3.0",
  "signal-hook",
  "tdnext-darwin-acl",
+ "tdnext-sdk",
  "tempfile",
  "unicase",
  "unicode-general-category",
  "unicode-width",
+]
+
+[[package]]
+name = "tdnext-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

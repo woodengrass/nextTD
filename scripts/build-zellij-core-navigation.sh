@@ -198,6 +198,8 @@ git -C "${ZELLIJ_SRC}" archive "${PINNED_HEAD}" | tar -x -C "${WORK_DIR}"
 (cd "${WORK_DIR}" && git apply --check "${PTY_RENDER_PATCH_FILE}" && git apply "${PTY_RENDER_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${HIDDEN_OUTPUT_PATCH_FILE}" && git apply "${HIDDEN_OUTPUT_PATCH_FILE}")
 (cd "${WORK_DIR}" && git apply --check "${EXIT_DELIVERY_PATCH_FILE}" && git apply "${EXIT_DELIVERY_PATCH_FILE}")
+(cd "${WORK_DIR}" && git apply "${PROJECT_ROOT}/patches/zellij-0.45.1-services.patch")
+cp -R "${PROJECT_ROOT}/patches/services" "${WORK_DIR}/zellij-server/src/services"
 
 if [ "${DIST_TARGET}" = aarch64-apple-darwin ]; then
   # Upstream pins Linux/wasm targets even when building natively on macOS.

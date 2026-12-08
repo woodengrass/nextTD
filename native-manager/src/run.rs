@@ -205,7 +205,7 @@ fn enabled_view_ids(
         .collect()
 }
 
-pub fn run_view(manager: &Manager, id: &str) -> Result<()> {
+pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()> {
     let state = manager.state()?;
     let manifest = manager.manifests.get(id);
     let Some(manifest) = manifest else {
@@ -233,7 +233,9 @@ pub fn run_view(manager: &Manager, id: &str) -> Result<()> {
         &|name| manager.executable(name),
         shell_env.as_deref(),
     )?;
-    let directory = std::env::var_os("TDNEXT_DIRECTORY");
+    let directory = cwd
+        .map(PathBuf::into_os_string)
+        .or_else(|| std::env::var_os("TDNEXT_DIRECTORY"));
     let spawn = spawn_for(&manager.root, &spec, directory.as_deref())?;
     let mut command = Command::new(&resolved.program);
     command.args(&resolved.args);
