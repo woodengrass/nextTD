@@ -79,14 +79,14 @@ impl<T: DeserializeOwned> Event<T> {
     }
 }
 pub struct Client {
-    reader: UnixStream,
+    reader: Option<UnixStream>,
     writer: Writer,
     sequence: u64,
     queued: VecDeque<Message>,
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = self.reader.shutdown(Shutdown::Both);
+        self.close();
     }
 }
 impl Client {
@@ -119,10 +119,16 @@ impl Client {
         }
         Ok(Self {
             writer: Arc::new(Mutex::new(reader.try_clone()?)),
-            reader,
+            reader: Some(reader),
             sequence: 0,
             queued: VecDeque::new(),
         })
+    }
+    fn close(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.shutdown(Shutdown::Both);
+        }
+        self.queued.clear();
     }
     fn message(frame: Frame) -> io::Result<Message> {
         match frame {
@@ -139,19 +145,19 @@ impl Client {
             .inspect_err(|_| {
                 // Without the reply, the server may have applied a request
                 // whose registration the client will never own.
-                let _ = self.reader.shutdown(Shutdown::Both);
-                self.queued.clear();
+                self.close();
             })?
             .map_err(io::Error::other)
     }
     fn receive_reply(&mut self, id: u64) -> io::Result<Result<Value, String>> {
+        let reader = self.reader.as_mut().ok_or(io::ErrorKind::NotConnected)?;
         let deadline = Instant::now() + WAIT;
         loop {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "service timed out"))?;
-            self.reader.set_read_timeout(Some(remaining))?;
-            match wire::read(&mut self.reader)? {
+            reader.set_read_timeout(Some(remaining))?;
+            match wire::read(reader)? {
                 Frame::Reply { id: reply, result } if reply == id => {
                     return Ok(result);
                 }
@@ -214,8 +220,9 @@ impl Client {
         if let Some(message) = self.queued.pop_front() {
             return Ok(message);
         }
-        self.reader.set_read_timeout(None)?;
-        Self::message(wire::read(&mut self.reader)?)
+        let reader = self.reader.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+        reader.set_read_timeout(None)?;
+        Self::message(wire::read(reader)?)
     }
     pub fn reply<T: Serialize>(&self, id: u64, result: Result<T, String>) -> io::Result<()> {
         send(
@@ -244,7 +251,7 @@ mod tests {
             .unwrap();
         let mut client = Client {
             writer: Arc::new(Mutex::new(reader.try_clone().unwrap())),
-            reader,
+            reader: Some(reader),
             sequence: 0,
             queued: VecDeque::new(),
         };
@@ -285,5 +292,9 @@ mod tests {
             matches!(host.join().unwrap(), Ok(0)),
             "provide failed with plugin inbox full but left the connection open"
         );
+        let Err(error) = client.next_message() else {
+            panic!("a failed connection cannot deliver any more messages");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
     }
 }
