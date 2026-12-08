@@ -117,6 +117,33 @@ def desktop(
         terminate_tagged(tag)
 
 
+def wait_for_shutdown(setup: tuple[dict[str, str], str], tag: str, *companions: bytes) -> None:
+    env, core = setup
+    wait_for(lambda: subprocess.run(
+        [core, "list-sessions", "--no-formatting"], env=env, capture_output=True, text=True, timeout=5,
+    ).returncode != 0)
+
+    def survivors() -> list[int]:
+        return [pid for pid, _, command in tagged_processes(tag) if any(name in command for name in companions)]
+
+    try:
+        wait_for(lambda: not survivors(), timeout=3)
+    except AssertionError as exc:
+        raise AssertionError(f"Ctrl+Q left companion processes alive: {survivors()}") from exc
+
+
+def test_quit_reaps_a_companion_that_never_connects(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {"idle-probe": ("publisher", f'publishes = ["{TOPIC}"]')}
+    with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, _):
+        wait_for((tmp_path / "idle-probe").exists)
+        assert any(b"publisher" in command for _, _, command in tagged_processes(tag))
+        wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag).stdout)
+        tmux("send-keys", "-t", tag, "C-q")
+        wait_for_shutdown(native_env_without_btop, tag, b"publisher")
+
+
 def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
     tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
 ) -> None:
@@ -191,18 +218,7 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         assert any(b"Hold Probe" in command for _, _, command in tagged_processes(tag))
 
         key("C-q")
-        env, core = native_env_without_btop
-        wait_for(lambda: subprocess.run(
-            [core, "list-sessions", "--no-formatting"], env=env, capture_output=True, text=True, timeout=5,
-        ).returncode != 0)
-        try:
-            wait_for(lambda: not [
-                pid for pid, _, command in tagged_processes(tag)
-                if b"Hold Probe" in command or b"shell-provider" in command
-            ], timeout=3)
-        except AssertionError as exc:
-            survivors = [pid for pid, _, command in tagged_processes(tag) if b"Hold Probe" in command]
-            raise AssertionError(f"Ctrl+Q left companion processes alive: {survivors}") from exc
+        wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe", b"Exit Probe", b"shell-provider")
 
 
 def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
