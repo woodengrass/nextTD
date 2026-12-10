@@ -53,6 +53,12 @@ set **Left Option key** to **Esc+** under **Profiles → Keys**.
 The optional Monitor view needs `btop`. If you choose Codicons in Settings,
 select a compatible Nerd Font in your terminal; text icons need no special font.
 
+To use your own [OpenCode CLI](https://opencode.ai) from Files, put `opencode`
+on your `PATH`, run `tdnext enable opencode`, and restart the desktop. Press
+`o` on a directory to start OpenCode there, or on a file to explain it or edit
+it with a one-line instruction. Each action opens a new interactive pane.
+`tdnext disable opencode` turns the integration off.
+
 ## Settings and uninstall
 
 Settings are stored in `~/.local/share/tdnext` by default, or in

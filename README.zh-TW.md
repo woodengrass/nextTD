@@ -44,6 +44,11 @@ iTerm2 在 **Profiles → Keys** 中將 **Left Option key** 設為 **Esc+**。
 選用的 Monitor 檢視需要 `btop`。如果在 Settings 選用 Codicons，請在終端機選用相容的 Nerd Font；
 文字圖示不需要特殊字型。
 
+若要在 Files 使用自行安裝的 [OpenCode CLI](https://opencode.ai)，請確認 `opencode`
+在 `PATH` 中，執行 `tdnext enable opencode`，然後重新啟動桌面。在目錄上按 `o`
+即可在該目錄啟動 OpenCode；在檔案上按 `o` 可選擇解說，或輸入一行指示編輯檔案。
+每個動作都會開啟新的互動窗格。執行 `tdnext disable opencode` 即可停用。
+
 ## 設定與移除
 
 設定預設儲存在 `~/.local/share/tdnext`。若 `XDG_DATA_HOME` 設為絕對路徑，則儲存在

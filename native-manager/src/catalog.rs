@@ -474,7 +474,7 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
     })
 }
 
-/// Compiled-in native manifests for the six real plugin ids.
+/// Compiled-in native manifests for the bundled plugins.
 ///
 /// They travel the same strict [`validate`] path as custom manifests, so any
 /// drift from the contract fails loudly instead of shipping a broken builtin.
@@ -503,6 +503,16 @@ view_interfaces = ["tdnext.terminal-view.v1"]
 command = "tdnext-files"
 icon = "▤"
 icon_key = "files"
+"#,
+        r#"
+id = "opencode"
+manifest_version = 2
+api_version = 1
+name = "OpenCode"
+version = "0.1.0"
+description = "Start OpenCode from Files to explain or edit a file"
+capabilities = ["desktop.service"]
+ipc = { provides = ["tdnext.open-with.v1", "tdnext.explain-file.v1", "tdnext.edit-file.v1"], companion = ["tdnext", "opencode-provider"] }
 "#,
         r#"
 id = "shell"

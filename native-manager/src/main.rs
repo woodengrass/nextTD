@@ -11,6 +11,7 @@ mod desktop;
 mod icons;
 mod launch;
 mod local_env;
+mod opencode;
 mod ops;
 mod release;
 mod run;
@@ -50,28 +51,12 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
             if !directory.is_dir() {
                 return Err(std::io::Error::other("directory no longer exists"));
             }
-            let core = std::env::var_os("TDNEXT_ZELLIJ")
-                .ok_or_else(|| std::io::Error::other("no desktop core"))?;
-            let output = std::process::Command::new(core)
-                .args([
-                    "action",
-                    "new-pane",
-                    "--floating",
-                    "--close-on-exit",
-                    "--cwd",
-                ])
-                .arg(directory)
-                .arg("--")
-                .arg(&executable)
-                .arg("shell-here")
-                .output()?;
-            if !output.status.success() {
-                return Err(std::io::Error::other(
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                ));
-            }
-            Ok(())
+            tdnext_sdk::open_with::new_pane(directory, &executable, &["shell-here"])
         })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if rest.is_empty() && command == "opencode-provider" {
+        opencode::serve()?;
         return Ok(ExitCode::SUCCESS);
     }
     if rest.is_empty() && command == "shell-here" {
