@@ -250,6 +250,12 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         assert call_path("hold-probe") == os.fsencode(chosen.resolve())
         assert any(b"Hold Probe" in command for _, _, command in tagged_processes(tag))
 
+        # This provider never replies. One keypress must be enough to reopen
+        # the menu even if Files is still waiting for the previous invocation.
+        key("o")
+        visible("Open directory with", "Looking for handlers")
+        visible("Open directory with", "Hold Probe", "Shell", "Open with: timeout")
+
         key("C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe", b"Exit Probe", b"shell-provider")
 
