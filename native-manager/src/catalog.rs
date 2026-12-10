@@ -493,7 +493,7 @@ host_interfaces = ["tdnext.terminal-view.v1"]
         r#"
 id = "files"
 manifest_version = 2
-ipc = { optional = ["tdnext.open-with.v1"] }
+ipc = { optional = ["tdnext.open-with.v1", "tdnext.explain-file.v1", "tdnext.edit-file.v1"] }
 api_version = 1
 name = "Files"
 version = "0.1.0"

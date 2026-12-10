@@ -24,7 +24,8 @@ pub enum Dialog {
     Help,
     OpenWith {
         path: std::path::PathBuf,
-        handlers: Vec<tdnext_sdk::Handler>,
+        directory: bool,
+        handlers: Vec<crate::open_with::Choice>,
         selected: usize,
     },
     Name {
@@ -269,12 +270,19 @@ fn modal(f: &mut Frame, d: &Dialog) {
     let (body, input, cancel, submit) = dialogs(f.area(), d);
     match d {
         Dialog::OpenWith {
-            handlers, selected, ..
+            directory,
+            handlers,
+            selected,
+            ..
         } => {
             text(
                 f,
                 line(body, 0),
-                "Open directory with   ↑/↓ select   Enter open",
+                if *directory {
+                    "Open directory with   ↑/↓ select   Enter open"
+                } else {
+                    "File actions   ↑/↓ select   Enter open"
+                },
                 style().bold(),
             );
             let visible = usize::from(body.height.saturating_sub(2));
@@ -282,12 +290,12 @@ fn modal(f: &mut Frame, d: &Dialog) {
             if handlers.is_empty() {
                 text(f, line(body, 2), "Looking for handlers…", style());
             }
-            for (index, handler) in handlers.iter().enumerate().skip(top).take(visible) {
+            for (index, choice) in handlers.iter().enumerate().skip(top).take(visible) {
                 let marker = if index == *selected { "> " } else { "  " };
                 text(
                     f,
                     line(body, 2 + (index - top) as u16),
-                    &format!("{marker}{}", handler.label),
+                    &format!("{marker}{}", choice.handler.label),
                     style(),
                 );
             }

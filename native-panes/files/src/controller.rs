@@ -30,6 +30,7 @@ enum Name {
     /// unchanged non-UTF8 name (shown lossy) is recognised as untouched.
     Rename(PathBuf, String),
     Go(String),
+    Instruction(PathBuf, crate::open_with::Choice),
 }
 enum Reply {
     List(Listing, Option<PathBuf>),
@@ -271,7 +272,7 @@ impl Controller {
         }
     }
     fn poll_services(&mut self) {
-        use crate::open_with::Reply;
+        use crate::open_with::{Action, Reply};
         if !self.service_busy {
             return;
         }
@@ -287,32 +288,53 @@ impl Controller {
         };
         self.service_busy = false;
         self.redraw = true;
-        match result {
-            Ok(Reply::Handlers(list)) => {
-                if let Some(Dialog::OpenWith { handlers, .. }) = &mut self.ui.dialog {
-                    if list.is_empty() {
-                        self.ui.dialog = None;
-                        self.notify("No directory handler available.", Severity::Warning);
-                    } else {
-                        *handlers = list;
+        let result = match result {
+            Ok(Reply::Handlers(listed_directory, result)) => {
+                if let Some(Dialog::OpenWith {
+                    directory,
+                    handlers,
+                    ..
+                }) = &mut self.ui.dialog
+                {
+                    if *directory != listed_directory {
+                        let directory = *directory;
+                        self.service_request(Action::List(directory));
+                        return;
+                    }
+                    if let Ok(list) = result {
+                        if list.is_empty() {
+                            let message = if *directory {
+                                "No directory handler available."
+                            } else {
+                                "Select a directory to open with."
+                            };
+                            self.ui.dialog = None;
+                            self.notify(message, Severity::Warning);
+                        } else {
+                            *handlers = list;
+                        }
+                        return;
                     }
                 }
+                result.map(|_| ())
             }
             Ok(Reply::OpenFinished(outcome)) => {
                 if let Err(error) = outcome {
                     self.notify(format!("Open with: {error}"), Severity::Error);
                 }
                 // The menu may have been opened again while the handler ran.
-                if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
-                    self.service_request(crate::open_with::Action::List);
+                if let Some(Dialog::OpenWith { directory, .. }) = self.ui.dialog {
+                    self.service_request(Action::List(directory));
                 }
+                Ok(())
             }
-            Err(error) => {
-                if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
-                    self.ui.dialog = None;
-                }
-                self.notify(format!("Open with: {error}"), Severity::Error);
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
+                self.ui.dialog = None;
             }
+            self.notify(format!("Open with: {error}"), Severity::Error);
         }
     }
     fn poll_at(&mut self, now: Instant) {
@@ -866,11 +888,20 @@ impl Controller {
     }
     fn submit(&mut self, s: String) {
         let kind = self.name.take();
-        if !matches!(kind, Some(Name::Go(_)) | None) && self.mutation_busy() {
+        if !matches!(kind, Some(Name::Go(_) | Name::Instruction(..)) | None) && self.mutation_busy()
+        {
             return;
         }
         let result = match kind {
             None => return,
+            Some(Name::Instruction(path, choice)) => {
+                if s.trim().is_empty() {
+                    self.notify("Enter an edit instruction.", Severity::Warning);
+                } else {
+                    self.service_request(crate::open_with::Action::Open(path, choice, Some(s)));
+                }
+                return;
+            }
             Some(Name::Folder) => {
                 actions::create(self.working_directory(), data::edited_name(&s), true)
             }
@@ -941,9 +972,18 @@ impl Controller {
                 path,
                 handlers,
                 selected,
+                ..
             }) => {
-                if let Some(handler) = handlers.get(selected) {
-                    self.service_request(crate::open_with::Action::Open(path, handler.instance));
+                if let Some(choice) = handlers.into_iter().nth(selected) {
+                    if choice.kind == tdnext_sdk::open_with::Action::Edit {
+                        self.name(
+                            Name::Instruction(path, choice),
+                            "Edit instruction",
+                            String::new(),
+                        );
+                    } else {
+                        self.service_request(crate::open_with::Action::Open(path, choice, None));
+                    }
                 }
             }
             Some(Dialog::Name { value, .. }) => self.submit(value),
@@ -981,7 +1021,11 @@ impl Controller {
                 .char_indices()
                 .nth(*cursor)
                 .map_or(value.len(), |(i, _)| i);
-            let escaped = data::single_line(s);
+            let escaped = if matches!(self.name, Some(Name::Instruction(..))) {
+                data::message(s)
+            } else {
+                data::single_line(s)
+            };
             value.insert_str(idx, &escaped);
             *cursor += escaped.chars().count()
         }
@@ -1217,14 +1261,18 @@ impl Controller {
                         K::Char('?') => self.ui.dialog = Some(Dialog::Help),
                         K::Char('o') => {
                             if let Some(path) = self.target() {
-                                if path.is_dir() {
+                                let directory = path.is_dir();
+                                if directory || path.is_file() {
                                     self.ui.dialog = Some(Dialog::OpenWith {
                                         path,
+                                        directory,
                                         handlers: Vec::new(),
                                         selected: 0,
                                     });
                                     if !self.service_busy {
-                                        self.service_request(crate::open_with::Action::List);
+                                        self.service_request(crate::open_with::Action::List(
+                                            directory,
+                                        ));
                                     }
                                 } else {
                                     self.notify(
