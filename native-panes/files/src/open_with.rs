@@ -14,7 +14,7 @@ pub enum Action {
 }
 pub enum Reply {
     Handlers(Vec<Handler>),
-    Opened,
+    OpenFinished(io::Result<()>),
 }
 pub struct Channel {
     pub requests: SyncSender<Action>,
@@ -35,9 +35,11 @@ impl Channel {
                     Err(error) => Err(io::Error::other(error.to_string())),
                     Ok(client) => match request {
                         Action::List => client.handlers(KEY).map(Reply::Handlers),
-                        Action::Open(path, instance) => client
-                            .call::<_, ()>(KEY, instance, Directory::new(&path))
-                            .map(|()| Reply::Opened),
+                        Action::Open(path, instance) => Ok(Reply::OpenFinished(client.call(
+                            KEY,
+                            instance,
+                            Directory::new(&path),
+                        ))),
                     },
                 };
                 if output.send(reply).is_err() {
