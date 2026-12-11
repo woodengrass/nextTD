@@ -298,7 +298,15 @@ impl Controller {
                     }
                 }
             }
-            Ok(Reply::Opened) => (),
+            Ok(Reply::OpenFinished(outcome)) => {
+                if let Err(error) = outcome {
+                    self.notify(format!("Open with: {error}"), Severity::Error);
+                }
+                // The menu may have been opened again while the handler ran.
+                if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
+                    self.service_request(crate::open_with::Action::List);
+                }
+            }
             Err(error) => {
                 if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
                     self.ui.dialog = None;
@@ -1207,7 +1215,7 @@ impl Controller {
                             return self.enter();
                         }
                         K::Char('?') => self.ui.dialog = Some(Dialog::Help),
-                        K::Char('o') if !self.service_busy => {
+                        K::Char('o') => {
                             if let Some(path) = self.target() {
                                 if path.is_dir() {
                                     self.ui.dialog = Some(Dialog::OpenWith {
@@ -1215,7 +1223,9 @@ impl Controller {
                                         handlers: Vec::new(),
                                         selected: 0,
                                     });
-                                    self.service_request(crate::open_with::Action::List);
+                                    if !self.service_busy {
+                                        self.service_request(crate::open_with::Action::List);
+                                    }
                                 } else {
                                     self.notify(
                                         "Select a directory to open with.",
