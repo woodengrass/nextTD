@@ -67,7 +67,7 @@ def run_companion(mode: str, marker: Path) -> None:
 @contextmanager
 def desktop(
     tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
-    *, enable_shell: bool = False,
+    *, enable_shell: bool = False, enable_agent: bool = False,
 ):
     base, core = setup
     bundle = tmp_path / "bin"
@@ -85,6 +85,8 @@ def desktop(
     env = {**base, "HOME": str(home), "SHELL": "/bin/sh", "ENV": str(startup)}
     state = Path(env["TDNEXT_STATE_DIR"])
     ids = ["desktop", "files"]
+    if enable_agent:
+        ids.append("opencode")
     if enable_shell:
         ids.append("shell")
     for plugin_id, (label, permission) in companions.items():
@@ -102,6 +104,8 @@ def desktop(
     work.mkdir()
     chosen = work / "chosen directory"
     chosen.mkdir()
+    if enable_agent:
+        (chosen / "two words.txt").write_text("Hello\n")
     tag = f"services-{Path(env['ZELLIJ_SOCKET_DIR']).name}"
 
     def tmux(*args: str, check: bool = True):
@@ -258,6 +262,70 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
 
         key("C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe", b"Exit Probe", b"shell-provider")
+
+
+def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    env, _ = native_env_without_btop
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    fake = programs / "opencode"
+    record = tmp_path / "invocation.json"
+    fake.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"with open({str(record)!r}, 'w') as file: json.dump([os.getcwd(), sys.argv[1:]], file)\n"
+        "input('OpenCode test pane: ')\n"
+    )
+    fake.chmod(0o755)
+    env["PATH"] = os.pathsep.join([str(programs), *(
+        part for part in env["PATH"].split(os.pathsep) if not (Path(part) / "opencode").exists()
+    )])
+    with desktop(tmp_path, native_env_without_btop, {}, enable_agent=True) as (tmux, tag, directory):
+        def key(value: str) -> None:
+            tmux("send-keys", "-t", tag, value)
+
+        def screen() -> str:
+            return tmux("capture-pane", "-p", "-t", tag).stdout
+
+        def visible(text: str) -> None:
+            try:
+                wait_for(lambda: text in screen())
+            except AssertionError as exc:
+                raise AssertionError(f"Expected {text!r}:\n{screen()}") from exc
+
+        def launched(prompt: str | None) -> None:
+            visible("OpenCode test pane:")
+            assert json.loads(record.read_text()) == [str(directory), [] if prompt is None else ["--prompt", prompt]]
+            key("Enter")
+            wait_for(lambda: "OpenCode test pane:" not in screen())
+
+        visible("chosen directory/")
+        key("o")
+        visible("> OpenCode")
+        key("Enter")
+        launched(None)
+        key("Enter")
+        visible("two words.txt")
+        key("o")
+        visible("> Explain with OpenCode")
+        visible("Edit with OpenCode")
+        key("Enter")
+        launched('Explain the file "two words.txt".')
+        key("o")
+        visible("> Explain with OpenCode")
+        key("Down")
+        key("Enter")
+        visible("Edit instruction")
+        instruction = "Replace hello with $world; keep spacing."
+        tmux("send-keys", "-t", tag, "-l", instruction)
+        key("Enter")
+        launched(f'Edit the file "two words.txt": {instruction}')
+        fake.unlink()
+        key("o")
+        visible("> Explain with OpenCode")
+        key("Enter")
+        visible("opencode not found on PATH")
 
 
 def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(

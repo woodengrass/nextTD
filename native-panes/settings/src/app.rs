@@ -188,6 +188,8 @@ impl App {
         self.catalog_error = match manager.and_then(|manager| {
             let state = manager.state()?;
             let mut ids: BTreeSet<_> = manager.manifests.keys().cloned().collect();
+            // The bundled OpenCode integration is opted into with `tdnext install opencode`.
+            ids.remove("opencode");
             ids.extend(state.installed.iter().cloned());
             ids.extend(manager.errors.keys().cloned());
             Ok(ids
