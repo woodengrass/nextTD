@@ -1,4 +1,5 @@
-use super::wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY, ServiceChange};
+use super::wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY};
+use crossbeam::channel::Sender;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -7,7 +8,7 @@ use std::{
     io,
     net::Shutdown,
     os::unix::net::UnixStream,
-    sync::{Arc, mpsc::SyncSender},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -24,16 +25,36 @@ pub struct Permissions {
 pub struct Peer {
     pub plugin: Option<String>,
     pub socket: UnixStream,
-    pub out: SyncSender<Arc<EncodedFrame>>,
+    pub out: Sender<Delivery>,
+    pub changed: Sender<()>,
     pub permissions: Permissions,
     pub ready: bool,
     pub services: BTreeMap<String, String>,
     pub subscriptions: BTreeSet<String>,
 }
 impl Peer {
-    fn send(&self, frame: Arc<EncodedFrame>) {
-        if self.out.try_send(frame).is_err() {
+    fn send(&self, delivery: Delivery) {
+        if self.out.try_send(delivery).is_err() {
             let _ = self.socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+pub enum Delivery {
+    Frame(Arc<EncodedFrame>),
+    Replies(Vec<EncodedFrame>),
+}
+
+impl Delivery {
+    pub fn write_to(self, writer: &mut UnixStream) -> io::Result<()> {
+        match self {
+            Self::Frame(frame) => frame.write_to(writer),
+            Self::Replies(replies) => {
+                for reply in replies {
+                    reply.write_to(writer)?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -79,19 +100,18 @@ impl Registry {
             .values()
             .filter(|peer| peer.ready && peer.subscriptions.contains(key))
         {
-            peer.send(encoded.clone());
+            peer.send(Delivery::Frame(encoded.clone()));
         }
         Ok(())
     }
-    fn changed(&self, instance: u64, key: String, available: bool) {
-        let _ = self.emit(
-            SERVICES_CHANGED_KEY,
-            serde_json::json!(ServiceChange {
-                instance,
-                key,
-                available
-            }),
-        );
+    fn changed(&self) {
+        for peer in self
+            .peers
+            .values()
+            .filter(|peer| peer.ready && peer.subscriptions.contains(SERVICES_CHANGED_KEY))
+        {
+            let _ = peer.changed.try_send(());
+        }
     }
     pub fn sequence(&mut self) -> u64 {
         self.next += 1;
@@ -106,7 +126,7 @@ impl Registry {
                 })
                 .expect("small error reply fits in a frame")
             });
-            peer.send(Arc::new(frame));
+            peer.send(Delivery::Frame(Arc::new(frame)));
         }
     }
     fn cancel(&mut self, reason: &str, condition: impl Fn(&Pending) -> bool) {
@@ -116,14 +136,28 @@ impl Registry {
             .filter(|(_, call)| condition(call))
             .map(|(id, _)| *id)
             .collect();
+        let mut replies = BTreeMap::<_, Vec<_>>::new();
         for id in ids {
-            if let Some(call) = self.calls.remove(&id) {
-                self.answer(call.caller, call.request, Err(reason.into()));
+            let call = self.calls.remove(&id).unwrap();
+            if self.peers.contains_key(&call.caller) {
+                let reply = EncodedFrame::new(&Frame::Reply {
+                    id: call.request,
+                    result: Err(reason.into()),
+                })
+                .expect("small error reply fits in a frame");
+                replies.entry(call.caller).or_default().push(reply);
             }
+        }
+        for (caller, replies) in replies {
+            self.peers[&caller].send(Delivery::Replies(replies));
         }
     }
     pub fn disconnect(&mut self, id: u64, mut log: Option<&mut String>) {
-        if let Some(peer) = self.peers.remove(&id) {
+        let peer = self.peers.remove(&id);
+        self.calls.retain(|_, call| call.caller != id);
+        self.cancel("provider_gone", |call| call.provider == id);
+        if let Some(peer) = peer {
+            let changed = peer.ready && !peer.services.is_empty();
             for (key, label) in peer.services {
                 record_service(
                     log.as_deref_mut(),
@@ -132,13 +166,11 @@ impl Registry {
                     &key,
                     &label,
                 );
-                if peer.ready {
-                    self.changed(id, key, false);
-                }
+            }
+            if changed {
+                self.changed();
             }
         }
-        self.calls.retain(|_, call| call.caller != id);
-        self.cancel("provider_gone", |call| call.provider == id);
     }
     pub fn expire(&mut self) {
         let now = Instant::now();
@@ -162,9 +194,9 @@ impl Registry {
                     return Err("already registered".into());
                 }
                 record_service(log, "registered", peer.plugin.as_deref(), &key, &label);
-                peer.services.insert(key.clone(), label);
+                peer.services.insert(key, label);
                 if peer.ready {
-                    self.changed(caller, key, true);
+                    self.changed();
                 }
             }
             Operation::Subscribe { key } if peer.permissions.subscribes.contains(&key) => {
@@ -175,9 +207,8 @@ impl Registry {
             Operation::Ready => {
                 if !peer.ready {
                     peer.ready = true;
-                    let keys: Vec<_> = peer.services.keys().cloned().collect();
-                    for key in keys {
-                        self.changed(caller, key, true);
+                    if !peer.services.is_empty() {
+                        self.changed();
                     }
                 }
             }
@@ -205,6 +236,9 @@ impl Registry {
             } if peer.permissions.optional.contains(&key)
                 || peer.permissions.requires.contains(&key) =>
             {
+                if caller == instance {
+                    return Err("self_call".into());
+                }
                 if self.calls.len() >= 128 {
                     return Err("busy".into());
                 }
@@ -220,7 +254,7 @@ impl Registry {
                     value,
                 })
                 .map_err(|_| "frame_too_large")?;
-                provider.send(Arc::new(invoke));
+                provider.send(Delivery::Frame(Arc::new(invoke)));
                 self.calls.insert(
                     route,
                     Pending {
@@ -263,13 +297,15 @@ impl Registry {
                 if subscription {
                     p.subscriptions.remove(&key);
                 } else {
-                    if let Some(label) = p.services.remove(&key) {
-                        record_service(log, "revoked", p.plugin.as_deref(), &key, &label);
-                        if p.ready {
-                            self.changed(who, key.clone(), false);
-                        }
+                    let removed = p.services.remove(&key);
+                    if let Some(label) = &removed {
+                        record_service(log, "revoked", p.plugin.as_deref(), &key, label);
                     }
+                    let changed = p.ready && removed.is_some();
                     self.cancel("provider_gone", |p| p.provider == who && p.key == key);
+                    if changed {
+                        self.changed();
+                    }
                 }
             }
             _ => return false,

@@ -23,7 +23,26 @@ index 8b2069c..b786515 100644
  };
  use zellij_utils::envs;
  use zellij_utils::pane_size::Size;
-@@ -1061,7 +1062,7 @@ fn run_server(
+@@ -739,13 +740,10 @@ impl SessionState {
+     pub fn active_clients_are_connected(&self) -> bool {
+         let ids_of_pipe_clients: HashSet<ClientId> = self.pipes.values().copied().collect();
+-        let mut active_clients_connected = false;
+-        for client_id in self.clients.keys() {
+-            if ids_of_pipe_clients.contains(client_id) {
+-                continue;
+-            }
+-            active_clients_connected = true;
+-        }
+-        active_clients_connected
++        // Only attached terminals have client data. A connected CLI action
++        // must not keep the session alive after the last terminal quits.
++        self.clients.iter().any(|(client_id, data)| {
++            data.is_some() && !ids_of_pipe_clients.contains(client_id)
++        })
+     }
+     pub fn convert_client_to_watcher(&mut self, client_id: ClientId, is_web_client: bool) {
+         self.clients.remove(&client_id);
+@@ -1061,7 +1059,7 @@ fn run_server(
              }
          });
 
@@ -32,7 +51,7 @@ index 8b2069c..b786515 100644
          let (instruction, mut err_ctx) = server_receiver.recv().unwrap();
          err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
          match instruction {
-@@ -1411,12 +1412,7 @@ fn run_server(
+@@ -1411,12 +1409,7 @@ fn run_server(
                  }
              },
              ServerInstruction::ClientExit(client_id, completion_tx) => {
@@ -46,11 +65,20 @@ index 8b2069c..b786515 100644
 
                  // Check if this is a watcher
                  let is_watcher = session_state.read().unwrap().is_watcher(&client_id);
-@@ -1471,16 +1467,13 @@ fn run_server(
+@@ -1466,22 +1459,21 @@ fn run_server(
+                             .copied()
+                             .collect();
+-                        // these are just the pipes
++                        let mut exit_deliveries: Vec<_> = exit_delivery.into_iter().collect();
++                        // Only pipes and command-only connections remain.
+                         for client_id in client_ids_to_cleanup {
++                            exit_deliveries
++                                .extend(os_input.queue_client_exit(client_id, ExitReason::Normal));
+                             remove_client!(client_id, os_input, session_state, session_data);
+                         }
 
                          let watcher_client_ids: Vec<ClientId> =
                              session_state.read().unwrap().watcher_client_ids();
-+                        let mut exit_deliveries: Vec<_> = exit_delivery.into_iter().collect();
                          for watcher_id in watcher_client_ids {
 -                            let _ = os_input.send_to_client(
 -                                watcher_id,
@@ -67,7 +95,7 @@ index 8b2069c..b786515 100644
                      }
                  }
              },
-@@ -1534,16 +1527,13 @@ fn run_server(
+@@ -1534,16 +1526,13 @@ fn run_server(
              },
              ServerInstruction::KillSession => {
                  let client_ids = session_state.read().unwrap().client_ids();
@@ -88,7 +116,7 @@ index 8b2069c..b786515 100644
              },
              ServerInstruction::DisconnectAllClientsExcept(client_id) => {
                  let client_ids: Vec<ClientId> = session_state
-@@ -1621,13 +1611,10 @@ fn run_server(
+@@ -1621,13 +1610,10 @@ fn run_server(
                      }
                  } else {
                      // Session is exiting - disconnect all regular clients
@@ -105,7 +133,7 @@ index 8b2069c..b786515 100644
                          remove_client!(client_id, os_input, session_state, session_data);
                      }
 
-@@ -1640,29 +1627,23 @@ fn run_server(
+@@ -1640,29 +1626,23 @@ fn run_server(
                          .copied()
                          .collect();
                      for watcher_id in watcher_ids {
@@ -142,7 +170,7 @@ index 8b2069c..b786515 100644
              },
              ServerInstruction::ConnStatus(client_id) => {
                  let _ = os_input.send_to_client(client_id, ServerToClientMsg::Connected);
-@@ -2110,6 +2091,16 @@ fn run_server(
+@@ -2110,6 +2090,16 @@ fn run_server(
                  );
              },
          }

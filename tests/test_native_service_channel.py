@@ -274,16 +274,26 @@ def test_provider_disconnect_delivers_pending_reply_and_keeps_subscriber_connect
                 request(caller, incoming, "ready")
                 caller.sendall(encode({"type": "request", "id": 2, "op": "list", "key": keys[0]}))
                 handler, = receive(incoming)["result"]["Ok"]
-                caller.sendall(encode({
-                    "type": "request", "id": 3, "op": "call",
-                    "key": keys[0], "instance": handler["instance"], "value": None,
-                }))
-                assert receive(invocations)["type"] == "invoke"
-            frames = [receive(incoming), receive(incoming)]
-            assert {"type": "reply", "id": 3, "result": {"Err": "provider_gone"}} in frames, frames
+                pending = range(3, 23)
+                for call_id in pending:
+                    caller.sendall(encode({
+                        "type": "request", "id": call_id, "op": "call",
+                        "key": keys[0], "instance": handler["instance"], "value": None,
+                    }))
+                    assert receive(invocations)["type"] == "invoke"
+            frames = []
+            try:
+                for _ in range(len(pending) + 1):
+                    frames.append(receive(incoming))
+            except (AssertionError, OSError, json.JSONDecodeError) as exc:
+                raise AssertionError(f"caller disconnected during provider removal; received {frames!r}") from exc
+            replies = [frame for frame in frames if frame["type"] == "reply"]
+            assert replies == [
+                {"type": "reply", "id": call_id, "result": {"Err": "provider_gone"}} for call_id in pending
+            ], replies
             assert any(frame.get("key") == CHANGED for frame in frames), frames
-            caller.sendall(encode({"type": "request", "id": 4, "op": "list", "key": keys[0]}))
-            assert receive(incoming) == {"type": "reply", "id": 4, "result": {"Ok": []}}
+            caller.sendall(encode({"type": "request", "id": 23, "op": "list", "key": keys[0]}))
+            assert receive(incoming) == {"type": "reply", "id": 23, "result": {"Ok": []}}
 
 
 def test_synchronous_self_call_is_rejected_without_an_invocation(

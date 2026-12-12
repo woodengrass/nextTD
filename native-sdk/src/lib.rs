@@ -16,7 +16,7 @@ use std::{
 };
 pub use wire::{Handler, ServiceChange};
 pub const SERVICES_CHANGED: Event<ServiceChange> = Event::new(wire::SERVICES_CHANGED_KEY);
-use wire::{Frame, Operation};
+use wire::{DeadlineStream, Frame, Operation};
 const WAIT: Duration = Duration::from_secs(6);
 type Writer = Arc<Mutex<UnixStream>>;
 fn send(writer: &Writer, frame: Frame) -> io::Result<()> {
@@ -30,6 +30,7 @@ fn send(writer: &Writer, frame: Frame) -> io::Result<()> {
     }
     result
 }
+#[must_use = "dropping the registration revokes it"]
 pub struct Registration {
     writer: Writer,
     key: String,
@@ -97,11 +98,10 @@ impl Client {
         Self::connect_to(Path::new(&socket), token)
     }
     pub fn connect_to(path: &Path, token: String) -> io::Result<Self> {
-        let mut reader = UnixStream::connect(path)?;
-        reader.set_read_timeout(Some(WAIT))?;
-        reader.set_write_timeout(Some(WAIT))?;
+        let reader = UnixStream::connect(path)?;
+        let mut handshake = DeadlineStream(&reader, Instant::now() + WAIT);
         wire::write(
-            &mut reader,
+            &mut handshake,
             &Frame::Hello {
                 token,
                 major: wire::MAJOR,
@@ -109,7 +109,7 @@ impl Client {
                 max_minor: wire::MINOR,
             },
         )?;
-        match wire::read(&mut reader)? {
+        match wire::read(&mut handshake)? {
             Frame::Welcome {
                 major: wire::MAJOR,
                 minor: wire::MINOR,
@@ -117,6 +117,7 @@ impl Client {
             Frame::Reject { reason } => return Err(io::Error::other(reason)),
             _ => return Err(io::Error::other("invalid welcome")),
         }
+        reader.set_write_timeout(Some(WAIT))?;
         Ok(Self {
             writer: Arc::new(Mutex::new(reader.try_clone()?)),
             reader: Some(reader),
@@ -150,18 +151,19 @@ impl Client {
             .map_err(io::Error::other)
     }
     fn receive_reply(&mut self, id: u64) -> io::Result<Result<Value, String>> {
-        let reader = self.reader.as_mut().ok_or(io::ErrorKind::NotConnected)?;
-        let deadline = Instant::now() + WAIT;
+        let reader = self.reader.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let mut stream = DeadlineStream(reader, Instant::now() + WAIT);
         loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "service timed out"))?;
-            reader.set_read_timeout(Some(remaining))?;
-            match wire::read(reader)? {
+            match wire::read(&mut stream)? {
                 Frame::Reply { id: reply, result } if reply == id => {
                     return Ok(result);
                 }
                 Frame::Reply { .. } => continue,
+                Frame::Event { ref key, .. }
+                    if key == wire::SERVICES_CHANGED_KEY
+                        && self.queued.iter().any(|message| {
+                            matches!(message, Message::Event { key, .. } if key == wire::SERVICES_CHANGED_KEY)
+                        }) => continue,
                 frame if self.queued.len() < 64 => self.queued.push_back(Self::message(frame)?),
                 _ => return Err(io::Error::other("plugin inbox full")),
             }
