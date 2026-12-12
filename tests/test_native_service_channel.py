@@ -666,6 +666,7 @@ def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
         key("Down")
         visible("> 2 Explain")
         key("Escape")
+        wait_for(lambda: "File actions" not in screen())
         tmux("resize-window", "-t", tag, "-x", "140", "-y", "38")
         visible("two words.txt")
         choose(action="Explain opencode")
