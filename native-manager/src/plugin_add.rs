@@ -12,7 +12,10 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use crate::{Manager, Manifest, StateStore, catalog, is_executable_file, order_set, state_dir};
 
 /// Add a local directory or `.tar.gz` release to the current state directory.
-pub fn add_local_plugin(source: &Path) -> Result<String> {
+pub fn add_local_plugin(
+    source: &Path,
+    before_install: impl FnOnce(&Manifest) -> Result<()>,
+) -> Result<String> {
     let staged = tempfile::tempdir().context("creating plugin staging directory")?;
     let archive = stage_local(source, staged.path())
         .with_context(|| format!("staging {}", source.display()))?;
@@ -24,6 +27,7 @@ pub fn add_local_plugin(source: &Path) -> Result<String> {
         manifest.id
     );
     validate_package(&manifest, staged.path(), archive)?;
+    before_install(&manifest)?;
     install_staged(staged.path(), manifest)
 }
 

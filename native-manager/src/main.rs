@@ -13,6 +13,7 @@ mod launch;
 mod local_env;
 mod opencode;
 mod ops;
+mod plugin_source;
 mod release;
 mod run;
 mod session;
@@ -25,7 +26,7 @@ use tdnext_manager::{Action, Manager};
 const USAGE: &str = "usage: tdnext <command> [arguments]
 
 commands:
-  plugin add <path>
+  plugin add [--yes] <path-or-https-url>
   list
   install <id>
   enable <id>
@@ -87,8 +88,13 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
     }
     match (command, rest) {
         ("plugin", [verb, source]) if verb == "add" => {
-            let id = tdnext_manager::add_local_plugin(std::path::Path::new(source))?;
-            println!("Installed and enabled: {id}");
+            plugin_source::add(source, false)?;
+        }
+        ("plugin", [verb, flag, source]) if verb == "add" && flag == "--yes" => {
+            plugin_source::add(source, true)?;
+        }
+        ("plugin", [verb, source, flag]) if verb == "add" && flag == "--yes" => {
+            plugin_source::add(source, true)?;
         }
         ("version", []) => println!(
             "{}",
