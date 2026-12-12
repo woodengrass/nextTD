@@ -3,18 +3,25 @@ mod debug;
 mod registry;
 mod wire;
 use self::{
-    registry::{Peer, Permissions, Registry},
-    wire::Frame,
+    registry::{Delivery, Peer, Permissions, Registry},
+    wire::{DeadlineStream, Frame},
 };
+use crossbeam::channel::{bounded, select_biased};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     fs, io,
     net::Shutdown,
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +40,19 @@ struct Server {
     log: Option<fs::File>,
 }
 static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
+
+const HANDSHAKE_LIMIT: usize = 16;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
+
+struct HandshakeSlot(Arc<AtomicUsize>);
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Server {
     fn missing<'a>(&self, permissions: &'a Permissions) -> Vec<&'a str> {
         let registry = self.registry.lock().unwrap();
@@ -71,19 +91,24 @@ impl Server {
             debug::write(log, &message);
         }
     }
-    fn connect(&self, mut socket: UnixStream) -> io::Result<()> {
-        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    fn connect(
+        &self,
+        mut socket: UnixStream,
+        accepted: Instant,
+        slot: HandshakeSlot,
+    ) -> io::Result<()> {
+        let mut handshake = DeadlineStream(&socket, accepted + HELLO_TIMEOUT);
         let Ok(Frame::Hello {
             token,
             major,
             min_minor,
             max_minor,
-        }) = wire::read(&mut socket)
+        }) = wire::read(&mut handshake)
         else {
             self.rejected(None, "invalid or missing hello");
             return Err(io::Error::other("expected hello"));
         };
+        handshake.1 = accepted + HANDSHAKE_TIMEOUT;
         let permit = self.registry.lock().unwrap().tickets.remove(&token);
         let reason = if major != wire::MAJOR || !(min_minor..=max_minor).contains(&wire::MINOR) {
             Some("unsupported protocol version; server supports 1.0")
@@ -101,7 +126,7 @@ impl Server {
                 reason,
             );
             return wire::write(
-                &mut socket,
+                &mut handshake,
                 &Frame::Reject {
                     reason: reason.into(),
                 },
@@ -110,7 +135,9 @@ impl Server {
         let (plugin, permissions, _) = permit.unwrap();
         // A terminal participant can connect before its dependencies have
         // initialized. Only this connection waits, never the PTY launcher.
-        let deadline = Instant::now() + Duration::from_secs(4);
+        // Leave time to send a rejection within the overall handshake deadline.
+        let deadline =
+            (Instant::now() + Duration::from_secs(4)).min(handshake.1 - Duration::from_millis(100));
         while !permissions.requires.is_empty() {
             let missing = self.missing(&permissions);
             if missing.is_empty() {
@@ -119,24 +146,30 @@ impl Server {
             if Instant::now() >= deadline {
                 let reason = format!("required services unavailable: {}", missing.join(", "));
                 self.rejected(plugin.as_deref(), &reason);
-                return wire::write(&mut socket, &Frame::Reject { reason });
+                return wire::write(&mut handshake, &Frame::Reject { reason });
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(
+                Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
         wire::write(
-            &mut socket,
+            &mut handshake,
             &Frame::Welcome {
                 major: wire::MAJOR,
                 minor: wire::MINOR,
             },
         )?;
         socket.set_read_timeout(None)?;
-        let (out, receiver) = mpsc::sync_channel(16);
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let (out, receiver) = bounded::<Delivery>(16);
+        // Changes are coalesced invalidations. They never consume reply slots.
+        let (changed, changes) = bounded(1);
         let mut writer = socket.try_clone()?;
         let peer = Peer {
             plugin,
             socket: socket.try_clone()?,
             out,
+            changed,
             permissions,
             ready: false,
             services: Default::default(),
@@ -148,12 +181,24 @@ impl Server {
             r.peers.insert(id, peer);
             id
         };
-        thread::spawn(move || {
-            for frame in receiver {
-                if frame.write_to(&mut writer).is_err() {
-                    let _ = writer.shutdown(Shutdown::Both);
-                    break;
-                }
+        drop(slot);
+        thread::spawn(move || loop {
+            let result = select_biased! {
+                recv(receiver) -> delivery => match delivery {
+                    Ok(delivery) => delivery.write_to(&mut writer),
+                    Err(_) => break,
+                },
+                recv(changes) -> change => match change {
+                    Ok(()) => wire::write(&mut writer, &Frame::Event {
+                        key: wire::SERVICES_CHANGED_KEY.into(),
+                        value: serde_json::json!(wire::ServiceChange {}),
+                    }),
+                    Err(_) => break,
+                },
+            };
+            if result.is_err() {
+                let _ = writer.shutdown(Shutdown::Both);
+                break;
             }
         });
         let mut events = self.log.as_ref().map(|_| String::new());
@@ -199,6 +244,33 @@ pub fn prepare_pty(command: &mut Command, program: &Path, args: &[String]) {
 
 pub struct Companions(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
 
+fn companion_exited(child: &Child) -> bool {
+    unsafe {
+        let mut status = std::mem::zeroed::<libc::siginfo_t>();
+        libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut status,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) == 0
+            && status.si_pid() != 0
+    }
+}
+
+fn stop_companion(child: &mut Child, log: Option<debug::Capture>) {
+    // Kill the group before reaping its leader so its ID cannot be recycled.
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
+    let status = child.wait();
+    if let Some(log) = log {
+        match status {
+            Ok(status) => log.finish(format_args!("Companion exited: {status}")),
+            Err(error) => log.finish(format_args!("Waiting for companion: {error}")),
+        }
+    }
+}
+
 impl Drop for Companions {
     fn drop(&mut self) {
         if let Some((stop, worker)) = self.0.take() {
@@ -240,10 +312,8 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
         let mut children = Vec::<(Child, Option<debug::Capture>)>::new();
         loop {
             children.retain_mut(|(child, log)| {
-                if let Ok(Some(status)) = child.try_wait() {
-                    if let Some(log) = log.take() {
-                        log.finish(format_args!("Companion exited: {status}"));
-                    }
+                if companion_exited(child) {
+                    stop_companion(child, log.take());
                     false
                 } else {
                     true
@@ -295,9 +365,17 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                 command
                     .args(args)
                     .env("ZELLIJ_SESSION_NAME", &session)
+                    .process_group(0)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
+                unsafe {
+                    command.pre_exec(|| {
+                        // Keep Rust's exec-error pipe usable until exec itself.
+                        close_fds::set_fds_cloexec(3, &[]);
+                        Ok(())
+                    });
+                }
                 s.credential(&mut command, p);
                 let log = log_dir.as_ref().and_then(|dir| {
                     match debug::Capture::start(dir, &p.id, &mut command) {
@@ -332,21 +410,25 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
             }
         }
         for (mut child, log) in children {
-            let _ = child.kill();
-            let status = child.wait();
-            if let Some(log) = log {
-                match status {
-                    Ok(status) => log.finish(format_args!("Companion exited: {status}")),
-                    Err(error) => log.finish(format_args!("Waiting for companion: {error}")),
-                }
-            }
+            stop_companion(&mut child, log);
         }
     });
     thread::spawn(move || {
+        let pending = Arc::new(AtomicUsize::new(0));
         for socket in listener.incoming().flatten() {
+            let accepted = Instant::now();
+            if pending
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < HANDSHAKE_LIMIT).then_some(count + 1)
+                })
+                .is_err()
+            {
+                continue;
+            }
+            let slot = HandshakeSlot(pending.clone());
             let s = server.clone();
             thread::spawn(move || {
-                let _ = s.connect(socket);
+                let _ = s.connect(socket, accepted, slot);
             });
         }
     });
