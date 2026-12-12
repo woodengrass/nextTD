@@ -46,6 +46,18 @@ def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -
 
 
 def run_companion(mode: str, marker: Path) -> None:
+    if mode in {"publisher", "broken"}:
+        print("companion stdout", flush=True)
+        print("companion error message", file=sys.stderr, flush=True)
+    if mode == "noisy":
+        print("companion stdout", flush=True)
+        print("companion error message", file=sys.stderr, flush=True)
+        chunk = b"x" * (64 * 1024)
+        for stream in (sys.stdout.buffer, sys.stderr.buffer):
+            for _ in range(256):
+                stream.write(chunk)
+            stream.flush()
+        return
     if mode in {"publisher", "subscriber"}:
         # The test drives exactly the connections authorized for these companions.
         marker.write_text(json.dumps([os.environ["TDNEXT_PLUGIN_SOCKET"], os.environ["TDNEXT_PLUGIN_TOKEN"]]))
@@ -53,9 +65,18 @@ def run_companion(mode: str, marker: Path) -> None:
         return
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, client.makefile("rb") as reader:
         client.connect(os.environ["TDNEXT_PLUGIN_SOCKET"])
+        if mode == "broken":
+            client.sendall(encode({
+                "type": "hello", "token": "bogus-test-token", "major": 1, "min_minor": 0, "max_minor": 0,
+            }))
+            assert receive(reader)["type"] == "reject"
+            sys.exit(1)
         handshake(client, reader, os.environ["TDNEXT_PLUGIN_TOKEN"])
         request(client, reader, "provide", key=OPEN_WITH, label=mode)
         request(client, reader, "ready")
+        if mode == "Debug Probe":
+            client.sendall(encode({"type": "revoke", "key": OPEN_WITH, "subscription": False}))
+            return
         marker.with_suffix(".ready").touch()
         invocation = receive(reader)
         assert invocation["type"] == "invoke" and invocation["key"] == OPEN_WITH, invocation
@@ -64,11 +85,7 @@ def run_companion(mode: str, marker: Path) -> None:
             signal.pause()
 
 
-@contextmanager
-def desktop(
-    tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
-    *, enable_shell: bool = False, enable_agent: bool = False,
-):
+def desktop_bundle(tmp_path: Path, setup: tuple[dict[str, str], str]) -> Path:
     base, core = setup
     bundle = tmp_path / "bin"
     bundle.mkdir()
@@ -77,6 +94,16 @@ def desktop(
     (bundle / "tdnext-core").symlink_to(core)
     (bundle / "tdnext-desktop").symlink_to(base["TDNEXT_DESKTOP_BINARY"])
     (bundle / "tdnext-files").symlink_to(base["TDNEXT_FILES_BINARY"])
+    return bundle
+
+
+@contextmanager
+def desktop(
+    tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
+    *, enable_shell: bool = False, enable_agent: bool = False, debug: bool = False,
+):
+    base, _ = setup
+    bundle = desktop_bundle(tmp_path, setup)
     home = tmp_path / "home"
     home.mkdir()
     # Interactive Bash can replace an inherited PS1 before sourcing ENV.
@@ -116,7 +143,8 @@ def desktop(
 
     tmux(
         "new-session", "-d", "-s", tag, "-x", "140", "-y", "38",
-        "-e", f"TDNEXT_TEST_SESSION={tag}", str(bundle / "tdnext"), "desktop", str(work),
+        "-e", f"TDNEXT_TEST_SESSION={tag}", str(bundle / "tdnext"), "desktop",
+        *(["--debug"] if debug else []), str(work),
     )
     try:
         yield tmux, tag, chosen
@@ -144,12 +172,125 @@ def test_quit_reaps_a_companion_that_never_connects(
     tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
 ) -> None:
     companions = {"idle-probe": ("publisher", f'publishes = ["{TOPIC}"]')}
+    env, _ = native_env_without_btop
+    logs = Path(env["TDNEXT_STATE_DIR"]) / "logs"
+    env["TDNEXT_SERVICE_LOG_DIR"] = str(logs)
     with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, _):
         wait_for((tmp_path / "idle-probe").exists)
         assert any(b"publisher" in command for _, _, command in tagged_processes(tag))
         wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag).stdout)
         tmux("send-keys", "-t", tag, "C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"publisher")
+    assert not logs.exists()
+
+
+def test_debug_desktop_replaces_logs_and_records_companion_and_registry_activity(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {
+        "broken": ("broken", f'provides = ["{OPEN_WITH}"]'),
+        "working": ("Debug Probe", f'provides = ["{OPEN_WITH}"]'),
+        "waiting": ("publisher", 'requires = ["test.missing-service"]'),
+    }
+    logs = Path(native_env_without_btop[0]["TDNEXT_STATE_DIR"]) / "logs"
+    logs.mkdir(mode=0o700)
+    (logs / "plugin-broken.log").write_text("old companion output\n")
+    (logs / "plugin-disabled.log").write_text("old disabled plugin output\n")
+    (logs / "services.log").write_text("old service registration\n")
+    with desktop(tmp_path, native_env_without_btop, companions, debug=True) as (tmux, tag, _):
+        def log_with(name: str, *parts: str) -> str:
+            path = logs / name
+
+            def complete() -> str | None:
+                text = path.read_text() if path.exists() else ""
+                return text if all(part in text for part in parts) else None
+
+            try:
+                return wait_for(complete)
+            except AssertionError as exc:
+                text = path.read_text() if path.exists() else "(missing)"
+                raise AssertionError(f"{path} never showed {parts}: {text}") from exc
+
+        wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag, check=False).stdout)
+        output = log_with("plugin-broken.log", "companion stdout", "companion error message", "exit status: 1")
+        assert "old companion output" not in output
+        registry = log_with(
+            "services.log",
+            f'registered plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
+            f'revoked plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
+            "rejected handshake: invalid or expired credential",
+            'plugin "waiting" waiting for required services: test.missing-service',
+        )
+        assert "bogus-test-token" not in registry
+        assert "old service registration" not in registry
+        assert not (logs / "plugin-disabled.log").exists()
+        assert not (logs / "plugin-waiting.log").exists()
+        tmux("send-keys", "-t", tag, "C-q")
+        wait_for_shutdown(native_env_without_btop, tag, b"Debug Probe", b"broken")
+
+
+def test_unwritable_debug_logs_leave_service_handlers_available(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    logs = Path(native_env_without_btop[0]["TDNEXT_STATE_DIR"]) / "logs"
+    logs.mkdir(mode=0o500)
+    if os.access(logs, os.W_OK):
+        # Even a privileged runner cannot remove a directory with remove_file.
+        (logs / "services.log").mkdir()
+    companions = {"working": ("Hold Probe", f'provides = ["{OPEN_WITH}"]')}
+    with desktop(tmp_path, native_env_without_btop, companions, debug=True) as (tmux, tag, _):
+        def screen() -> str:
+            return tmux("capture-pane", "-p", "-t", tag, check=False).stdout
+
+        wait_for(lambda: "chosen directory/" in screen())
+        wait_for((tmp_path / "working.ready").exists, timeout=5)
+        tmux("send-keys", "-t", tag, "o")
+        menu = wait_for(lambda: text if "Open directory with" in (text := screen())
+                        and "Looking for handlers" not in text else None)
+        assert "Hold Probe" in menu, menu
+        tmux("send-keys", "-t", tag, "C-q")
+        wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe")
+
+
+def test_debug_companion_log_caps_output_and_records_exit(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    logs = Path(native_env_without_btop[0]["TDNEXT_STATE_DIR"]) / "logs"
+    path = logs / "plugin-noisy.log"
+    with desktop(tmp_path, native_env_without_btop, {"noisy": ("noisy", "")}, debug=True) as (tmux, tag, _):
+        def exited() -> bool:
+            if not path.exists() or path.stat().st_size < 256:
+                return False
+            with path.open("rb") as output:
+                output.seek(-256, os.SEEK_END)
+                return b"Companion exited: exit status: 0" in output.read()
+
+        wait_for(exited)
+        assert path.stat().st_size <= 4 * 1024 * 1024, f"log grew to {path.stat().st_size} bytes"
+        with path.open("rb") as output:
+            start = output.read(256)
+        assert b"companion stdout" in start
+        assert b"companion error message" in start
+        tmux("send-keys", "-t", tag, "C-q")
+        wait_for_shutdown(native_env_without_btop, tag, b"noisy")
+
+
+def test_nested_debug_launch_preserves_previous_logs(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    bundle = desktop_bundle(tmp_path, native_env_without_btop)
+    env, _ = native_env_without_btop
+    logs = Path(env["TDNEXT_STATE_DIR"]) / "logs"
+    logs.mkdir(mode=0o700)
+    previous = logs / "services.log"
+    previous.write_text("previous session\n")
+    result = subprocess.run(
+        [bundle / "tdnext", "desktop", "--debug", tmp_path], env={**env, "ZELLIJ": "1"},
+        capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode != 0
+    assert "cannot start a desktop inside an existing Zellij session" in result.stderr
+    assert previous.exists() and previous.read_text() == "previous session\n", "previous debug log was cleared"
 
 
 def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
@@ -376,7 +517,8 @@ def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
 
 if __name__ == "__main__":
     marker = Path(sys.argv[2])
-    with marker.with_suffix(".stderr").open("w") as stderr:
-        os.dup2(stderr.fileno(), sys.stderr.fileno())
+    if sys.argv[1] not in {"broken", "noisy", "publisher"}:
+        with marker.with_suffix(".stderr").open("w") as stderr:
+            os.dup2(stderr.fileno(), sys.stderr.fileno())
     print(f"pid={os.getpid()}, socket={os.environ.get('TDNEXT_PLUGIN_SOCKET')!r}", file=sys.stderr, flush=True)
     run_companion(sys.argv[1], marker)

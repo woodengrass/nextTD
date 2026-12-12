@@ -10,6 +10,8 @@ use anyhow::{Context, Result};
 use crate::local_env::{STATE_DIR_ENV, snapshot};
 use crate::release;
 
+pub const SERVICE_LOG_DIR_ENV: &str = "TDNEXT_SERVICE_LOG_DIR";
+
 /// Everything the launcher child needs, resolved before spawning.
 pub struct Launch {
     pub desktop_bin: PathBuf,
@@ -57,6 +59,7 @@ pub fn launch(launch: &Launch, release_tag: Option<&str>) -> Result<()> {
         &launch.host_id,
         &launch.protected,
     )?;
+    vars.remove(OsStr::new(SERVICE_LOG_DIR_ENV));
     vars.extend(launch.extra.iter().cloned());
     let check = release::check_for_desktop(&launch.root, release_tag);
     let status = Command::new(&launch.desktop_bin)

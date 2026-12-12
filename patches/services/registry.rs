@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write,
     io,
     net::Shutdown,
     os::unix::net::UnixStream,
@@ -21,6 +22,7 @@ pub struct Permissions {
 }
 
 pub struct Peer {
+    pub plugin: Option<String>,
     pub socket: UnixStream,
     pub out: SyncSender<Arc<EncodedFrame>>,
     pub permissions: Permissions,
@@ -48,8 +50,24 @@ pub struct Registry {
     next: u64,
     pub peers: BTreeMap<u64, Peer>,
     calls: BTreeMap<u64, Pending>,
-    pub tickets: BTreeMap<String, (Permissions, Instant)>,
+    pub tickets: BTreeMap<String, (Option<String>, Permissions, Instant)>,
 }
+
+fn record_service(
+    log: Option<&mut String>,
+    action: &str,
+    plugin: Option<&str>,
+    key: &str,
+    label: &str,
+) {
+    if let (Some(log), Some(plugin)) = (log, plugin) {
+        let _ = writeln!(
+            log,
+            "{action} plugin {plugin:?} service {key:?} label {label:?}"
+        );
+    }
+}
+
 impl Registry {
     fn emit(&self, key: &str, value: Value) -> io::Result<()> {
         let encoded = Arc::new(EncodedFrame::new(&Frame::Event {
@@ -104,10 +122,17 @@ impl Registry {
             }
         }
     }
-    pub fn disconnect(&mut self, id: u64) {
+    pub fn disconnect(&mut self, id: u64, mut log: Option<&mut String>) {
         if let Some(peer) = self.peers.remove(&id) {
-            if peer.ready {
-                for key in peer.services.into_keys() {
+            for (key, label) in peer.services {
+                record_service(
+                    log.as_deref_mut(),
+                    "revoked",
+                    peer.plugin.as_deref(),
+                    &key,
+                    &label,
+                );
+                if peer.ready {
                     self.changed(id, key, false);
                 }
             }
@@ -117,10 +142,16 @@ impl Registry {
     }
     pub fn expire(&mut self) {
         let now = Instant::now();
-        self.tickets.retain(|_, (_, expiry)| *expiry > now);
+        self.tickets.retain(|_, (_, _, expiry)| *expiry > now);
         self.cancel("timeout", |call| call.deadline <= now);
     }
-    fn request(&mut self, caller: u64, id: u64, op: Operation) -> Result<Option<Value>, String> {
+    fn request(
+        &mut self,
+        caller: u64,
+        id: u64,
+        op: Operation,
+        log: Option<&mut String>,
+    ) -> Result<Option<Value>, String> {
         let peer = self.peers.get_mut(&caller).ok_or("disconnected")?;
         match op {
             Operation::Provide { key, label } if peer.permissions.provides.contains(&key) => {
@@ -130,6 +161,7 @@ impl Registry {
                 if peer.services.contains_key(&key) {
                     return Err("already registered".into());
                 }
+                record_service(log, "registered", peer.plugin.as_deref(), &key, &label);
                 peer.services.insert(key.clone(), label);
                 if peer.ready {
                     self.changed(caller, key, true);
@@ -205,9 +237,9 @@ impl Registry {
         }
         Ok(Some(Value::Null))
     }
-    pub fn dispatch(&mut self, who: u64, frame: Frame) -> bool {
+    pub fn dispatch(&mut self, who: u64, frame: Frame, log: Option<&mut String>) -> bool {
         match frame {
-            Frame::Request { id, operation } => match self.request(who, id, operation) {
+            Frame::Request { id, operation } => match self.request(who, id, operation, log) {
                 Ok(Some(value)) => self.answer(who, id, Ok(value)),
                 Err(error) => self.answer(who, id, Err(error)),
                 Ok(None) => (),
@@ -231,8 +263,11 @@ impl Registry {
                 if subscription {
                     p.subscriptions.remove(&key);
                 } else {
-                    if p.services.remove(&key).is_some() && p.ready {
-                        self.changed(who, key.clone(), false);
+                    if let Some(label) = p.services.remove(&key) {
+                        record_service(log, "revoked", p.plugin.as_deref(), &key, &label);
+                        if p.ready {
+                            self.changed(who, key.clone(), false);
+                        }
                     }
                     self.cancel("provider_gone", |p| p.provider == who && p.key == key);
                 }

@@ -1,6 +1,7 @@
 //! The `desktop [DIR]` subcommand: build a session config from enabled
 //! state and launch the sibling desktop.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -8,7 +9,7 @@ use tdnext_manager::{Manager, current_exe};
 
 use crate::config::{build_config, session_icons};
 use crate::icons::read_appearance;
-use crate::launch::{Launch, launch};
+use crate::launch::{Launch, SERVICE_LOG_DIR_ENV, launch};
 use crate::session::Session;
 
 fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
@@ -18,7 +19,12 @@ fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) -> Result<()> {
+pub fn desktop(
+    manager: Manager,
+    directory: &Path,
+    debug: bool,
+    release_tag: Option<&str>,
+) -> Result<()> {
     let state = manager.state()?;
     let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
@@ -47,7 +53,6 @@ pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) ->
         .to_str()
         .with_context(|| format!("launcher path {} is not UTF-8", current_exe.display()))?;
     let config = build_config(&session.views, &icons, tdnext_exe);
-    use std::os::unix::fs::PermissionsExt as _;
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
@@ -82,6 +87,12 @@ pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) ->
     }
     let protected: Vec<String> = session.protected.into_iter().collect();
     let root = manager.root.clone();
+    if debug {
+        extra.push((
+            SERVICE_LOG_DIR_ENV.into(),
+            root.join("logs").into_os_string(),
+        ));
+    }
     drop(manager);
     launch(
         &Launch {

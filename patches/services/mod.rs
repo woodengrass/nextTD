@@ -1,4 +1,5 @@
 //! Session-owned service registry. The screen thread never waits on plugin I/O.
+mod debug;
 mod registry;
 mod wire;
 use self::{
@@ -29,6 +30,7 @@ struct Server {
     path: PathBuf,
     participants: Vec<Participant>,
     registry: Mutex<Registry>,
+    log: Option<fs::File>,
 }
 static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
 impl Server {
@@ -51,6 +53,7 @@ impl Server {
         self.registry.lock().unwrap().tickets.insert(
             token.clone(),
             (
+                self.log.as_ref().map(|_| participant.id.clone()),
                 participant.permissions.clone(),
                 Instant::now() + Duration::from_secs(30),
             ),
@@ -59,16 +62,26 @@ impl Server {
             .env("TDNEXT_PLUGIN_SOCKET", &self.path)
             .env("TDNEXT_PLUGIN_TOKEN", token);
     }
+    fn rejected(&self, plugin: Option<&str>, reason: &str) {
+        if let Some(log) = &self.log {
+            let message = match plugin {
+                Some(plugin) => format!("rejected handshake for plugin {plugin:?}: {reason}\n"),
+                None => format!("rejected handshake: {reason}\n"),
+            };
+            debug::write(log, &message);
+        }
+    }
     fn connect(&self, mut socket: UnixStream) -> io::Result<()> {
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let Frame::Hello {
+        let Ok(Frame::Hello {
             token,
             major,
             min_minor,
             max_minor,
-        } = wire::read(&mut socket)?
+        }) = wire::read(&mut socket)
         else {
+            self.rejected(None, "invalid or missing hello");
             return Err(io::Error::other("expected hello"));
         };
         let permit = self.registry.lock().unwrap().tickets.remove(&token);
@@ -76,13 +89,17 @@ impl Server {
             Some("unsupported protocol version; server supports 1.0")
         } else if !permit
             .as_ref()
-            .is_some_and(|(_, expiry)| *expiry > Instant::now())
+            .is_some_and(|(_, _, expiry)| *expiry > Instant::now())
         {
             Some("invalid or expired credential")
         } else {
             None
         };
         if let Some(reason) = reason {
+            self.rejected(
+                permit.as_ref().and_then(|(plugin, _, _)| plugin.as_deref()),
+                reason,
+            );
             return wire::write(
                 &mut socket,
                 &Frame::Reject {
@@ -90,7 +107,7 @@ impl Server {
                 },
             );
         }
-        let permissions = permit.unwrap().0;
+        let (plugin, permissions, _) = permit.unwrap();
         // A terminal participant can connect before its dependencies have
         // initialized. Only this connection waits, never the PTY launcher.
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -100,12 +117,9 @@ impl Server {
                 break;
             }
             if Instant::now() >= deadline {
-                return wire::write(
-                    &mut socket,
-                    &Frame::Reject {
-                        reason: format!("required services unavailable: {}", missing.join(", ")),
-                    },
-                );
+                let reason = format!("required services unavailable: {}", missing.join(", "));
+                self.rejected(plugin.as_deref(), &reason);
+                return wire::write(&mut socket, &Frame::Reject { reason });
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -120,6 +134,7 @@ impl Server {
         let (out, receiver) = mpsc::sync_channel(16);
         let mut writer = socket.try_clone()?;
         let peer = Peer {
+            plugin,
             socket: socket.try_clone()?,
             out,
             permissions,
@@ -141,12 +156,28 @@ impl Server {
                 }
             }
         });
+        let mut events = self.log.as_ref().map(|_| String::new());
         while let Ok(frame) = wire::read(&mut socket) {
-            if !self.registry.lock().unwrap().dispatch(id, frame) {
+            let keep_connected = self
+                .registry
+                .lock()
+                .unwrap()
+                .dispatch(id, frame, events.as_mut());
+            if let (Some(log), Some(events)) = (&self.log, &mut events) {
+                debug::write(log, events);
+                events.clear();
+            }
+            if !keep_connected {
                 break;
             }
         }
-        self.registry.lock().unwrap().disconnect(id);
+        self.registry
+            .lock()
+            .unwrap()
+            .disconnect(id, events.as_mut());
+        if let (Some(log), Some(events)) = (&self.log, events) {
+            debug::write(log, &events);
+        }
         Ok(())
     }
 }
@@ -185,10 +216,12 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
     let participants = serde_json::from_slice(&fs::read(&config)?)?;
     let path = config.with_file_name("services.sock");
     let listener = UnixListener::bind(&path)?;
+    let log_dir = std::env::var_os("TDNEXT_SERVICE_LOG_DIR").map(PathBuf::from);
     let server = Arc::new(Server {
         path,
         participants,
         registry: Mutex::new(Registry::default()),
+        log: log_dir.as_deref().and_then(debug::open_session),
     });
     SERVER
         .set(server.clone())
@@ -204,17 +237,30 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
             .collect();
         let mut reported = BTreeSet::new();
         let report_after = Instant::now() + Duration::from_secs(4);
-        let mut children = Vec::<Child>::new();
+        let mut children = Vec::<(Child, Option<debug::Capture>)>::new();
         loop {
-            children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+            children.retain_mut(|(child, log)| {
+                if let Ok(Some(status)) = child.try_wait() {
+                    if let Some(log) = log.take() {
+                        log.finish(format_args!("Companion exited: {status}"));
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
             let available = {
                 let mut r = s.registry.lock().unwrap();
                 r.expire();
-                r.peers
-                    .values()
-                    .filter(|p| p.ready)
-                    .flat_map(|p| p.services.keys().cloned())
-                    .collect::<BTreeSet<_>>()
+                if waiting.is_empty() {
+                    BTreeSet::new()
+                } else {
+                    r.peers
+                        .values()
+                        .filter(|p| p.ready)
+                        .flat_map(|p| p.services.keys().cloned())
+                        .collect::<BTreeSet<_>>()
+                }
             };
             waiting.retain(|p| {
                 if !p.permissions.requires.iter().all(|k| available.contains(k)) {
@@ -226,11 +272,17 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                             .filter(|k| !available.contains(*k))
                             .map(String::as_str)
                             .collect();
-                        log::warn!(
-                            "{} waiting for required services: {}",
-                            p.id,
-                            missing.join(", ")
-                        );
+                        let missing = missing.join(", ");
+                        log::warn!("{} waiting for required services: {missing}", p.id);
+                        if let Some(log) = &s.log {
+                            debug::write(
+                                log,
+                                &format!(
+                                    "plugin {:?} waiting for required services: {missing}\n",
+                                    p.id
+                                ),
+                            );
+                        }
                     }
                     return true;
                 }
@@ -247,9 +299,29 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 s.credential(&mut command, p);
+                let log = log_dir.as_ref().and_then(|dir| {
+                    match debug::Capture::start(dir, &p.id, &mut command) {
+                        Ok(log) => Some(log),
+                        Err(error) => {
+                            log::warn!("Plugin debug logging unavailable for {}: {error}", p.id);
+                            if let Some(log) = &s.log {
+                                debug::write(
+                                    log,
+                                    &format!("opening companion log for {}: {error}\n", p.id),
+                                );
+                            }
+                            None
+                        }
+                    }
+                });
                 match command.spawn() {
-                    Ok(child) => children.push(child),
-                    Err(error) => log::error!("starting {}: {}", p.id, error),
+                    Ok(child) => children.push((child, log)),
+                    Err(error) => {
+                        if let Some(log) = log {
+                            log.finish(format_args!("Companion failed to start: {error}"));
+                        }
+                        log::error!("starting {}: {}", p.id, error);
+                    }
                 }
                 false
             });
@@ -259,9 +331,15 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                 break;
             }
         }
-        for mut child in children {
+        for (mut child, log) in children {
             let _ = child.kill();
-            let _ = child.wait();
+            let status = child.wait();
+            if let Some(log) = log {
+                match status {
+                    Ok(status) => log.finish(format_args!("Companion exited: {status}")),
+                    Err(error) => log.finish(format_args!("Waiting for companion: {error}")),
+                }
+            }
         }
     });
     thread::spawn(move || {
