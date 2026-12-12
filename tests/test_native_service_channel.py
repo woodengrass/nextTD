@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -9,7 +10,8 @@ import socket
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -19,6 +21,7 @@ from native_session import wait_for
 
 OPEN_WITH = "tdnext.open-with.v1"
 TOPIC = "test.service-event"
+CHANGED = "tdnext.services.changed"
 MAX_FRAME = 1024 * 1024
 SHELL_PROMPT = "tdnext-test$"
 
@@ -46,6 +49,18 @@ def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -
 
 
 def run_companion(mode: str, marker: Path) -> None:
+    if mode == "descendant":
+        descriptors = []
+        for fd in range(3, 256):
+            try:
+                os.fstat(fd)
+            except OSError:
+                continue
+            descriptors.append(fd)
+        helper = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()", "descendant-helper"])
+        marker.write_text(json.dumps([helper.pid, descriptors]))
+        helper.wait()
+        return
     if mode in {"publisher", "broken"}:
         print("companion stdout", flush=True)
         print("companion error message", file=sys.stderr, flush=True)
@@ -155,9 +170,15 @@ def desktop(
 
 def wait_for_shutdown(setup: tuple[dict[str, str], str], tag: str, *companions: bytes) -> None:
     env, core = setup
-    wait_for(lambda: subprocess.run(
-        [core, "list-sessions", "--no-formatting"], env=env, capture_output=True, text=True, timeout=5,
-    ).returncode != 0)
+    def sessions():
+        return subprocess.run(
+            [core, "list-sessions", "--no-formatting"], env=env, capture_output=True, text=True, timeout=5,
+        )
+
+    try:
+        wait_for(lambda: sessions().returncode != 0, timeout=4)
+    except AssertionError as exc:
+        raise AssertionError(f"Ctrl+Q left sessions running: {sessions().stdout.strip()}") from exc
 
     def survivors() -> list[int]:
         return [pid for pid, _, command in tagged_processes(tag) if any(name in command for name in companions)]
@@ -166,6 +187,157 @@ def wait_for_shutdown(setup: tuple[dict[str, str], str], tag: str, *companions: 
         wait_for(lambda: not survivors(), timeout=3)
     except AssertionError as exc:
         raise AssertionError(f"Ctrl+Q left companion processes alive: {survivors()}") from exc
+
+
+def companion_endpoint(marker: Path) -> tuple[str, str]:
+    return tuple(json.loads(wait_for(lambda: marker.read_text() if marker.exists() else None)))
+
+
+@contextmanager
+def participant(marker: Path):
+    address, token = companion_endpoint(marker)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, client.makefile("rb") as incoming:
+        client.settimeout(5)
+        client.connect(address)
+        handshake(client, incoming, token)
+        yield client, incoming
+
+
+def test_quit_ends_the_desktop_with_a_blocking_cli_action(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    env, core = native_env_without_btop
+    companions = {"idle-probe": ("publisher", "")}
+    with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, _):
+        wait_for((tmp_path / "idle-probe").exists)
+        wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag).stdout)
+        transcript = tmp_path / "quit.pty"
+        tmux("pipe-pane", "-t", tag, f"cat > {shlex.quote(str(transcript))}")
+        action_ready = tmp_path / "action-ready"
+        with subprocess.Popen(
+            [core, "--session", "tdnext", "action", "new-pane", "--blocking", "--",
+             "/bin/sh", "-c", 'touch "$1"; exec sleep 60', "action", str(action_ready)],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as action:
+            try:
+                wait_for(action_ready.exists, timeout=5)
+                assert action.poll() is None, "CLI action did not stay connected"
+                tmux("send-keys", "-t", tag, "C-q")
+                wait_for(lambda: transcript.exists() and b"Bye from tdnext!" in transcript.read_bytes(), timeout=5)
+                wait_for_shutdown(native_env_without_btop, tag, b"idle-probe")
+            finally:
+                if action.poll() is None:
+                    action.terminate()
+                action.communicate(timeout=5)
+
+
+def test_companion_does_not_inherit_descriptors_and_quit_stops_its_helper(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {
+        "gate": ("publisher", 'provides = ["test.gate"]'),
+        "parent": ("descendant", 'requires = ["test.gate"]'),
+    }
+    with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, _):
+        wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag).stdout)
+        with participant(tmp_path / "gate") as (client, incoming):
+            request(client, incoming, "provide", key="test.gate", label="Gate")
+            request(client, incoming, "ready")
+            record = tmp_path / "parent"
+            pid, descriptors = json.loads(wait_for(lambda: record.read_text() if record.exists() else None))
+            wait_for(lambda: any(p == pid for p, _, _ in tagged_processes(tag)))
+            tmux("send-keys", "-t", tag, "C-q")
+            try:
+                wait_for_shutdown(native_env_without_btop, tag, b"descendant-helper", b"descendant")
+            except AssertionError as exc:
+                raise AssertionError(f"{exc}; companion inherited descriptors {descriptors}") from exc
+            assert descriptors == [], f"companion inherited descriptors {descriptors}"
+
+
+def test_provider_disconnect_delivers_pending_reply_and_keeps_subscriber_connected(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    keys = [f"test.service-{index}" for index in range(42)]
+    companions = {
+        "provider": ("publisher", f"provides = {json.dumps(keys)}"),
+        "caller": ("subscriber", f'optional = ["{keys[0]}"]\nsubscribes = ["{CHANGED}"]'),
+    }
+    with desktop(tmp_path, native_env_without_btop, companions):
+        with participant(tmp_path / "caller") as (caller, incoming):
+            with participant(tmp_path / "provider") as (provider, invocations):
+                # Make registrations before subscribing, so this checks the
+                # disconnect burst independently of startup notifications.
+                for key in keys:
+                    request(provider, invocations, "provide", key=key, label="Provider")
+                request(provider, invocations, "ready")
+                request(caller, incoming, "subscribe", key=CHANGED)
+                request(caller, incoming, "ready")
+                caller.sendall(encode({"type": "request", "id": 2, "op": "list", "key": keys[0]}))
+                handler, = receive(incoming)["result"]["Ok"]
+                caller.sendall(encode({
+                    "type": "request", "id": 3, "op": "call",
+                    "key": keys[0], "instance": handler["instance"], "value": None,
+                }))
+                assert receive(invocations)["type"] == "invoke"
+            frames = [receive(incoming), receive(incoming)]
+            assert {"type": "reply", "id": 3, "result": {"Err": "provider_gone"}} in frames, frames
+            assert any(frame.get("key") == CHANGED for frame in frames), frames
+            caller.sendall(encode({"type": "request", "id": 4, "op": "list", "key": keys[0]}))
+            assert receive(incoming) == {"type": "reply", "id": 4, "result": {"Ok": []}}
+
+
+def test_synchronous_self_call_is_rejected_without_an_invocation(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {"provider": ("publisher", f'provides = ["{OPEN_WITH}"]\noptional = ["{OPEN_WITH}"]')}
+    with desktop(tmp_path, native_env_without_btop, companions), participant(tmp_path / "provider") as (client, reader):
+        request(client, reader, "provide", key=OPEN_WITH, label="Provider")
+        request(client, reader, "ready")
+        client.sendall(encode({"type": "request", "id": 2, "op": "list", "key": OPEN_WITH}))
+        handler, = receive(reader)["result"]["Ok"]
+        client.sendall(encode({
+            "type": "request", "id": 3, "op": "call", "key": OPEN_WITH, "instance": handler["instance"], "value": None,
+        }))
+        assert receive(reader) == {"type": "reply", "id": 3, "result": {"Err": "self_call"}}
+        request(client, reader, "ready")
+
+
+def test_pending_handshakes_have_bounded_capacity(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    with desktop(tmp_path, native_env_without_btop, {"provider": ("publisher", "")}), ExitStack() as stack:
+        address, _ = companion_endpoint(tmp_path / "provider")
+        incomplete = []
+        for _ in range(32):
+            client = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            client.connect(address)
+            incomplete.append(client)
+        readable, _, _ = select.select(incomplete, [], [], 1)
+        assert readable, "all 32 incomplete connections consumed handshake slots"
+        assert readable[0].recv(1) == b"", "over-capacity connections should close immediately"
+        # The rest expire and release their slots for a legitimate participant.
+        for client in incomplete:
+            client.settimeout(3)
+            assert client.recv(1) == b""
+        with participant(tmp_path / "provider") as (client, reader):
+            request(client, reader, "ready")
+
+
+def test_incomplete_handshake_expires_even_when_bytes_keep_arriving(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    with (
+        desktop(tmp_path, native_env_without_btop, {"provider": ("publisher", "")}),
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
+    ):
+        address, _ = companion_endpoint(tmp_path / "provider")
+        client.connect(address)
+        client.sendall(b"\x00")
+        time.sleep(1.2)  # Deliberately split the frame across two reads.
+        client.sendall(b"\x00")
+        readable, _, _ = select.select([client], [], [], 1.3)
+        assert readable, "second byte extended the 2-second handshake deadline"
+        assert client.recv(1) == b""
 
 
 def test_quit_reaps_a_companion_that_never_connects(

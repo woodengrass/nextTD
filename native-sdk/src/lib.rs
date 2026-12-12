@@ -241,7 +241,55 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Read, thread};
+    use std::{
+        io::{Read, Write},
+        thread,
+    };
+
+    #[test]
+    fn ready_deadline_covers_both_parts_of_a_reply_frame() {
+        let (reader, mut server) = UnixStream::pair().unwrap();
+        let mut client = Client {
+            writer: Arc::new(Mutex::new(reader.try_clone().unwrap())),
+            reader: Some(reader),
+            sequence: 0,
+            queued: VecDeque::new(),
+        };
+        let host = thread::spawn(move || {
+            let Frame::Request {
+                id,
+                operation: Operation::Ready,
+            } = wire::read(&mut server).unwrap()
+            else {
+                panic!("expected ready");
+            };
+            let mut reply = Vec::new();
+            wire::write(
+                &mut reply,
+                &Frame::Reply {
+                    id,
+                    result: Ok(Value::Null),
+                },
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(3_600));
+            server.write_all(&reply[..4]).unwrap();
+            thread::sleep(Duration::from_millis(3_600));
+            let _ = server.write_all(&reply[4..]);
+        });
+        let start = Instant::now();
+        let result = client.ready();
+        let elapsed = start.elapsed();
+        host.join().unwrap();
+        assert!(
+            matches!(result, Err(ref err) if err.kind() == io::ErrorKind::TimedOut),
+            "ready returned {result:?} after {elapsed:?}"
+        );
+        assert!(
+            elapsed < WAIT + Duration::from_secs(1),
+            "ready timed out after {elapsed:?}"
+        );
+    }
 
     #[test]
     fn provide_inbox_overflow_closes_the_connection() {
