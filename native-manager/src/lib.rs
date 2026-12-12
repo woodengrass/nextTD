@@ -13,6 +13,8 @@ pub mod installer;
 mod plugin_add;
 pub mod state;
 mod state_dir;
+#[path = "../../native-common/view_names.rs"]
+mod view_names;
 
 pub use catalog::Manifest;
 pub use executable_path::current_exe;
@@ -81,6 +83,12 @@ impl Manager {
         let mut errors = BTreeMap::new();
         let plugins_dir = root.join("plugins");
         let (custom, mut custom_errors) = catalog::discover(&[plugins_dir.as_path()]);
+        if custom.contains_key(catalog::OPENCODE_ID)
+            || custom_errors.contains_key(catalog::OPENCODE_ID)
+        {
+            // Inherit the persisted ID only when it still means the user's plugin.
+            manifests.remove(catalog::OPENCODE_ID);
+        }
         for (id, manifest) in custom {
             match manifests.entry(id.clone()) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
@@ -228,23 +236,11 @@ impl Manager {
         order: &[String],
         approve: &mut impl FnMut(&str) -> bool,
     ) -> Result<Vec<installer::PendingTool>> {
-        let mut downloads = Vec::new();
-        let mut seen = BTreeSet::new();
-        for name in order {
-            let manifest = &self.manifests[name];
-            for executable in &manifest.requires_executables {
-                if !seen.insert(executable) {
-                    continue;
-                }
-                if let Some(binary) = self.executable(executable) {
-                    if executable == "btop" {
-                        installer::check_btop(&binary)?;
-                    }
-                } else {
-                    downloads.push((executable, installer::description(executable, &self.bin)?));
-                }
-            }
-        }
+        let downloads = self
+            .missing_dependencies(order)?
+            .into_iter()
+            .map(|(_, executable)| Ok((executable, installer::description(executable, &self.bin)?)))
+            .collect::<Result<Vec<_>>>()?;
         for (_, prompt) in &downloads {
             if !approve(prompt) {
                 bail!("Installation declined; plugin state was not changed");
@@ -254,6 +250,33 @@ impl Manager {
             .into_iter()
             .map(|(executable, _)| installer::install(executable, &self.bin))
             .collect()
+    }
+
+    /// Check required tools and report what is missing without installing anything.
+    fn missing_dependencies(&self, order: &[String]) -> Result<Vec<(&str, &str)>> {
+        let mut missing = Vec::new();
+        let mut seen = BTreeSet::new();
+        for name in order {
+            let manifest = &self.manifests[name];
+            for executable in &manifest.requires_executables {
+                let relative = executable.contains('/') && Path::new(executable).is_relative();
+                let directory = manifest.directory.as_deref().filter(|_| relative);
+                if !seen.insert((directory, executable)) {
+                    continue;
+                }
+                // Legacy manifests could reference tools relative to the caller's cwd.
+                let binary = directory
+                    .map(|dir| dir.join(executable))
+                    .filter(|path| is_executable_file(path))
+                    .or_else(|| self.executable(executable));
+                match binary {
+                    Some(path) if executable == "btop" => installer::check_btop(&path)?,
+                    Some(_) => (),
+                    None => missing.push((manifest.id.as_str(), executable.as_str())),
+                }
+            }
+        }
+        Ok(missing)
     }
 
     /// Dependency order for enabling `id`, selecting the single compatible
@@ -345,6 +368,13 @@ impl Manager {
                     host.id,
                     incompatible.join(", ")
                 );
+            }
+        }
+        let mut names = view_names::ViewNames::default();
+        let mut checked = BTreeSet::new();
+        for view in views {
+            if checked.insert(&view.id) {
+                names.check(&view.id, &view.name, view.placement == "header")?;
             }
         }
         Ok(order)

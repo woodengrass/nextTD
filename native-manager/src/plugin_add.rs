@@ -13,13 +13,14 @@ use fs2::FileExt;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 
+use crate::state::lock_with_timeout;
 use crate::{Manager, Manifest, StateStore, catalog, is_executable_file, order_set, state_dir};
 
 /// Stage a directory or `.tar.gz` release. Downloads can be placed in the
 /// supplied workspace so an interrupted operation can be cleaned up together.
 pub fn add_plugin(
     source: impl FnOnce(&Path) -> Result<PathBuf>,
-    before_install: impl FnOnce(&Manifest) -> Result<()>,
+    before_install: impl FnOnce(&Manifest, &[Manifest]) -> Result<()>,
 ) -> Result<String> {
     let root = state_dir::resolve_state_dir()?;
     let work = Workspace::create(&root)?;
@@ -36,8 +37,17 @@ pub fn add_plugin(
         manifest.id
     );
     validate_package(&manifest, &staged, archive)?;
-    before_install(&manifest)?;
-    install_staged(&root, &work, &staged, manifest)
+    let preview = {
+        let mut manager = Manager::at(root.clone())?;
+        let state = manager.state()?;
+        let order = prepare_enable(&mut manager, &staged, &manifest, &state)?;
+        added_dependencies(&manager, &order, &manifest.id, &state)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    before_install(&manifest, &preview)?;
+    install_staged(&root, &work, &staged, &manifest, &preview)?;
+    Ok(manifest.id)
 }
 
 fn stage_local(source: &Path, target: &Path) -> Result<bool> {
@@ -140,7 +150,10 @@ fn validate_package(manifest: &Manifest, directory: &Path, archive: bool) -> Res
             "Plugin archives must declare platform in plugin.toml"
         );
     }
-    for program in executables(manifest).filter(|program| program.contains('/')) {
+    for program in programs(manifest)
+        .chain(manifest.requires_executables.iter().map(String::as_str))
+        .filter(|program| program.contains('/'))
+    {
         ensure!(
             is_relative(Path::new(program)),
             "Executable path '{program}' must stay inside the plugin directory"
@@ -157,36 +170,74 @@ fn validate_package(manifest: &Manifest, directory: &Path, archive: bool) -> Res
     Ok(())
 }
 
-fn executables(manifest: &Manifest) -> impl Iterator<Item = &str> {
+fn programs(manifest: &Manifest) -> impl Iterator<Item = &str> {
     manifest
         .command
         .iter()
         .chain(manifest.ipc.iter().filter_map(|ipc| ipc.companion.first()))
-        .chain(&manifest.requires_executables)
         .map(String::as_str)
+}
+
+fn prepare_enable(
+    manager: &mut Manager,
+    staged: &Path,
+    manifest: &Manifest,
+    state: &crate::State,
+) -> Result<Vec<String>> {
+    let mut candidate = manifest.clone();
+    catalog::absolutize_commands(&staged.join("plugin.toml"), &mut candidate);
+    manager.manifests.insert(manifest.id.clone(), candidate);
+    manager.errors.remove(&manifest.id);
+    manager.enable_order(&manifest.id, state)
+}
+
+fn added_dependencies<'a>(
+    manager: &'a Manager,
+    order: &'a [String],
+    id: &'a str,
+    state: &'a crate::State,
+) -> impl Iterator<Item = &'a Manifest> {
+    order
+        .iter()
+        .filter(move |name| name.as_str() != id && !state.enabled.contains(*name))
+        .map(|name| &manager.manifests[name])
 }
 
 fn install_staged(
     root: &Path,
     work: &Workspace,
     staged: &Path,
-    mut manifest: Manifest,
-) -> Result<String> {
+    manifest: &Manifest,
+    preview: &[Manifest],
+) -> Result<()> {
     let plugins = root.join("plugins");
     let catalog_lock = File::open(root)?;
-    catalog_lock.lock_exclusive()?;
+    lock_with_timeout("Plugin catalog", root, || catalog_lock.try_lock_exclusive())?;
+    let destination = destination_for(&plugins, &manifest.id)?;
     let store = StateStore::new(root.join("plugins.json"));
-    let lock = store.lock()?;
+    let lock = store.lock_checked(|state| {
+        if destination.exists() {
+            ensure!(
+                !state.starts_with(destination.canonicalize()?),
+                "Cannot replace {}: it contains plugin state {}",
+                destination.display(),
+                state.display()
+            );
+        }
+        Ok(())
+    })?;
     let mut next = lock.read_state()?;
-    let id = manifest.id.clone();
-    let destination = destination_for(&plugins, &id)?;
     let mut manager = Manager::discover(root.to_owned(), None)?;
-    catalog::absolutize_commands(&staged.join("plugin.toml"), &mut manifest);
-    manager.manifests.insert(id.clone(), manifest);
-    manager.errors.remove(&id);
-    let order = manager.enable_order(&id, &next)?;
+    let order = prepare_enable(&mut manager, staged, manifest, &next)?;
+    ensure!(
+        added_dependencies(&manager, &order, &manifest.id, &next).eq(preview),
+        "Plugins to enable changed; retry plugin add"
+    );
+    if let Some((name, program)) = manager.missing_dependencies(&order)?.first() {
+        bail!("Plugin '{name}' needs '{program}', which is missing or not executable");
+    }
     for name in &order {
-        for program in executables(&manager.manifests[name]) {
+        for program in programs(&manager.manifests[name]) {
             ensure!(
                 manager.executable(program).is_some(),
                 "Plugin '{name}' needs '{program}', which is missing or not executable"
@@ -196,8 +247,7 @@ fn install_staged(
     let additions = order_set(&order);
     next.installed.extend(additions.iter().cloned());
     next.enabled.extend(additions);
-    publish(work, &destination, staged, &lock, &next)?;
-    Ok(id)
+    publish(work, &destination, staged, &lock, &next)
 }
 
 // Older installs could use a folder name different from the manifest ID.
@@ -278,9 +328,9 @@ impl Workspace {
         fs::create_dir_all(root)?;
         // Recover before starting another add. Take the exclusive catalog lock
         // during setup so readers cannot reap a stage before it gets its lock.
-        let catalog_lock = lock_catalog(root)?.context("opening plugin directory")?;
-        FileExt::unlock(&catalog_lock)?;
-        catalog_lock.lock_exclusive()?;
+        let catalog_lock = File::open(root)?;
+        lock_with_timeout("Plugin catalog", root, || catalog_lock.try_lock_exclusive())?;
+        recover_workspace(&plugins.join(WORKSPACE))?;
         fs::create_dir_all(&plugins)?;
         let path = plugins.join(WORKSPACE);
         fs::DirBuilder::new()
@@ -309,7 +359,7 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // A journal that could not be resolved is needed on the next load.
         if !self.path.join(JOURNAL).exists() {
-            let _ = clean_workspace(&self.path);
+            clean_workspace_best_effort(&self.path);
         }
         if self.created_plugins
             && let Some(plugins) = self.path.parent()
@@ -338,31 +388,50 @@ pub(crate) fn lock_catalog(root: &Path) -> Result<Option<File>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    lock.lock_shared()?;
+    lock_with_timeout("Plugin catalog", root, || FileExt::try_lock_shared(&lock))?;
     let work = root.join("plugins").join(WORKSPACE);
     if work.join(MARKER).is_file() && work.join(JOURNAL).is_file() {
         // Publication is the only phase that writes the journal, under the
         // exclusive catalog lock. Seeing it here means the writer stopped.
         FileExt::unlock(&lock)?;
-        lock.lock_exclusive()?;
-        if work.join(JOURNAL).exists() {
-            recover(&work)?;
-        }
-        lock.lock_shared()?;
+        lock_with_timeout("Plugin catalog", root, || lock.try_lock_exclusive())?;
+        recover_workspace(&work)?;
+        lock_with_timeout("Plugin catalog", root, || FileExt::try_lock_shared(&lock))?;
     } else {
-        // Do not wait for an add that is copying, downloading or prompting.
-        match open_workspace(&work) {
-            Ok(stage) => match stage.try_lock_exclusive() {
-                Ok(()) => clean_workspace(&work)?,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => (),
-                Err(error) => return Err(error.into()),
-            },
-            Err(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(error) => return Err(error.into()),
-        }
+        reap_workspace(&work);
     }
     Ok(Some(lock))
+}
+
+fn recover_workspace(work: &Path) -> Result<()> {
+    if work.join(MARKER).is_file() && work.join(JOURNAL).is_file() {
+        recover(work)?;
+    } else {
+        reap_workspace(work);
+    }
+    Ok(())
+}
+
+fn reap_workspace(work: &Path) {
+    // Do not wait for an add that is copying, downloading or prompting.
+    match open_workspace(work) {
+        Ok(stage) => match stage.try_lock_exclusive() {
+            Ok(()) => clean_workspace_best_effort(work),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => (),
+            Err(error) => warn(error),
+        },
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => (),
+        Err(error) => warn(error),
+    }
+}
+
+fn clean_workspace_best_effort(work: &Path) {
+    if let Err(error) = clean_workspace(work) {
+        warn(format!(
+            "Cannot clean plugin staging {}: {error}",
+            work.display()
+        ));
+    }
 }
 
 fn clean_workspace(work: &Path) -> io::Result<()> {
@@ -375,11 +444,7 @@ fn clean_workspace(work: &Path) -> io::Result<()> {
             if entry.path() == marker {
                 continue;
             }
-            if entry.file_type()?.is_dir() {
-                fs::remove_dir_all(entry.path())?;
-            } else {
-                fs::remove_file(entry.path())?;
-            }
+            remove_entry(&entry)?;
         }
         fs::remove_file(marker)?;
     }
@@ -397,6 +462,26 @@ fn clean_workspace(work: &Path) -> io::Result<()> {
     }
 }
 
+fn remove_entry(entry: &fs::DirEntry) -> io::Result<()> {
+    let path = entry.path();
+    if !entry.file_type()?.is_dir() {
+        return fs::remove_file(path);
+    }
+    let metadata = path.symlink_metadata()?;
+    let permissions = metadata.permissions();
+    if metadata.uid() == rustix::process::geteuid().as_raw() && permissions.mode() & 0o700 != 0o700
+    {
+        fs::set_permissions(
+            &path,
+            fs::Permissions::from_mode(permissions.mode() | 0o700),
+        )?;
+    }
+    for child in fs::read_dir(&path)? {
+        remove_entry(&child?)?;
+    }
+    fs::remove_dir(path)
+}
+
 #[derive(Deserialize, Serialize)]
 struct Publication {
     destination: PathBuf,
@@ -409,8 +494,10 @@ fn recover(work: &Path) -> Result<()> {
     let journal = work.join(JOURNAL);
     let publication: Publication = serde_json::from_reader(File::open(&journal)?)?;
     publication.finish(&work.join("package"))?;
-    fs::remove_file(journal)?;
-    clean_workspace(work)?;
+    match fs::remove_file(journal) {
+        Ok(()) => reap_workspace(work),
+        Err(error) => warn(error),
+    }
     Ok(())
 }
 

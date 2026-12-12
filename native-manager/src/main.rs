@@ -37,17 +37,42 @@ commands:
   version
   update";
 
+const ADD_HELP: &str = "usage: tdnext plugin add [--yes] <path-or-https-url>
+
+Install and enable a plugin from a directory, .tar.gz archive, or HTTPS URL.
+  --yes   Skip the HTTPS installation confirmation.";
+const DESKTOP_HELP: &str = "usage: tdnext desktop [--debug] [DIR]
+
+Launch the desktop in DIR (default: the current directory).
+  --debug   Write plugin debug logs.";
+
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("tdnext: {message}\n{USAGE}");
     ExitCode::from(2)
 }
 
 fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<ExitCode> {
-    tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
     let (command, rest) = args
         .split_first()
         .map(|(first, rest)| (first.to_str().unwrap_or("<non-UTF-8>"), rest))
         .unwrap_or(("", &[]));
+    match (command, rest) {
+        ("plugin", [verb, flag]) if verb == "add" && flag == "--help" => {
+            println!("{ADD_HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        ("desktop", [flag]) if flag == "--help" => {
+            println!("{DESKTOP_HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => (),
+    }
+    if matches!(
+        command,
+        "version" | "update" | "shell-provider" | "opencode-provider"
+    ) {
+        tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
+    }
     if rest.is_empty() && command == "shell-provider" {
         let executable = tdnext_manager::current_exe()?;
         tdnext_sdk::open_with::serve("Shell", |directory| {
@@ -94,18 +119,19 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         ("plugin", [verb, flag]) if verb == "add" && flag == "--yes" => {
             return Ok(usage_error("missing source for 'plugin add'"));
         }
-        ("plugin", [verb, source]) if verb == "add" => {
-            plugin_source::add(source, false)?;
-        }
-        ("plugin", [verb, flag, source])
-            if verb == "add" && flag == "--yes" && source != "--yes" =>
-        {
-            plugin_source::add(source, true)?;
-        }
-        ("plugin", [verb, source, flag])
-            if verb == "add" && flag == "--yes" && source != "--yes" =>
-        {
-            plugin_source::add(source, true)?;
+        ("plugin", [verb, rest @ ..]) if verb == "add" => {
+            let (source, yes) = match rest {
+                [source] => (source, false),
+                [flag, source] | [source, flag] if flag == "--yes" => (source, true),
+                _ => return Ok(usage_error("unexpected arguments for 'plugin add'")),
+            };
+            if source.as_encoded_bytes().starts_with(b"-") {
+                return Ok(usage_error(&format!(
+                    "unknown flag '{}'",
+                    source.to_string_lossy()
+                )));
+            }
+            plugin_source::add(source, yes)?;
         }
         ("version", []) => println!(
             "{}",
@@ -148,14 +174,19 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
                 [] => (false, None),
                 [flag] if flag == "--debug" => (true, None),
                 [directory] => (false, Some(directory)),
-                [flag, directory] if flag == "--debug" && directory != "--debug" => {
-                    (true, Some(directory))
-                }
-                [directory, flag] if flag == "--debug" && directory != "--debug" => {
+                [flag, directory] | [directory, flag]
+                    if flag == "--debug" && directory != "--debug" =>
+                {
                     (true, Some(directory))
                 }
                 _ => return Ok(usage_error("unexpected arguments for 'desktop'")),
             };
+            if let Some(flag) = directory.filter(|arg| arg.as_encoded_bytes().starts_with(b"-")) {
+                return Ok(usage_error(&format!(
+                    "unknown flag '{}'",
+                    flag.to_string_lossy()
+                )));
+            }
             desktop::desktop(
                 Manager::load().context("loading plugin state")?,
                 directory.map_or(std::path::Path::new("."), std::path::Path::new),

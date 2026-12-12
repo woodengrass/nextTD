@@ -6,7 +6,7 @@
 //! enters the usable catalog, so persisted state stays recoverable.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,9 @@ pub const ROLE_HOST: &str = "desktop.host";
 pub const ROLE_VIEW: &str = "desktop.view";
 pub const ROLE_SERVICE: &str = "desktop.service";
 pub const ROLE_ICONS: &str = "icons.provider";
+
+// This ID was available to custom plugins before the bundled provider shipped.
+pub(crate) const OPENCODE_ID: &str = "opencode";
 
 /// Native terminal interface every view speaks and the host provides.
 pub const TERMINAL_VIEW: &str = "tdnext.terminal-view.v1";
@@ -46,6 +49,7 @@ pub struct Manifest {
     pub requires_executables: Vec<String>,
     pub host_interfaces: Vec<String>,
     pub view_interfaces: Vec<String>,
+    pub(crate) directory: Option<PathBuf>,
     role: Role,
 }
 
@@ -93,6 +97,7 @@ impl Manifest {
             requires_executables: executables.iter().map(ToString::to_string).collect(),
             host_interfaces,
             view_interfaces,
+            directory: None,
             role,
         }
     }
@@ -428,9 +433,14 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         }
         Role::Service | Role::Icons => {
             if !host_interfaces.is_empty() || !view_interfaces.is_empty() {
-                return Err(invalid(
-                    "icons providers must not declare host or view interfaces",
-                ));
+                let role_name = if role == Role::Service {
+                    "service plugins"
+                } else {
+                    "icons providers"
+                };
+                return Err(invalid(&format!(
+                    "{role_name} must not declare host or view interfaces"
+                )));
             }
         }
     }
@@ -474,6 +484,7 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         requires_executables: raw.requires_executables.unwrap_or_default(),
         host_interfaces,
         view_interfaces,
+        directory: None,
         role,
     })
 }
@@ -590,17 +601,13 @@ capabilities = ["icons.provider"]
 /// names stay bare for `PATH` lookup; the TOML schema is unchanged.
 pub(crate) fn absolutize_commands(path: &Path, manifest: &mut Manifest) {
     let Some(dir) = path.parent() else { return };
-    for program in manifest
-        .command
-        .iter_mut()
-        .chain(
-            manifest
-                .ipc
-                .iter_mut()
-                .filter_map(|ipc| ipc.companion.first_mut()),
-        )
-        .chain(manifest.requires_executables.iter_mut())
-    {
+    manifest.directory = Some(dir.to_owned());
+    for program in manifest.command.iter_mut().chain(
+        manifest
+            .ipc
+            .iter_mut()
+            .filter_map(|ipc| ipc.companion.first_mut()),
+    ) {
         if program.contains('/') {
             *program = dir.join(&*program).display().to_string();
         }

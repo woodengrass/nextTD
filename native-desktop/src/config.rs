@@ -1,7 +1,10 @@
-use std::{collections::HashSet, env, fs, path::Path};
+use std::{env, fs, path::Path};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+
+#[path = "../../native-common/view_names.rs"]
+mod view_names;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,17 +69,14 @@ impl Config {
             Placement::Sidebar => 0,
             Placement::Header => 1,
         });
-        let mut ids = HashSet::new();
-        let mut tabs = HashSet::new();
+        let mut names = view_names::ViewNames::default();
         for view in &config.views {
-            if view.id.is_empty() || view.name.is_empty() || view.command.is_empty() {
+            if view.command.is_empty() {
                 bail!("view id, name, and command must not be empty");
             }
-            if !ids.insert(&view.id) || !tabs.insert(view.tab_name()) {
-                bail!("view ids and tab names must be unique");
-            }
-            if std::iter::once(&view.id)
-                .chain([&view.name, &view.icon, &view.shortcuts, &view.command])
+            names.check(&view.id, &view.name, view.placement == Placement::Header)?;
+            if [&view.icon, &view.shortcuts, &view.command]
+                .into_iter()
                 .chain(&view.args)
                 .any(|value| value.chars().any(char::is_control))
             {
@@ -89,10 +89,7 @@ impl Config {
 
 impl View {
     pub fn tab_name(&self) -> String {
-        match self.placement {
-            Placement::Sidebar => self.name.clone(),
-            Placement::Header => format!("tdnext-header:{}", self.id),
-        }
+        view_names::tab_name(&self.id, &self.name, self.placement == Placement::Header)
     }
 }
 
