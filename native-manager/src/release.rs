@@ -213,7 +213,7 @@ pub fn print_notice(tag: &str) {
     );
 }
 
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     let mut command = Command::new("curl");
     // -q must come first to ignore ~/.curlrc, including extra URLs or retries.
     command.args(["-q", "--proto", "=https", "--proto-redir", "=https"]);

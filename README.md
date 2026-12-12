@@ -69,6 +69,7 @@ To uninstall a default installation, remove `~/.local/bin/tdnext` and
 `~/.local/opt/tdnext`. Your settings remain in the state directory.
 
 For development and release verification, see [AGENTS.md](AGENTS.md).
+To build a plugin, see the [plugin author guide (Traditional Chinese)](docs/plugin-guide.md).
 
 ## License
 

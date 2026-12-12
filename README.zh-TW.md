@@ -58,6 +58,7 @@ iTerm2 在 **Profiles → Keys** 中將 **Left Option key** 設為 **Esc+**。
 設定仍會保留在原本的設定目錄。
 
 開發與發行包驗收方式請見 [AGENTS.md](AGENTS.md)。
+想開發自己的插件，請見[插件作者指南](docs/plugin-guide.md)。
 
 ## 授權
 

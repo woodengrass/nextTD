@@ -165,6 +165,30 @@ impl StateLock {
         replace_at(self.path(), serde_json::to_string_pretty(value)?)
             .with_context(|| format!("Cannot save {}", self.path().display()))
     }
+
+    pub(crate) fn stage_at(&self, temporary: &Path, value: &impl Serialize) -> Result<()> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let text = serde_json::to_string_pretty(value)?;
+        let mut file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(temporary)?;
+        write_snapshot(&mut file, &text)?;
+        Ok(())
+    }
+
+    pub(crate) fn commit_staged(&self, temporary: &Path) -> Result<RenamedFile> {
+        let path = self.path();
+        check_writable(path)?;
+        let directory = std::fs::File::open(parent_dir(path))?;
+        std::fs::rename(temporary, path)
+            .with_context(|| format!("Cannot save {}", path.display()))?;
+        Ok(RenamedFile {
+            directory,
+            path: path.to_owned(),
+        })
+    }
 }
 
 #[must_use = "sync the directory after committing the resources referenced by this file"]
@@ -225,15 +249,19 @@ fn replace_at(path: &Path, text: String) -> std::io::Result<RenamedFile> {
     let parent = parent_dir(path);
     let directory = std::fs::File::open(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    use std::io::Write as _;
-    temporary.write_all(text.as_bytes())?;
-    temporary.write_all(b"\n")?;
-    temporary.as_file().sync_all()?;
+    write_snapshot(temporary.as_file_mut(), &text)?;
     temporary.persist(path)?;
     Ok(RenamedFile {
         directory,
         path: path.to_owned(),
     })
+}
+
+fn write_snapshot(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    file.write_all(text.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()
 }
 
 #[cfg(test)]
