@@ -1,8 +1,12 @@
-use super::wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY, ServiceChange};
+use super::{
+    debug,
+    wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY, ServiceChange},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     io,
     net::Shutdown,
     os::unix::net::UnixStream,
@@ -21,6 +25,7 @@ pub struct Permissions {
 }
 
 pub struct Peer {
+    pub plugin: String,
     pub socket: UnixStream,
     pub out: SyncSender<Arc<EncodedFrame>>,
     pub permissions: Permissions,
@@ -45,11 +50,20 @@ struct Pending {
 }
 #[derive(Default)]
 pub struct Registry {
+    pub log: Option<File>,
     next: u64,
     pub peers: BTreeMap<u64, Peer>,
     calls: BTreeMap<u64, Pending>,
-    pub tickets: BTreeMap<String, (Permissions, Instant)>,
+    pub tickets: BTreeMap<String, (String, Permissions, Instant)>,
 }
+
+fn record_service(log: Option<&File>, action: &str, plugin: &str, key: &str, label: &str) {
+    debug::record(
+        log,
+        format_args!("{action} plugin {plugin:?} service {key:?} label {label:?}"),
+    );
+}
+
 impl Registry {
     fn emit(&self, key: &str, value: Value) -> io::Result<()> {
         let encoded = Arc::new(EncodedFrame::new(&Frame::Event {
@@ -106,8 +120,9 @@ impl Registry {
     }
     pub fn disconnect(&mut self, id: u64) {
         if let Some(peer) = self.peers.remove(&id) {
-            if peer.ready {
-                for key in peer.services.into_keys() {
+            for (key, label) in peer.services {
+                record_service(self.log.as_ref(), "revoked", &peer.plugin, &key, &label);
+                if peer.ready {
                     self.changed(id, key, false);
                 }
             }
@@ -117,7 +132,7 @@ impl Registry {
     }
     pub fn expire(&mut self) {
         let now = Instant::now();
-        self.tickets.retain(|_, (_, expiry)| *expiry > now);
+        self.tickets.retain(|_, (_, _, expiry)| *expiry > now);
         self.cancel("timeout", |call| call.deadline <= now);
     }
     fn request(&mut self, caller: u64, id: u64, op: Operation) -> Result<Option<Value>, String> {
@@ -130,6 +145,7 @@ impl Registry {
                 if peer.services.contains_key(&key) {
                     return Err("already registered".into());
                 }
+                record_service(self.log.as_ref(), "registered", &peer.plugin, &key, &label);
                 peer.services.insert(key.clone(), label);
                 if peer.ready {
                     self.changed(caller, key, true);
@@ -231,8 +247,11 @@ impl Registry {
                 if subscription {
                     p.subscriptions.remove(&key);
                 } else {
-                    if p.services.remove(&key).is_some() && p.ready {
-                        self.changed(who, key.clone(), false);
+                    if let Some(label) = p.services.remove(&key) {
+                        record_service(self.log.as_ref(), "revoked", &p.plugin, &key, &label);
+                        if p.ready {
+                            self.changed(who, key.clone(), false);
+                        }
                     }
                     self.cancel("provider_gone", |p| p.provider == who && p.key == key);
                 }

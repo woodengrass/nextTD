@@ -1,4 +1,5 @@
 //! Session-owned service registry. The screen thread never waits on plugin I/O.
+mod debug;
 mod registry;
 mod wire;
 use self::{
@@ -12,7 +13,7 @@ use std::{
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
@@ -51,6 +52,7 @@ impl Server {
         self.registry.lock().unwrap().tickets.insert(
             token.clone(),
             (
+                participant.id.clone(),
                 participant.permissions.clone(),
                 Instant::now() + Duration::from_secs(30),
             ),
@@ -59,16 +61,31 @@ impl Server {
             .env("TDNEXT_PLUGIN_SOCKET", &self.path)
             .env("TDNEXT_PLUGIN_TOKEN", token);
     }
+    fn rejected(&self, plugin: Option<&str>, reason: &str) {
+        let registry = self.registry.lock().unwrap();
+        if let Some(plugin) = plugin {
+            debug::record(
+                registry.log.as_ref(),
+                format_args!("rejected handshake for plugin {plugin:?}: {reason}"),
+            );
+        } else {
+            debug::record(
+                registry.log.as_ref(),
+                format_args!("rejected handshake: {reason}"),
+            );
+        }
+    }
     fn connect(&self, mut socket: UnixStream) -> io::Result<()> {
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let Frame::Hello {
+        let Ok(Frame::Hello {
             token,
             major,
             min_minor,
             max_minor,
-        } = wire::read(&mut socket)?
+        }) = wire::read(&mut socket)
         else {
+            self.rejected(None, "invalid or missing hello");
             return Err(io::Error::other("expected hello"));
         };
         let permit = self.registry.lock().unwrap().tickets.remove(&token);
@@ -76,13 +93,17 @@ impl Server {
             Some("unsupported protocol version; server supports 1.0")
         } else if !permit
             .as_ref()
-            .is_some_and(|(_, expiry)| *expiry > Instant::now())
+            .is_some_and(|(_, _, expiry)| *expiry > Instant::now())
         {
             Some("invalid or expired credential")
         } else {
             None
         };
         if let Some(reason) = reason {
+            self.rejected(
+                permit.as_ref().map(|(plugin, _, _)| plugin.as_str()),
+                reason,
+            );
             return wire::write(
                 &mut socket,
                 &Frame::Reject {
@@ -90,7 +111,7 @@ impl Server {
                 },
             );
         }
-        let permissions = permit.unwrap().0;
+        let (plugin, permissions, _) = permit.unwrap();
         // A terminal participant can connect before its dependencies have
         // initialized. Only this connection waits, never the PTY launcher.
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -100,12 +121,9 @@ impl Server {
                 break;
             }
             if Instant::now() >= deadline {
-                return wire::write(
-                    &mut socket,
-                    &Frame::Reject {
-                        reason: format!("required services unavailable: {}", missing.join(", ")),
-                    },
-                );
+                let reason = format!("required services unavailable: {}", missing.join(", "));
+                self.rejected(Some(&plugin), &reason);
+                return wire::write(&mut socket, &Frame::Reject { reason });
             }
             thread::sleep(Duration::from_millis(50));
         }
@@ -120,6 +138,7 @@ impl Server {
         let (out, receiver) = mpsc::sync_channel(16);
         let mut writer = socket.try_clone()?;
         let peer = Peer {
+            plugin,
             socket: socket.try_clone()?,
             out,
             permissions,
@@ -177,10 +196,20 @@ impl Drop for Companions {
     }
 }
 
+fn record_exit(log: Option<&fs::File>, status: ExitStatus) {
+    debug::record(log, format_args!("\nCompanion exited: {status}"));
+}
+
 pub fn start(session: &Path) -> io::Result<Option<Companions>> {
     let Some(config) = std::env::var_os("TDNEXT_SERVICE_CONFIG") else {
         return Ok(None);
     };
+    let log_dir = std::env::var_os("TDNEXT_SERVICE_LOG_DIR").map(PathBuf::from);
+    let mut registry = Registry::default();
+    registry.log = log_dir
+        .as_ref()
+        .map(|dir| debug::open(&dir.join("services.log")))
+        .transpose()?;
     let config = PathBuf::from(config);
     let participants = serde_json::from_slice(&fs::read(&config)?)?;
     let path = config.with_file_name("services.sock");
@@ -188,7 +217,7 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
     let server = Arc::new(Server {
         path,
         participants,
-        registry: Mutex::new(Registry::default()),
+        registry: Mutex::new(registry),
     });
     SERVER
         .set(server.clone())
@@ -204,9 +233,16 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
             .collect();
         let mut reported = BTreeSet::new();
         let report_after = Instant::now() + Duration::from_secs(4);
-        let mut children = Vec::<Child>::new();
+        let mut children = Vec::<(Child, Option<fs::File>)>::new();
         loop {
-            children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+            children.retain_mut(|(child, log)| {
+                if let Ok(Some(status)) = child.try_wait() {
+                    record_exit(log.as_ref(), status);
+                    false
+                } else {
+                    true
+                }
+            });
             let available = {
                 let mut r = s.registry.lock().unwrap();
                 r.expire();
@@ -247,9 +283,27 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 s.credential(&mut command, p);
+                let log = log_dir.as_ref().and_then(|dir| {
+                    match debug::open(&dir.join(format!("plugin-{}.log", p.id))).and_then(|log| {
+                        command.stdout(log.try_clone()?).stderr(log.try_clone()?);
+                        Ok(log)
+                    }) {
+                        Ok(log) => Some(log),
+                        Err(error) => {
+                            debug::record(
+                                s.registry.lock().unwrap().log.as_ref(),
+                                format_args!("opening companion log for {}: {error}", p.id),
+                            );
+                            None
+                        }
+                    }
+                });
                 match command.spawn() {
-                    Ok(child) => children.push(child),
-                    Err(error) => log::error!("starting {}: {}", p.id, error),
+                    Ok(child) => children.push((child, log)),
+                    Err(error) => {
+                        debug::record(log.as_ref(), format_args!("starting {}: {error}", p.id));
+                        log::error!("starting {}: {}", p.id, error);
+                    }
                 }
                 false
             });
@@ -259,9 +313,11 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                 break;
             }
         }
-        for mut child in children {
+        for (mut child, log) in children {
             let _ = child.kill();
-            let _ = child.wait();
+            if let Ok(status) = child.wait() {
+                record_exit(log.as_ref(), status);
+            }
         }
     });
     thread::spawn(move || {

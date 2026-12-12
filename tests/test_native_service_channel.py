@@ -46,6 +46,9 @@ def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -
 
 
 def run_companion(mode: str, marker: Path) -> None:
+    if mode in {"publisher", "broken"}:
+        print("companion stdout", flush=True)
+        print("companion error message", file=sys.stderr, flush=True)
     if mode in {"publisher", "subscriber"}:
         # The test drives exactly the connections authorized for these companions.
         marker.write_text(json.dumps([os.environ["TDNEXT_PLUGIN_SOCKET"], os.environ["TDNEXT_PLUGIN_TOKEN"]]))
@@ -53,9 +56,18 @@ def run_companion(mode: str, marker: Path) -> None:
         return
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, client.makefile("rb") as reader:
         client.connect(os.environ["TDNEXT_PLUGIN_SOCKET"])
+        if mode == "broken":
+            client.sendall(encode({
+                "type": "hello", "token": "bogus-test-token", "major": 1, "min_minor": 0, "max_minor": 0,
+            }))
+            assert receive(reader)["type"] == "reject"
+            sys.exit(1)
         handshake(client, reader, os.environ["TDNEXT_PLUGIN_TOKEN"])
         request(client, reader, "provide", key=OPEN_WITH, label=mode)
         request(client, reader, "ready")
+        if mode == "Debug Probe":
+            client.sendall(encode({"type": "revoke", "key": OPEN_WITH, "subscription": False}))
+            return
         marker.with_suffix(".ready").touch()
         invocation = receive(reader)
         assert invocation["type"] == "invoke" and invocation["key"] == OPEN_WITH, invocation
@@ -67,7 +79,7 @@ def run_companion(mode: str, marker: Path) -> None:
 @contextmanager
 def desktop(
     tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
-    *, enable_shell: bool = False, enable_agent: bool = False,
+    *, enable_shell: bool = False, enable_agent: bool = False, debug: bool = False,
 ):
     base, core = setup
     bundle = tmp_path / "bin"
@@ -116,7 +128,8 @@ def desktop(
 
     tmux(
         "new-session", "-d", "-s", tag, "-x", "140", "-y", "38",
-        "-e", f"TDNEXT_TEST_SESSION={tag}", str(bundle / "tdnext"), "desktop", str(work),
+        "-e", f"TDNEXT_TEST_SESSION={tag}", str(bundle / "tdnext"), "desktop",
+        *(["--debug"] if debug else []), str(work),
     )
     try:
         yield tmux, tag, chosen
@@ -144,12 +157,58 @@ def test_quit_reaps_a_companion_that_never_connects(
     tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
 ) -> None:
     companions = {"idle-probe": ("publisher", f'publishes = ["{TOPIC}"]')}
+    env, _ = native_env_without_btop
+    logs = Path(env["TDNEXT_STATE_DIR"]) / "logs"
+    env["TDNEXT_SERVICE_LOG_DIR"] = str(logs)
     with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, _):
         wait_for((tmp_path / "idle-probe").exists)
         assert any(b"publisher" in command for _, _, command in tagged_processes(tag))
         wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag).stdout)
         tmux("send-keys", "-t", tag, "C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"publisher")
+    assert not logs.exists()
+
+
+def test_debug_desktop_replaces_logs_and_records_companion_and_registry_activity(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {
+        "broken": ("broken", f'provides = ["{OPEN_WITH}"]'),
+        "working": ("Debug Probe", f'provides = ["{OPEN_WITH}"]'),
+    }
+    logs = Path(native_env_without_btop[0]["TDNEXT_STATE_DIR"]) / "logs"
+    logs.mkdir(mode=0o700)
+    (logs / "plugin-broken.log").write_text("old companion output\n")
+    (logs / "plugin-disabled.log").write_text("old disabled plugin output\n")
+    (logs / "services.log").write_text("old service registration\n")
+    with desktop(tmp_path, native_env_without_btop, companions, debug=True) as (tmux, tag, _):
+        def log_with(name: str, *parts: str) -> str:
+            path = logs / name
+
+            def complete() -> str | None:
+                text = path.read_text() if path.exists() else ""
+                return text if all(part in text for part in parts) else None
+
+            try:
+                return wait_for(complete)
+            except AssertionError as exc:
+                text = path.read_text() if path.exists() else "(missing)"
+                raise AssertionError(f"{path} never showed {parts}: {text}") from exc
+
+        wait_for(lambda: "Tool (Files)" in tmux("capture-pane", "-p", "-t", tag, check=False).stdout)
+        output = log_with("plugin-broken.log", "companion stdout", "companion error message", "exit status: 1")
+        assert "old companion output" not in output
+        registry = log_with(
+            "services.log",
+            f'registered plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
+            f'revoked plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
+            "rejected handshake: invalid or expired credential",
+        )
+        assert "bogus-test-token" not in registry
+        assert "old service registration" not in registry
+        assert not (logs / "plugin-disabled.log").exists()
+        tmux("send-keys", "-t", tag, "C-q")
+        wait_for_shutdown(native_env_without_btop, tag, b"Debug Probe", b"broken")
 
 
 def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
@@ -376,7 +435,8 @@ def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
 
 if __name__ == "__main__":
     marker = Path(sys.argv[2])
-    with marker.with_suffix(".stderr").open("w") as stderr:
-        os.dup2(stderr.fileno(), sys.stderr.fileno())
+    if sys.argv[1] not in {"broken", "publisher"}:
+        with marker.with_suffix(".stderr").open("w") as stderr:
+            os.dup2(stderr.fileno(), sys.stderr.fileno())
     print(f"pid={os.getpid()}, socket={os.environ.get('TDNEXT_PLUGIN_SOCKET')!r}", file=sys.stderr, flush=True)
     run_companion(sys.argv[1], marker)

@@ -1,6 +1,9 @@
 //! The `desktop [DIR]` subcommand: build a session config from enabled
 //! state and launch the sibling desktop.
 
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -8,7 +11,7 @@ use tdnext_manager::{Manager, current_exe};
 
 use crate::config::{build_config, session_icons};
 use crate::icons::read_appearance;
-use crate::launch::{Launch, launch};
+use crate::launch::{Launch, SERVICE_LOG_DIR_ENV, launch};
 use crate::session::Session;
 
 fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
@@ -18,7 +21,46 @@ fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) -> Result<()> {
+fn prepare_debug_logs(path: &Path) -> Result<File> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+        _ => {}
+    }
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        anyhow::bail!("{} must be a private directory", path.display());
+    }
+    // Hold the directory lock for the session so another debug launch cannot
+    // replace the logs while this session still writes to them.
+    let directory = File::open(path)?;
+    if let Err(error) = directory.try_lock() {
+        match error {
+            fs::TryLockError::WouldBlock => {
+                anyhow::bail!("another debug desktop is already running")
+            }
+            fs::TryLockError::Error(error) => return Err(error.into()),
+        }
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "services.log"
+            || name
+                .to_str()
+                .is_some_and(|name| name.starts_with("plugin-") && name.ends_with(".log"))
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(directory)
+}
+
+pub fn desktop(
+    manager: Manager,
+    directory: &Path,
+    debug: bool,
+    release_tag: Option<&str>,
+) -> Result<()> {
     let state = manager.state()?;
     let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
@@ -47,7 +89,6 @@ pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) ->
         .to_str()
         .with_context(|| format!("launcher path {} is not UTF-8", current_exe.display()))?;
     let config = build_config(&session.views, &icons, tdnext_exe);
-    use std::os::unix::fs::PermissionsExt as _;
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
@@ -82,6 +123,16 @@ pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) ->
     }
     let protected: Vec<String> = session.protected.into_iter().collect();
     let root = manager.root.clone();
+    let _debug_logs = if debug {
+        let path = root.join("logs");
+        let directory = prepare_debug_logs(&path)
+            .with_context(|| format!("preparing plugin debug logs at {}", path.display()))?;
+        eprintln!("Plugin debug logs: {}", path.display());
+        extra.push((SERVICE_LOG_DIR_ENV.into(), path.into_os_string()));
+        Some(directory)
+    } else {
+        None
+    };
     drop(manager);
     launch(
         &Launch {

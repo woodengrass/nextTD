@@ -32,7 +32,7 @@ commands:
   enable <id>
   disable <id>
   uninstall <id>
-  desktop [DIR]
+  desktop [--debug] [DIR]
   run <id>
   version
   update";
@@ -143,17 +143,23 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
                 plugin_id(id)?,
             )?;
         }
-        ("desktop", []) => {
+        ("desktop", args) => {
+            let (debug, directory) = match args {
+                [] => (false, None),
+                [flag] if flag == "--debug" => (true, None),
+                [directory] => (false, Some(directory)),
+                [flag, directory] if flag == "--debug" && directory != "--debug" => {
+                    (true, Some(directory))
+                }
+                [directory, flag] if flag == "--debug" && directory != "--debug" => {
+                    (true, Some(directory))
+                }
+                _ => return Ok(usage_error("unexpected arguments for 'desktop'")),
+            };
             desktop::desktop(
                 Manager::load().context("loading plugin state")?,
-                std::path::Path::new("."),
-                release_tag,
-            )?;
-        }
-        ("desktop", [directory]) => {
-            desktop::desktop(
-                Manager::load().context("loading plugin state")?,
-                std::path::Path::new(directory),
+                directory.map_or(std::path::Path::new("."), std::path::Path::new),
+                debug,
                 release_tag,
             )?;
         }
