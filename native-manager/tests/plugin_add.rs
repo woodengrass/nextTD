@@ -1,6 +1,9 @@
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -69,6 +72,147 @@ fn add(state: &Path, input: &Path) -> Result<Output> {
 }
 
 #[test]
+fn interrupted_add_keeps_package_and_enabled_state_in_sync() -> Result<()> {
+    for updating in [true, false] {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        let source = root.path().join("source");
+        let temp = root.path().join("tmp");
+        fs::create_dir(&temp)?;
+        if updating {
+            package(&source, "local-test", "1", PLATFORM, "./handler")?;
+            let output = add(&state, &source)?;
+            assert!(output.status.success(), "{output:?}");
+        } else {
+            fs::create_dir(&state)?;
+        }
+        let installed = state.join("plugins/local-test");
+        let mut snapshot = json!({"installed": [], "enabled": []});
+        if updating {
+            snapshot["installed"] = json!(["local-test"]);
+            snapshot["enabled"] = json!(["local-test"]);
+        }
+        let ids = snapshot["installed"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow::anyhow!("expected installed IDs"))?;
+        ids.extend((0..300).map(|number| json!(format!("other-{number}"))));
+        let state_file = state.join("plugins.json");
+        let saved = serde_json::to_vec(&snapshot)?;
+        fs::write(&state_file, &saved)?;
+        package(&source, "local-test", "2", PLATFORM, "./handler")?;
+        let manifest = source.join("plugin.toml");
+        let body = fs::read_to_string(&manifest)?;
+        fs::write(
+            &manifest,
+            body.replace("[ipc]", "requires_plugins = [\"icons\"]\n\n[ipc]"),
+        )?;
+        let output = add_with_file_limit(&state, &temp, &source)?;
+        assert!(output.status.signal().is_some(), "{output:?}");
+
+        let listed = list(&state, &temp)?;
+        assert!(listed.status.success(), "{listed:?}");
+        assert_eq!(fs::read(state_file)?, saved);
+        if updating {
+            assert_eq!(
+                Command::new(installed.join("handler")).output()?.stdout,
+                b"1\n"
+            );
+        } else {
+            assert!(!String::from_utf8(listed.stdout)?.contains("local-test"));
+            assert!(!installed.exists());
+        }
+        assert_no_staging(&state, &temp, usize::from(updating))?;
+    }
+    Ok(())
+}
+
+fn add_with_file_limit(state: &Path, temp: &Path, input: &Path) -> Result<Output> {
+    // The kernel sends SIGXFSZ on writing a file past the process's limit.
+    Ok(Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -f 2; exec \"$@\"",
+            "sh",
+            env!("CARGO_BIN_EXE_tdnext"),
+            "plugin",
+            "add",
+        ])
+        .arg(input)
+        .env("TDNEXT_STATE_DIR", state)
+        .env("TMPDIR", temp)
+        .output()?)
+}
+
+fn list(state: &Path, temp: &Path) -> Result<Output> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_tdnext"))
+        .arg("list")
+        .env("TDNEXT_STATE_DIR", state)
+        .env("TMPDIR", temp)
+        .output()?)
+}
+
+fn assert_no_staging(state: &Path, temp: &Path, plugins: usize) -> Result<()> {
+    assert_eq!(fs::read_dir(temp)?.count(), 0, "staging leaked into TMPDIR");
+    let plugin_dir = state.join("plugins");
+    if plugin_dir.exists() {
+        assert_eq!(
+            fs::read_dir(plugin_dir)?.count(),
+            plugins,
+            "staging leaked into plugins"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_copy_leaves_no_staging() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().join("state");
+    let temp = root.path().join("tmp");
+    fs::create_dir(&temp)?;
+    let source = root.path().join("source");
+    package(&source, "local-test", "1", PLATFORM, "./handler")?;
+    fs::write(source.join("large-file"), vec![b'x'; 4096])?;
+    let interrupted = add_with_file_limit(&state, &temp, &source)?;
+    assert!(interrupted.status.signal().is_some(), "{interrupted:?}");
+    let listed = list(&state, &temp)?;
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(!String::from_utf8(listed.stdout)?.contains("local-test"));
+    assert_no_staging(&state, &temp, 0)
+}
+
+#[test]
+fn success_output_failure_does_not_fail_the_completed_install() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().join("state");
+    let source = root.path().join("source");
+    package(&source, "local-test", "1", PLATFORM, "./handler")?;
+    let (reader, writer) = UnixStream::pair()?;
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_tdnext"))
+        .args(["plugin", "add"])
+        .arg(&source)
+        .env("TDNEXT_STATE_DIR", &state)
+        .stdout(OwnedFd::from(writer))
+        .output()?;
+    assert!(state.join("plugins/local-test/handler").is_file());
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
+
+#[test]
+fn yes_without_source_prints_usage() -> Result<()> {
+    let output = Command::new(env!("CARGO_BIN_EXE_tdnext"))
+        .args(["plugin", "add", "--yes"])
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("missing source"), "{stderr}");
+    assert!(stderr.contains("usage: tdnext"), "{stderr}");
+    Ok(())
+}
+
+#[test]
 fn directory_install_and_archive_update_preserve_user_settings() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
@@ -133,6 +277,9 @@ fn rejected_packages_leave_the_installed_plugin_and_settings_intact() -> Result<
     package(&source, "local-test", "2", PLATFORM, "./absent")?;
     let missing = add(&state, &source)?;
     package(&source, "local-test", "2", PLATFORM, "./handler")?;
+    fs::set_permissions(source.join("handler"), fs::Permissions::from_mode(0o655))?;
+    let cannot_execute = add(&state, &source)?;
+    fs::set_permissions(source.join("handler"), fs::Permissions::from_mode(0o755))?;
     let manifest = source.join("plugin.toml");
     let body = fs::read_to_string(&manifest)?;
     fs::write(
@@ -149,6 +296,7 @@ fn rejected_packages_leave_the_installed_plugin_and_settings_intact() -> Result<
         (wrong_platform, "does not match"),
         (clash, "bundled plugin"),
         (missing, "not executable"),
+        (cannot_execute, "not executable"),
         (dependency, "missing-plugin"),
     ] {
         let stderr = String::from_utf8_lossy(&result.stderr);
@@ -253,6 +401,47 @@ esac
     )?;
     fs::set_permissions(curl, fs::Permissions::from_mode(0o755))?;
     Ok(())
+}
+
+#[test]
+fn sigint_at_url_confirmation_leaves_no_download_or_staging() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    download_fixture(root.path())?;
+    let temp = root.path().join("tmp");
+    let state = root.path().join("state");
+    fs::create_dir(&temp)?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tdnext"))
+        .args([
+            "plugin",
+            "add",
+            "https://example.invalid/plugin.tar.gz?download=1",
+        ])
+        .env("PATH", root.path())
+        .env("FIXTURE", root.path())
+        .env("CHECKSUM_STATUS", "200")
+        .env("TMPDIR", &temp)
+        .env("TDNEXT_STATE_DIR", &state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("missing stdout pipe"))?;
+    let mut preview = Vec::new();
+    BufReader::new(stdout).read_until(b']', &mut preview)?;
+    assert!(preview.ends_with(b"[y/N]"), "{preview:?}");
+    let pid = rustix::process::Pid::from_raw(child.id().try_into()?)
+        .ok_or_else(|| anyhow::anyhow!("missing child PID"))?;
+    rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
+    assert_eq!(
+        child.wait()?.signal(),
+        Some(rustix::process::Signal::INT.as_raw())
+    );
+    let listed = list(&state, &temp)?;
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(!String::from_utf8(listed.stdout)?.contains("web-plugin"));
+    assert_no_staging(&state, &temp, 0)
 }
 
 #[test]
