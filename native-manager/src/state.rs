@@ -5,7 +5,9 @@
 //! so a crash cannot leave a truncated `plugins.json` behind.
 
 use std::collections::BTreeSet;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use fs2::FileExt as _;
@@ -83,11 +85,19 @@ impl StateStore {
     /// the state file and telling the caller to retry after the in-flight
     /// operation (possibly one waiting on user consent) finishes.
     pub fn lock(&self) -> Result<StateLock> {
+        self.lock_checked(|_| Ok(()))
+    }
+
+    pub(crate) fn lock_checked(
+        &self,
+        check: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<StateLock> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("Cannot lock plugin state {}", self.path.display()))?;
         }
         let target = resolve_target(&self.path)?;
+        check(&target)?;
         check_writable(&target)
             .with_context(|| format!("Cannot lock plugin state {}", target.display()))?;
         let mut sidecar = target.as_os_str().to_owned();
@@ -99,40 +109,11 @@ impl StateStore {
             .truncate(false)
             .open(&sidecar)
             .with_context(|| format!("Cannot lock plugin state {}", self.path.display()))?;
-        // A child forked by another thread holds a copy of this descriptor
-        // until it execs, which can take milliseconds under load and makes
-        // the lock look busy. Retry for a bounded time, not a spin count,
-        // before treating it as a concurrent holder; a genuine holder keeps
-        // the lock far longer, so two mutations still fail fast below.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-        loop {
-            match file.try_lock_exclusive() {
-                Ok(()) => {
-                    return Ok(StateLock {
-                        _file: file,
-                        target: StateStore::new(target),
-                    });
-                }
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(error) => {
-                    if error.kind() == std::io::ErrorKind::WouldBlock {
-                        anyhow::bail!(
-                            "Plugin state {} is locked by another operation; wait for it to finish and try again",
-                            self.path.display()
-                        );
-                    }
-                    return Err(anyhow::anyhow!(
-                        "Cannot lock plugin state {}: {error}",
-                        self.path.display()
-                    ));
-                }
-            }
-        }
+        lock_with_timeout("Plugin state", &self.path, || file.try_lock_exclusive())?;
+        Ok(StateLock {
+            _file: file,
+            target: StateStore::new(target),
+        })
     }
 
     /// Atomically replace the snapshot; the target is never truncated in place.
@@ -148,6 +129,29 @@ impl StateStore {
         }
         write_atomically(&self.path, serde_json::to_string_pretty(&checked)?)
             .with_context(|| format!("Cannot save plugin state {}", self.path.display()))
+    }
+}
+
+pub(crate) fn lock_with_timeout(
+    resource: &str,
+    path: &Path,
+    try_lock: impl Fn() -> io::Result<()>,
+) -> Result<()> {
+    // A forked child can hold a descriptor for milliseconds before it execs.
+    // Allow transient contention without waiting for another mutation to finish.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => bail!(
+                "{resource} {} is locked by another operation; wait for it to finish and try again",
+                path.display()
+            ),
+            Err(error) => bail!("Cannot lock {resource} {}: {error}", path.display()),
+        }
     }
 }
 

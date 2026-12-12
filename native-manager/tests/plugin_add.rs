@@ -441,6 +441,37 @@ fn directory_install_and_archive_update_preserve_user_settings() -> Result<()> {
 }
 
 #[test]
+fn committed_state_is_readable_even_if_staging_cannot_be_removed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path();
+    package(
+        &state.join("plugins/local-test"),
+        "2",
+        PLATFORM,
+        "./handler",
+    )?;
+    fs::write(
+        state.join("plugins.json"),
+        br#"{"installed":["local-test"],"enabled":["local-test"]}"#,
+    )?;
+    let debris = state.join("plugins/.tdnext-plugin-add");
+    fs::create_dir(&debris)?;
+    fs::write(debris.join("tdnext-workspace-v1"), "")?;
+    fs::write(debris.join("old-file"), "")?;
+    fs::set_permissions(&debris, fs::Permissions::from_mode(0o500))?;
+    let listed = cli(state).arg("list").output();
+    let version = cli(state).arg("version").output();
+    fs::set_permissions(&debris, fs::Permissions::from_mode(0o700))?;
+    let listed = listed?;
+    let version = version?;
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(String::from_utf8(listed.stdout)?.contains("local-test"));
+    assert!(version.status.success(), "{version:?}");
+    assert!(String::from_utf8(version.stderr)?.contains("Cannot clean plugin staging"));
+    Ok(())
+}
+
+#[test]
 fn updating_cannot_replace_the_directory_that_contains_the_state_target() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
@@ -456,6 +487,7 @@ fn updating_cannot_replace_the_directory_that_contains_the_state_target() -> Res
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(fs::read(state_file)?, snapshot, "{output:?}");
     assert!(String::from_utf8(output.stderr)?.contains("contains plugin state"));
+    assert!(!legacy.join("saved.json.lock").exists());
     assert_eq!(
         Command::new(legacy.join("handler")).output()?.stdout,
         b"1\n"

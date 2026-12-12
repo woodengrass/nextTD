@@ -13,7 +13,7 @@ pub fn add(source: &OsStr, yes: bool) -> Result<()> {
     let id = if let Some(url) = source.to_str().filter(|value| has_scheme(value)) {
         add_from_url(url, yes)?
     } else {
-        add_plugin(|_| Ok(PathBuf::from(source)), |_| Ok(()))?
+        add_plugin(|_| Ok(PathBuf::from(source)), |_, _| Ok(()))?
     };
     if let Err(error) = writeln!(io::stdout().lock(), "Installed and enabled: {id}") {
         let _ = writeln!(
@@ -40,7 +40,7 @@ fn add_from_url(url: &str, yes: bool) -> Result<String> {
     );
     add_plugin(
         |work| fetch_archive(url, work),
-        |manifest| confirm(url, manifest, yes),
+        |manifest, dependencies| confirm(url, manifest, dependencies, yes),
     )
 }
 
@@ -118,22 +118,12 @@ fn verify_checksum(archive: &Path, checksum: &str) -> Result<()> {
     Ok(())
 }
 
-fn confirm(url: &str, manifest: &Manifest, yes: bool) -> Result<()> {
+fn confirm(url: &str, manifest: &Manifest, dependencies: &[Manifest], yes: bool) -> Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "Source: {url}")?;
-    writeln!(out, "Plugin: {} ({:?})", manifest.id, manifest.name)?;
-    if let Some(program) = &manifest.command {
-        write_program(&mut out, "View", program, &manifest.args)?;
-    }
-    let companion = manifest
-        .ipc
-        .as_ref()
-        .and_then(|ipc| ipc.companion.split_first());
-    if let Some((program, args)) = companion {
-        write_program(&mut out, "Companion", program, args)?;
-    }
-    if manifest.command.is_none() && companion.is_none() {
-        writeln!(out, "Programs: none declared")?;
+    write_plugin(&mut out, "Plugin", manifest)?;
+    for dependency in dependencies {
+        write_plugin(&mut out, "Also enabling", dependency)?;
     }
     if !yes {
         write!(out, "Install and enable this plugin? [y/N] ")?;
@@ -145,6 +135,24 @@ fn confirm(url: &str, manifest: &Manifest, yes: bool) -> Result<()> {
             answer.trim_end_matches(['\r', '\n']) == "y",
             "Installation declined"
         );
+    }
+    Ok(())
+}
+
+fn write_plugin(out: &mut impl io::Write, label: &str, manifest: &Manifest) -> io::Result<()> {
+    writeln!(out, "{label}: {} ({:?})", manifest.id, manifest.name)?;
+    if let Some(program) = &manifest.command {
+        write_program(out, "View", program, &manifest.args)?;
+    }
+    let companion = manifest
+        .ipc
+        .as_ref()
+        .and_then(|ipc| ipc.companion.split_first());
+    if let Some((program, args)) = companion {
+        write_program(out, "Companion", program, args)?;
+    }
+    if manifest.command.is_none() && companion.is_none() {
+        writeln!(out, "Programs: none declared")?;
     }
     Ok(())
 }
