@@ -3,7 +3,7 @@ mod debug;
 mod registry;
 mod wire;
 use self::{
-    registry::{Delivery, Peer, Permissions, Registry},
+    registry::{Delivery, Peer, Permissions, Registry, Ticket},
     wire::{DeadlineStream, Frame},
 };
 use crossbeam::channel::{bounded, select_biased};
@@ -72,11 +72,11 @@ impl Server {
         let token = uuid::Uuid::new_v4().to_string();
         self.registry.lock().unwrap().tickets.insert(
             token.clone(),
-            (
-                self.log.as_ref().map(|_| participant.id.clone()),
-                participant.permissions.clone(),
-                Instant::now() + Duration::from_secs(30),
-            ),
+            Ticket {
+                provider: participant.id.clone(),
+                permissions: participant.permissions.clone(),
+                expiry: Instant::now() + Duration::from_secs(30),
+            },
         );
         command
             .env("TDNEXT_PLUGIN_SOCKET", &self.path)
@@ -114,7 +114,7 @@ impl Server {
             Some("unsupported protocol version; server supports 1.0")
         } else if !permit
             .as_ref()
-            .is_some_and(|(_, _, expiry)| *expiry > Instant::now())
+            .is_some_and(|ticket| ticket.expiry > Instant::now())
         {
             Some("invalid or expired credential")
         } else {
@@ -122,7 +122,7 @@ impl Server {
         };
         if let Some(reason) = reason {
             self.rejected(
-                permit.as_ref().and_then(|(plugin, _, _)| plugin.as_deref()),
+                permit.as_ref().map(|ticket| ticket.provider.as_str()),
                 reason,
             );
             return wire::write(
@@ -132,7 +132,11 @@ impl Server {
                 },
             );
         }
-        let (plugin, permissions, _) = permit.unwrap();
+        let Ticket {
+            provider,
+            permissions,
+            ..
+        } = permit.unwrap();
         // A terminal participant can connect before its dependencies have
         // initialized. Only this connection waits, never the PTY launcher.
         // Leave time to send a rejection within the overall handshake deadline.
@@ -145,7 +149,7 @@ impl Server {
             }
             if Instant::now() >= deadline {
                 let reason = format!("required services unavailable: {}", missing.join(", "));
-                self.rejected(plugin.as_deref(), &reason);
+                self.rejected(Some(&provider), &reason);
                 return wire::write(&mut handshake, &Frame::Reject { reason });
             }
             thread::sleep(
@@ -166,7 +170,7 @@ impl Server {
         let (changed, changes) = bounded(1);
         let mut writer = socket.try_clone()?;
         let peer = Peer {
-            plugin,
+            provider,
             socket: socket.try_clone()?,
             out,
             changed,

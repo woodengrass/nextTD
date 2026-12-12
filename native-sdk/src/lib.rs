@@ -170,6 +170,9 @@ impl Client {
         }
     }
     pub fn provide(&mut self, key: &str, label: &str) -> io::Result<Registration> {
+        if !wire::valid_label(label) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid label"));
+        }
         self.request(Operation::Provide {
             key: key.into(),
             label: label.into(),
@@ -294,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn provide_inbox_overflow_closes_the_connection() {
+    fn provide_rejects_invalid_labels_before_writing_and_closes_on_inbox_overflow() {
         let (reader, mut server) = UnixStream::pair().unwrap();
         server
             .set_read_timeout(Some(Duration::from_millis(500)))
@@ -308,11 +311,12 @@ mod tests {
         let host = thread::spawn(move || {
             let Frame::Request {
                 id,
-                operation: Operation::Provide { .. },
+                operation: Operation::Provide { label, .. },
             } = wire::read(&mut server).unwrap()
             else {
                 panic!("expected a registration request");
             };
+            assert_eq!(label, "Example");
             for _ in 0..65 {
                 wire::write(
                     &mut server,
@@ -334,6 +338,14 @@ mod tests {
             );
             server.read(&mut [0])
         });
+        let overlong = "é".repeat(65);
+        for label in ["", "contains\tcontrol", &overlong] {
+            let Err(error) = client.provide("example.service", label) else {
+                panic!("invalid label was registered");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), "invalid label");
+        }
         let Err(error) = client.provide("example.service", "Example") else {
             panic!("overflowing the inbox should fail provide");
         };
