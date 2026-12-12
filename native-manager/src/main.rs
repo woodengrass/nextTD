@@ -1,4 +1,4 @@
-//! The `tdnext` management CLI: list, install, enable, disable, uninstall,
+//! The `tdnext` management CLI: plugin add, list, install, enable, disable, uninstall,
 //! desktop, run, version, and update.
 //!
 //! Settings and the CLI share the `tdnext_manager` library; content programs
@@ -25,6 +25,7 @@ use tdnext_manager::{Action, Manager};
 const USAGE: &str = "usage: tdnext <command> [arguments]
 
 commands:
+  plugin add <path>
   list
   install <id>
   enable <id>
@@ -69,6 +70,7 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
     if !matches!(
         command,
         "list"
+            | "plugin"
             | "install"
             | "enable"
             | "disable"
@@ -84,6 +86,10 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         id.to_str().context("plugin ID must be UTF-8")
     }
     match (command, rest) {
+        ("plugin", [verb, source]) if verb == "add" => {
+            let id = tdnext_manager::add_local_plugin(std::path::Path::new(source))?;
+            println!("Installed and enabled: {id}");
+        }
         ("version", []) => println!(
             "{}",
             release_tag.unwrap_or("development build (not a release)")

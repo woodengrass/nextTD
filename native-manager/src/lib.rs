@@ -10,11 +10,13 @@ pub mod catalog;
 mod executable_path;
 pub mod graph;
 pub mod installer;
+mod plugin_add;
 pub mod state;
 mod state_dir;
 
 pub use catalog::Manifest;
 pub use executable_path::current_exe;
+pub use plugin_add::add_local_plugin;
 pub use state::State;
 
 use std::collections::{BTreeMap, BTreeSet};

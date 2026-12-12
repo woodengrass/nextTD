@@ -36,6 +36,7 @@ pub struct Manifest {
     pub name: String,
     pub description: String,
     pub version: String,
+    pub platform: Option<String>,
     pub placement: String,
     pub command: Option<String>,
     pub args: Vec<String>,
@@ -82,6 +83,7 @@ impl Manifest {
             name: id.to_string(),
             description: id.to_string(),
             version: "0.1.0".to_string(),
+            platform: None,
             placement: "sidebar".to_string(),
             command,
             args: Vec::new(),
@@ -124,6 +126,7 @@ struct RawManifest {
     description: Option<String>,
     #[serde(default)]
     version: Option<String>,
+    platform: Option<String>,
     #[serde(default)]
     placement: Option<String>,
     #[serde(default)]
@@ -461,6 +464,7 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         name,
         description,
         version,
+        platform: raw.platform,
         placement,
         command,
         args,
@@ -584,24 +588,34 @@ capabilities = ["icons.provider"]
 /// Resolve a relative program path against the manifest's own directory, so a
 /// custom view keeps working no matter where the manager runs from. Bare
 /// names stay bare for `PATH` lookup; the TOML schema is unchanged.
-fn absolutize_command(path: &Path, manifest: &mut Manifest) {
-    if let Some(program) = manifest
-        .ipc
-        .as_mut()
-        .and_then(|ipc| ipc.companion.first_mut())
-        && program.contains('/')
-        && let Some(dir) = path.parent()
+pub(crate) fn absolutize_commands(path: &Path, manifest: &mut Manifest) {
+    let Some(dir) = path.parent() else { return };
+    for program in manifest
+        .command
+        .iter_mut()
+        .chain(
+            manifest
+                .ipc
+                .iter_mut()
+                .filter_map(|ipc| ipc.companion.first_mut()),
+        )
+        .chain(manifest.requires_executables.iter_mut())
     {
-        *program = dir.join(&*program).display().to_string();
+        if program.contains('/') {
+            *program = dir.join(&*program).display().to_string();
+        }
     }
-    let Some(command) = manifest.command.clone() else {
-        return;
-    };
-    if command.contains('/')
-        && let Some(dir) = path.parent()
-    {
-        manifest.command = Some(dir.join(&command).display().to_string());
-    }
+}
+
+pub(crate) fn read_manifest(path: &Path) -> Result<Manifest> {
+    let raw = toml::from_str(&std::fs::read_to_string(path)?)
+        .with_context(|| format!("Invalid plugin manifest {}", path.display()))?;
+    validate(path, raw).map_err(|error| anyhow::anyhow!("{}", error.diagnostic))
+}
+
+pub(crate) fn declared_id(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    toml::from_str::<RawManifest>(&text).ok()?.id
 }
 
 /// Discover native manifests under `<root>/*/plugin.toml`.
@@ -654,7 +668,7 @@ pub fn discover(roots: &[&Path]) -> (BTreeMap<String, Manifest>, BTreeMap<String
             }
             match validate(&path, raw) {
                 Ok(mut manifest) => {
-                    absolutize_command(&path, &mut manifest);
+                    absolutize_commands(&path, &mut manifest);
                     manifests.insert(manifest.id.clone(), manifest);
                 }
                 Err(rejected) => {
