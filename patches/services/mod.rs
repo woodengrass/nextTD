@@ -13,7 +13,7 @@ use std::{
     net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
@@ -30,6 +30,7 @@ struct Server {
     path: PathBuf,
     participants: Vec<Participant>,
     registry: Mutex<Registry>,
+    log: Option<fs::File>,
 }
 static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
 impl Server {
@@ -52,7 +53,7 @@ impl Server {
         self.registry.lock().unwrap().tickets.insert(
             token.clone(),
             (
-                participant.id.clone(),
+                self.log.as_ref().map(|_| participant.id.clone()),
                 participant.permissions.clone(),
                 Instant::now() + Duration::from_secs(30),
             ),
@@ -62,17 +63,12 @@ impl Server {
             .env("TDNEXT_PLUGIN_TOKEN", token);
     }
     fn rejected(&self, plugin: Option<&str>, reason: &str) {
-        let registry = self.registry.lock().unwrap();
-        if let Some(plugin) = plugin {
-            debug::record(
-                registry.log.as_ref(),
-                format_args!("rejected handshake for plugin {plugin:?}: {reason}"),
-            );
-        } else {
-            debug::record(
-                registry.log.as_ref(),
-                format_args!("rejected handshake: {reason}"),
-            );
+        if let Some(log) = &self.log {
+            let message = match plugin {
+                Some(plugin) => format!("rejected handshake for plugin {plugin:?}: {reason}\n"),
+                None => format!("rejected handshake: {reason}\n"),
+            };
+            debug::write(log, &message);
         }
     }
     fn connect(&self, mut socket: UnixStream) -> io::Result<()> {
@@ -101,7 +97,7 @@ impl Server {
         };
         if let Some(reason) = reason {
             self.rejected(
-                permit.as_ref().map(|(plugin, _, _)| plugin.as_str()),
+                permit.as_ref().and_then(|(plugin, _, _)| plugin.as_deref()),
                 reason,
             );
             return wire::write(
@@ -122,7 +118,7 @@ impl Server {
             }
             if Instant::now() >= deadline {
                 let reason = format!("required services unavailable: {}", missing.join(", "));
-                self.rejected(Some(&plugin), &reason);
+                self.rejected(plugin.as_deref(), &reason);
                 return wire::write(&mut socket, &Frame::Reject { reason });
             }
             thread::sleep(Duration::from_millis(50));
@@ -160,12 +156,28 @@ impl Server {
                 }
             }
         });
+        let mut events = self.log.as_ref().map(|_| String::new());
         while let Ok(frame) = wire::read(&mut socket) {
-            if !self.registry.lock().unwrap().dispatch(id, frame) {
+            let keep_connected = self
+                .registry
+                .lock()
+                .unwrap()
+                .dispatch(id, frame, events.as_mut());
+            if let (Some(log), Some(events)) = (&self.log, &mut events) {
+                debug::write(log, events);
+                events.clear();
+            }
+            if !keep_connected {
                 break;
             }
         }
-        self.registry.lock().unwrap().disconnect(id);
+        self.registry
+            .lock()
+            .unwrap()
+            .disconnect(id, events.as_mut());
+        if let (Some(log), Some(events)) = (&self.log, events) {
+            debug::write(log, &events);
+        }
         Ok(())
     }
 }
@@ -196,28 +208,20 @@ impl Drop for Companions {
     }
 }
 
-fn record_exit(log: Option<&fs::File>, status: ExitStatus) {
-    debug::record(log, format_args!("\nCompanion exited: {status}"));
-}
-
 pub fn start(session: &Path) -> io::Result<Option<Companions>> {
     let Some(config) = std::env::var_os("TDNEXT_SERVICE_CONFIG") else {
         return Ok(None);
     };
-    let log_dir = std::env::var_os("TDNEXT_SERVICE_LOG_DIR").map(PathBuf::from);
-    let mut registry = Registry::default();
-    registry.log = log_dir
-        .as_ref()
-        .map(|dir| debug::open(&dir.join("services.log")))
-        .transpose()?;
     let config = PathBuf::from(config);
     let participants = serde_json::from_slice(&fs::read(&config)?)?;
     let path = config.with_file_name("services.sock");
     let listener = UnixListener::bind(&path)?;
+    let log_dir = std::env::var_os("TDNEXT_SERVICE_LOG_DIR").map(PathBuf::from);
     let server = Arc::new(Server {
         path,
         participants,
-        registry: Mutex::new(registry),
+        registry: Mutex::new(Registry::default()),
+        log: log_dir.as_deref().and_then(debug::open_session),
     });
     SERVER
         .set(server.clone())
@@ -233,11 +237,13 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
             .collect();
         let mut reported = BTreeSet::new();
         let report_after = Instant::now() + Duration::from_secs(4);
-        let mut children = Vec::<(Child, Option<fs::File>)>::new();
+        let mut children = Vec::<(Child, Option<debug::Capture>)>::new();
         loop {
             children.retain_mut(|(child, log)| {
                 if let Ok(Some(status)) = child.try_wait() {
-                    record_exit(log.as_ref(), status);
+                    if let Some(log) = log.take() {
+                        log.finish(format_args!("Companion exited: {status}"));
+                    }
                     false
                 } else {
                     true
@@ -246,11 +252,15 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
             let available = {
                 let mut r = s.registry.lock().unwrap();
                 r.expire();
-                r.peers
-                    .values()
-                    .filter(|p| p.ready)
-                    .flat_map(|p| p.services.keys().cloned())
-                    .collect::<BTreeSet<_>>()
+                if waiting.is_empty() {
+                    BTreeSet::new()
+                } else {
+                    r.peers
+                        .values()
+                        .filter(|p| p.ready)
+                        .flat_map(|p| p.services.keys().cloned())
+                        .collect::<BTreeSet<_>>()
+                }
             };
             waiting.retain(|p| {
                 if !p.permissions.requires.iter().all(|k| available.contains(k)) {
@@ -262,11 +272,17 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                             .filter(|k| !available.contains(*k))
                             .map(String::as_str)
                             .collect();
-                        log::warn!(
-                            "{} waiting for required services: {}",
-                            p.id,
-                            missing.join(", ")
-                        );
+                        let missing = missing.join(", ");
+                        log::warn!("{} waiting for required services: {missing}", p.id);
+                        if let Some(log) = &s.log {
+                            debug::write(
+                                log,
+                                &format!(
+                                    "plugin {:?} waiting for required services: {missing}\n",
+                                    p.id
+                                ),
+                            );
+                        }
                     }
                     return true;
                 }
@@ -284,16 +300,16 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                     .stderr(Stdio::null());
                 s.credential(&mut command, p);
                 let log = log_dir.as_ref().and_then(|dir| {
-                    match debug::open(&dir.join(format!("plugin-{}.log", p.id))).and_then(|log| {
-                        command.stdout(log.try_clone()?).stderr(log.try_clone()?);
-                        Ok(log)
-                    }) {
+                    match debug::Capture::start(dir, &p.id, &mut command) {
                         Ok(log) => Some(log),
                         Err(error) => {
-                            debug::record(
-                                s.registry.lock().unwrap().log.as_ref(),
-                                format_args!("opening companion log for {}: {error}", p.id),
-                            );
+                            log::warn!("Plugin debug logging unavailable for {}: {error}", p.id);
+                            if let Some(log) = &s.log {
+                                debug::write(
+                                    log,
+                                    &format!("opening companion log for {}: {error}\n", p.id),
+                                );
+                            }
                             None
                         }
                     }
@@ -301,7 +317,9 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                 match command.spawn() {
                     Ok(child) => children.push((child, log)),
                     Err(error) => {
-                        debug::record(log.as_ref(), format_args!("starting {}: {error}", p.id));
+                        if let Some(log) = log {
+                            log.finish(format_args!("starting {}: {error}", p.id));
+                        }
                         log::error!("starting {}: {}", p.id, error);
                     }
                 }
@@ -315,8 +333,12 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
         }
         for (mut child, log) in children {
             let _ = child.kill();
-            if let Ok(status) = child.wait() {
-                record_exit(log.as_ref(), status);
+            let status = child.wait();
+            if let Some(log) = log {
+                match status {
+                    Ok(status) => log.finish(format_args!("Companion exited: {status}")),
+                    Err(error) => log.finish(format_args!("Waiting for companion: {error}")),
+                }
             }
         }
     });

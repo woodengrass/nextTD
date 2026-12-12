@@ -1,4 +1,5 @@
 mod config;
+mod debug;
 #[path = "../../native-common/executable_path.rs"]
 mod executable_path;
 #[path = "../../native-common/logical_path.rs"]
@@ -136,7 +137,7 @@ fn run(args: Args) -> Result<ExitCode> {
         };
         command.env("TDNEXT_STATE_DIR", env::current_dir()?.join(path));
     }
-    let status = command
+    command
         .env("ZELLIJ_SOCKET_DIR", socket_dir(&directory)?)
         .args(["--config"])
         .arg(&config_path)
@@ -151,9 +152,9 @@ fn run(args: Args) -> Result<ExitCode> {
         .env("TDNEXT_DIRECTORY", &directory)
         .env("TDNEXT_LOGICAL_DIRECTORY", &logical_directory)
         .env("XDG_CACHE_HOME", temp.path().join("cache"))
-        .current_dir(&directory)
-        .status()
-        .context("running desktop core")?;
+        .current_dir(&directory);
+    let _debug_logs = debug::configure(&mut command);
+    let status = command.status().context("running desktop core")?;
     if !status.success() {
         bail!("desktop core exited with {status}");
     }

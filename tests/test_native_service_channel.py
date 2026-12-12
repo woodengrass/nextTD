@@ -219,7 +219,7 @@ def test_debug_desktop_replaces_logs_and_records_companion_and_registry_activity
             f'registered plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
             f'revoked plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
             "rejected handshake: invalid or expired credential",
-            "waiting waiting for required services: test.missing-service",
+            'plugin "waiting" waiting for required services: test.missing-service',
         )
         assert "bogus-test-token" not in registry
         assert "old service registration" not in registry
@@ -234,19 +234,20 @@ def test_unwritable_debug_logs_leave_service_handlers_available(
 ) -> None:
     logs = Path(native_env_without_btop[0]["TDNEXT_STATE_DIR"]) / "logs"
     logs.mkdir(mode=0o500)
+    if os.access(logs, os.W_OK):
+        # Even a privileged runner cannot remove a directory with remove_file.
+        (logs / "services.log").mkdir()
     companions = {"working": ("Hold Probe", f'provides = ["{OPEN_WITH}"]')}
     with desktop(tmp_path, native_env_without_btop, companions, debug=True) as (tmux, tag, _):
         def screen() -> str:
             return tmux("capture-pane", "-p", "-t", tag, check=False).stdout
 
         wait_for(lambda: "chosen directory/" in screen())
-        try:
-            wait_for((tmp_path / "working.ready").exists, timeout=5)
-        finally:
-            tmux("send-keys", "-t", tag, "o")
-            menu = wait_for(lambda: text if "Open directory with" in (text := screen())
-                            and "Looking for handlers" not in text else None)
-            assert "Hold Probe" in menu, menu
+        wait_for((tmp_path / "working.ready").exists, timeout=5)
+        tmux("send-keys", "-t", tag, "o")
+        menu = wait_for(lambda: text if "Open directory with" in (text := screen())
+                        and "Looking for handlers" not in text else None)
+        assert "Hold Probe" in menu, menu
         tmux("send-keys", "-t", tag, "C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe")
 

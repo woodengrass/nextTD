@@ -134,6 +134,7 @@ Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑�
 
 - `tdnext version` 確認桌面版本，`tdnext list` 確認 ID 已啟用並查看 manifest 診斷。測試時可把 `TDNEXT_STATE_DIR` 指到獨立的測試目錄；安裝、`list`、`enable` 和啟動桌面都用同一個設定。
 - 選單空白時，確認 Files 已啟用、選取對應的檔案或目錄，並重新啟動桌面。檢查 `provides` 的鍵名、`companion` 的執行權限、所需服務，以及是否完成 `provide` 和 `ready`；`Registration` 被 drop 會撤銷註冊。以工作執行緒處理同步 IPC，避免卡住 UI。
-- 用 `tdnext desktop --debug [DIR]` 啟動，終端會印出狀態目錄下的 `logs/` 路徑。`plugin-<id>.log` 收集各 companion 的 stdout、stderr 和結束狀態；`services.log` 記錄服務註冊、撤銷（插件 ID、服務鍵和標籤）以及握手被拒的原因。
-- 每次除錯啟動會取代上次的記錄；一般模式不寫入這些檔案。同一狀態目錄一次只能開一個除錯桌面。
+- 用 `tdnext desktop --debug [DIR]` 啟動。進入桌面畫面前，終端會印出狀態目錄下的 `logs/` 路徑；可從另一個終端查看記錄，或按 `Ctrl+q` 回到原終端後再查看。
+- `plugin-<id>.log` 收集各 companion 的 stdout、stderr 和結束狀態，每個檔案最多 4 MiB，超額輸出會捨棄。`services.log` 記錄服務註冊、撤銷（插件 ID、服務鍵和標籤）以及握手被拒的原因。若 `requires` 宣告的服務尚未就緒，companion 會先等待；約 4 秒後仍缺少的服務會記在 `services.log`，companion 啟動前不會有自己的記錄檔。
+- 每次開始寫入除錯記錄時會取代上次的記錄；一般模式不寫入這些檔案。無法寫入記錄時會顯示提示，桌面及插件服務仍會啟動。同一狀態目錄一次只能有一個桌面寫入除錯記錄。
 - 透過桌面啟動來測 IPC；直接執行 companion 會缺 `TDNEXT_PLUGIN_SOCKET`／`TDNEXT_PLUGIN_TOKEN`。不要把 token 寫進記錄。
