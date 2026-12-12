@@ -1,0 +1,137 @@
+# Terminal Desktop Next 插件作者指南
+
+這份指南用一個 Rust 服務插件，在 Files 選取目錄後的 `o` 選單加入「Show directory」。插件以你的帳號權限執行。請用與桌面版本相符的 SDK revision；目前 SDK、manifest、IPC 和插件成品的跨版本相容性都還沒定案。
+
+## 1. 建立獨立專案
+
+準備可執行的 `tdnext`（須有 `plugin add`，以及隨桌面提供的 patched Zellij）與 Rust 1.95。在任意工作目錄建立一個專案，不必 clone 桌面程式碼：
+
+```sh
+cargo new show-directory
+cd show-directory
+```
+
+在 `Cargo.toml` 的 `[dependencies]` 加上：
+
+```toml
+tdnext-sdk = { git = "https://github.com/woodengrass/nextTD" }
+```
+
+Cargo 會從 Git repo 找到 `native-sdk/` 裡的 `tdnext-sdk` 套件。可以再加 `rev = "<桌面對應的 commit>"` 固定版本；SDK 沒有發布到 crates.io。
+
+將 `src/main.rs` 換成：
+
+```rust
+use std::{io, path::Path};
+use tdnext_sdk::open_with::{new_pane, serve};
+
+fn main() -> io::Result<()> {
+    serve("Show directory", |directory| {
+        new_pane(
+            directory,
+            Path::new("/bin/sh"),
+            &["-c", "pwd; printf '\\nPress Enter to close.\\n'; read -r reply"],
+        )
+    })
+}
+```
+
+`serve` 會註冊一個目錄 handler，再宣告就緒並等待呼叫。`new_pane` 在選取的目錄開啟浮動窗格；窗格中的 shell 結束後會關閉。
+
+## 2. 加入 manifest 並安裝
+
+```sh
+mkdir -p package
+```
+
+建立 `package/plugin.toml`：
+
+```toml
+id = "show-directory"
+name = "Show directory"
+description = "Show the directory selected in Files"
+version = "0.1.0"
+manifest_version = 2
+api_version = 1
+capabilities = ["desktop.service"]
+
+[ipc]
+companion = ["./show-directory"]
+provides = ["tdnext.open-with.v1"]
+```
+
+```sh
+cargo build --release
+cp target/release/show-directory package/
+tdnext plugin add package
+tdnext list
+tdnext enable files
+tdnext desktop .
+```
+
+`list` 應顯示 `show-directory` 為 `enabled`。從既有 Zellij 工作階段以外啟動桌面。用方向鍵選取 `package` 目錄並按 `o`，應能選到 **Show directory**；按 Enter 會在浮動窗格顯示剛選取的路徑。若桌面已在執行，先用 `Ctrl+q` 結束，再重新開啟，讓桌面重讀插件清單。Shell 也啟用時，兩個目錄 handler 會並列。
+
+`plugin add` 先暫存並檢查整個套件，再安裝及啟用；相同 ID 再加一次會換成新的套件內容並保留桌面設定。套件目錄會被整體替換：插件自己的持久資料應放在套件目錄以外，例如使用獨立的 XDG 資料目錄。目錄或封存檔只能包含一般檔案與目錄；封存檔的 `plugin.toml` 必須在根目錄。套件內的執行檔以 `./程式` 或 `bin/程式` 表示，必須有執行權限；路徑不可是絕對路徑，也不可含 `..`。不含 `/` 的名稱由桌面在 state 的 `bin/`、桌面執行檔旁及 `PATH` 查找。缺少的外部程式請先自行安裝。
+
+### 發行封存檔與 HTTPS 網址
+
+要打包供他人安裝，在 `plugin.toml` 的頂層（`[ipc]` 之前）加入 `platform = "linux-x86_64"` 或 `platform = "macos-arm64"`，使用該平台建置的執行檔。封存檔一定要宣告 `platform`；本機目錄可以省略，若有填也會檢查是否符合本機。
+
+```sh
+COPYFILE_DISABLE=1 tar -czf show-directory-linux-x86_64.tar.gz -C package .
+tdnext plugin add ./show-directory-linux-x86_64.tar.gz
+```
+
+也可以從 HTTPS 下載同一種封存檔（需要 `curl`）。例如：
+
+```sh
+tdnext plugin add https://example.org/releases/show-directory-linux-x86_64.tar.gz
+tdnext plugin add --yes https://example.org/releases/show-directory-linux-x86_64.tar.gz
+```
+
+發布者可以把 `sha256sum show-directory-linux-x86_64.tar.gz`（macOS 用 `shasum -a 256`）的單行輸出存為同名的 `.tar.gz.sha256` 並一起發布。有摘要時會下載並比對，不符就拒絕；沒有時會印出提示並繼續。CLI 會列出來源網址、插件 ID、名稱與 manifest 中的 view／companion 命令，輸入 `y` 才安裝；`--yes` 仍列出資訊，但略過提示。請自行判斷下載來源是否可信。
+
+## 3. Manifest 與 IPC 欄位
+
+| 欄位 | 用途 |
+| --- | --- |
+| `id`、`name`、`description`、`version` | 都是必填字串；ID 格式為 `[a-z][a-z0-9_-]*`，不可和內建插件重名。`name` 是插件名稱，選單標籤由服務註冊時另外指定。 |
+| `manifest_version`、`api_version` | 有 `[ipc]` 用 `2`，無 `[ipc]` 用 `1`；目前 `api_version = 1`。 |
+| `capabilities` | 必須有且只有一個角色：`desktop.service`（背景服務）、`desktop.view`（窗格）、`desktop.host`（桌面外框）、`icons.provider`（圖示提供者）。目前桌面仍使用內附的 host 執行檔啟動。 |
+| `command`、`args`、`placement`、`icon`、`icon_key` | View 用 `command` 指定執行檔、`args` 傳參數，`placement` 可用 `sidebar`（預設）或 `header`；`icon` 為 1–4 個簡單的終端機字形，`icon_key` 為圖示查詢鍵。 |
+| `view_interfaces`、`host_interfaces` | View 宣告需要的介面，如 `tdnext.terminal-view.v1`；host 宣告提供的介面，啟用時要相容。 |
+| `requires_plugins`、`requires_executables` | 依賴的插件 ID 與執行檔清單。安裝及啟用會解析插件依賴，找不到的執行檔須事先準備。 |
+| `platform` | 發行封存檔的目標平台；本機目錄選填。 |
+
+`[ipc]` 可用於 view 與 service：
+
+- `companion`：背景程式的 argv，第一項是執行檔。`desktop.service` 必須指定；view 省略時由 view 程式本身連線。
+- `provides`：允許對外註冊的服務鍵。
+- `requires`、`optional`：允許查詢及呼叫的服務鍵。Companion 會等所有 `requires` 都有就緒的提供者才啟動；`optional` 不會擋啟動，可能查到空清單。
+- `publishes`、`subscribes`：允許發布或訂閱的事件鍵。使用 SDK 的 `Event<T>`、`emit`、`subscribe` 接收同一套資料格式；內建的 `SERVICES_CHANGED` 可用來重新查詢提供者。
+
+## 4. Files 的服務鍵與派送
+
+Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑的位元組陣列，例如 `{"path":[47,116,109,112]}` 是 `/tmp`，也能保留非 UTF-8 檔名；在 Rust 裡用 `Request::new` 及 `request.path()` 處理。三種請求的差別如下：
+
+| 服務鍵 | Files 何時列出 | 請求 |
+| --- | --- | --- |
+| `tdnext.open-with.v1` | 選取目錄 | `path` 是目錄，不帶 `instruction`。 |
+| `tdnext.explain-file.v1` | 選取檔案 | `path` 是檔案，不帶 `instruction`。 |
+| `tdnext.edit-file.v1` | 選取檔案 | `path` 是檔案；選定 handler 後，Files 會提示輸入一行 `instruction` 字串。 |
+
+三者的成功回覆都是 JSON `null`（Rust 的 `Ok(())`），失敗為錯誤字串，Files 會顯示錯誤。回覆成功可表示已啟動工作（例如已開啟工具窗格）而非等互動工具退出。只提供目錄功能可用 `open_with::serve`；提供多個動作用 `serve_actions` 搭配 `Action::{Directory, Explain, Edit}`。內建 OpenCode 插件同時示範這三個鍵。
+
+`Client::handlers(key)` 會列出該鍵所有已就緒的註冊，附 `instance` 和標籤；Files 把可用 handler 全部列出。每次呼叫只派給所選的 `instance` 一次，不自動更換提供者或重試。核心約 4 秒後回 `timeout`（不代表提供者的工作已取消）；提供者撤銷註冊或斷線時會移除該 handler，已在途或仍指向舊實例的呼叫可收到 `provider_gone`。SDK 等單次請求回覆的上限是 6 秒。不要重用上次工作階段的實例 ID。
+
+## 5. 定義新服務鍵
+
+1. 選一個自己管理的命名空間，如 `mytool.summarize.v1`，把鍵名與 JSON 請求／回覆格式寫在提供者與呼叫者可共用的 Rust crate 中。用 Serde 定義雙方的型別。
+2. 提供者在 manifest 的 `provides` 宣告鍵，程式以 `Client::connect()` 連線、呼叫 `provide(key, label)`，保留回傳的 `Registration`，再呼叫 `ready()`。從 `next_message()` 取得 `Message::Call { id, key, value }`，反序列化 `value` 後以 `reply(id, Ok(value))` 或 `reply(id, Err(字串))` 回覆。
+3. 呼叫者在 `requires` 或 `optional` 宣告相同的鍵，透過 `handlers(key)` 列出實例，再以 `call::<_, Reply>(key, instance, request)` 呼叫。若呼叫者要保存預設提供者，讓使用者選擇；核心不會代選。新鍵可以由你自己的插件呼叫；Files 的 `o` 選單只查上一節的三個鍵。
+
+## 6. 除錯
+
+- `tdnext version` 確認桌面版本，`tdnext list` 確認 ID 已啟用並查看 manifest 診斷。測試時可把 `TDNEXT_STATE_DIR` 指到獨立的測試目錄；安裝、`list`、`enable` 和啟動桌面都用同一個設定。
+- 選單空白時，確認 Files 已啟用、選取對應的檔案或目錄，並重新啟動桌面。檢查 `provides` 的鍵名、`companion` 的執行權限、所需服務，以及是否完成 `provide` 和 `ready`；`Registration` 被 drop 會撤銷註冊。以工作執行緒處理同步 IPC，避免卡住 UI。
+- 直接在一般終端執行 companion 會缺 `TDNEXT_PLUGIN_SOCKET`／`TDNEXT_PLUGIN_TOKEN`。透過桌面啟動來測 IPC。Companion 的 stdout/stderr 不會顯示在桌面；開發時可暫時把啟動和回呼錯誤寫到自己指定的本機記錄檔。不要把 token 寫進記錄。
