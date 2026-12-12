@@ -446,6 +446,7 @@ fn committed_state_is_readable_even_if_staging_cannot_be_removed() -> Result<()>
     let state = root.path();
     package(
         &state.join("plugins/local-test"),
+        "local-test",
         "2",
         PLATFORM,
         "./handler",

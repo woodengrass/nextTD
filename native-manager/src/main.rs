@@ -67,7 +67,12 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         }
         _ => (),
     }
-    tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
+    if matches!(
+        command,
+        "version" | "update" | "shell-provider" | "opencode-provider"
+    ) {
+        tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
+    }
     if rest.is_empty() && command == "shell-provider" {
         let executable = tdnext_manager::current_exe()?;
         tdnext_sdk::open_with::serve("Shell", |directory| {
