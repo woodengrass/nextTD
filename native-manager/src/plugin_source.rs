@@ -3,19 +3,24 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest as _, Sha256};
-use tdnext_manager::{Manifest, add_local_plugin};
+use tdnext_manager::{Manifest, add_plugin};
 
 pub fn add(source: &OsStr, yes: bool) -> Result<()> {
     let id = if let Some(url) = source.to_str().filter(|value| has_scheme(value)) {
         add_from_url(url, yes)?
     } else {
-        add_local_plugin(Path::new(source), |_| Ok(()))?
+        add_plugin(|_| Ok(PathBuf::from(source)), |_| Ok(()))?
     };
-    println!("Installed and enabled: {id}");
+    if let Err(error) = writeln!(io::stdout().lock(), "Installed and enabled: {id}") {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tdnext: Installed and enabled: {id} (could not write to stdout: {error})"
+        );
+    }
     Ok(())
 }
 
@@ -33,22 +38,34 @@ fn add_from_url(url: &str, yes: bool) -> Result<String> {
         url.starts_with("https://"),
         "Only https:// URLs are supported for plugin downloads"
     );
-    let work = tempfile::tempdir()?;
-    let archive = work.path().join("plugin.tar.gz");
+    add_plugin(
+        |work| fetch_archive(url, work),
+        |manifest| confirm(url, manifest, yes),
+    )
+}
+
+fn fetch_archive(url: &str, work: &Path) -> Result<PathBuf> {
+    // An orphaned curl must not be able to open a later add's download path.
+    let work = tempfile::tempdir_in(work)?.keep();
+    let archive = work.join("plugin.tar.gz");
     let status = download(url, &archive)?;
     ensure!(status == 200, "Cannot download {url}: HTTP {status}");
 
-    let checksum = work.path().join("plugin.tar.gz.sha256");
+    let checksum = work.join("plugin.tar.gz.sha256");
     let (path, query) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
+    let mut out = io::stdout().lock();
     match download(&format!("{path}.sha256{query}"), &checksum)? {
         200 => {
             verify_checksum(&archive, &fs::read_to_string(checksum)?)?;
-            println!("Verified SHA-256 for {url}");
+            writeln!(out, "Verified SHA-256 for {url}")?;
         }
-        404 | 410 => println!("No .sha256 published for {url}; proceeding without a checksum"),
+        404 | 410 => writeln!(
+            out,
+            "No .sha256 published for {url}; proceeding without a checksum"
+        )?,
         status => bail!("Cannot download the .sha256 for {url}: HTTP {status}"),
     }
-    add_local_plugin(&archive, |manifest| confirm(url, manifest, yes))
+    Ok(archive)
 }
 
 fn download(url: &str, output: &Path) -> Result<u16> {

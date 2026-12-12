@@ -127,7 +127,7 @@ Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑�
 ## 5. 定義新服務鍵
 
 1. 選一個自己管理的命名空間，如 `mytool.summarize.v1`，把鍵名與 JSON 請求／回覆格式寫在提供者與呼叫者可共用的 Rust crate 中。用 Serde 定義雙方的型別。
-2. 提供者在 manifest 的 `provides` 宣告鍵，程式以 `Client::connect()` 連線、呼叫 `provide(key, label)`，保留回傳的 `Registration`，再呼叫 `ready()`。從 `next_message()` 取得 `Message::Call { id, key, value }`，反序列化 `value` 後以 `reply(id, Ok(value))` 或 `reply(id, Err(字串))` 回覆。
+2. 提供者在 manifest 的 `provides` 宣告鍵，程式以 `Client::connect()` 連線、呼叫 `provide(key, label)`，保留回傳的 `Registration`，再呼叫 `ready()`。從 `next_message()` 取得 `Message::Call { id, key, value }`，反序列化 `value` 並處理後，以 `client.reply(id, Ok(value))` 或 `client.reply::<Reply>(id, Err(error))` 回覆，其中 `Reply` 是成功回覆的型別，`error` 是 `String`。
 3. 呼叫者在 `requires` 或 `optional` 宣告相同的鍵，透過 `handlers(key)` 列出實例，再以 `call::<_, Reply>(key, instance, request)` 呼叫。若呼叫者要保存預設提供者，讓使用者選擇；核心不會代選。新鍵可以由你自己的插件呼叫；Files 的 `o` 選單只查上一節的三個鍵。
 
 ## 6. 除錯

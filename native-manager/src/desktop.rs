@@ -18,7 +18,7 @@ fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
-pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -> Result<()> {
+pub fn desktop(manager: Manager, directory: &Path, release_tag: Option<&str>) -> Result<()> {
     let state = manager.state()?;
     let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
@@ -81,6 +81,8 @@ pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -
         extra.push(("TDNEXT_SERVICE_CONFIG".into(), path.into_os_string()));
     }
     let protected: Vec<String> = session.protected.into_iter().collect();
+    let root = manager.root.clone();
+    drop(manager);
     launch(
         &Launch {
             desktop_bin,
@@ -89,7 +91,7 @@ pub fn desktop(manager: &Manager, directory: &Path, release_tag: Option<&str>) -
             directory: directory.to_owned(),
             host_id: session.host_id,
             protected,
-            root: manager.root.clone(),
+            root,
             extra,
         },
         release_tag,

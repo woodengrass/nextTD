@@ -153,6 +153,19 @@ fn list(state: &Path, temp: &Path) -> Result<Output> {
 
 fn assert_no_staging(state: &Path, temp: &Path, plugins: usize) -> Result<()> {
     assert_eq!(fs::read_dir(temp)?.count(), 0, "staging leaked into TMPDIR");
+    if state.exists() {
+        for entry in fs::read_dir(state)? {
+            let entry = entry?;
+            assert!(
+                matches!(
+                    entry.file_name().to_str(),
+                    Some("plugins" | "plugins.json" | "plugins.json.lock")
+                ),
+                "unexpected leftover: {}",
+                entry.path().display()
+            );
+        }
+    }
     let plugin_dir = state.join("plugins");
     if plugin_dir.exists() {
         assert_eq!(

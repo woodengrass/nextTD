@@ -43,6 +43,7 @@ fn usage_error(message: &str) -> ExitCode {
 }
 
 fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<ExitCode> {
+    tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
     let (command, rest) = args
         .split_first()
         .map(|(first, rest)| (first.to_str().unwrap_or("<non-UTF-8>"), rest))
@@ -87,13 +88,23 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         id.to_str().context("plugin ID must be UTF-8")
     }
     match (command, rest) {
+        ("plugin", [verb]) if verb == "add" => {
+            return Ok(usage_error("missing source for 'plugin add'"));
+        }
+        ("plugin", [verb, flag]) if verb == "add" && flag == "--yes" => {
+            return Ok(usage_error("missing source for 'plugin add'"));
+        }
         ("plugin", [verb, source]) if verb == "add" => {
             plugin_source::add(source, false)?;
         }
-        ("plugin", [verb, flag, source]) if verb == "add" && flag == "--yes" => {
+        ("plugin", [verb, flag, source])
+            if verb == "add" && flag == "--yes" && source != "--yes" =>
+        {
             plugin_source::add(source, true)?;
         }
-        ("plugin", [verb, source, flag]) if verb == "add" && flag == "--yes" => {
+        ("plugin", [verb, source, flag])
+            if verb == "add" && flag == "--yes" && source != "--yes" =>
+        {
             plugin_source::add(source, true)?;
         }
         ("version", []) => println!(
@@ -134,14 +145,14 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         }
         ("desktop", []) => {
             desktop::desktop(
-                &Manager::load().context("loading plugin state")?,
+                Manager::load().context("loading plugin state")?,
                 std::path::Path::new("."),
                 release_tag,
             )?;
         }
         ("desktop", [directory]) => {
             desktop::desktop(
-                &Manager::load().context("loading plugin state")?,
+                Manager::load().context("loading plugin state")?,
                 std::path::Path::new(directory),
                 release_tag,
             )?;

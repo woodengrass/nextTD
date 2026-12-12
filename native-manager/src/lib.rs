@@ -16,7 +16,7 @@ mod state_dir;
 
 pub use catalog::Manifest;
 pub use executable_path::current_exe;
-pub use plugin_add::add_local_plugin;
+pub use plugin_add::{add_plugin, recover_plugin_add};
 pub use state::State;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +54,7 @@ pub struct Manager {
     pub errors: BTreeMap<String, String>,
     store: StateStore,
     bin: PathBuf,
+    _catalog_lock: Option<std::fs::File>,
 }
 
 impl Manager {
@@ -71,6 +72,11 @@ impl Manager {
         } else {
             std::env::current_dir()?.join(root)
         };
+        let catalog_lock = plugin_add::lock_catalog(&root)?;
+        Self::discover(root, catalog_lock)
+    }
+
+    fn discover(root: PathBuf, catalog_lock: Option<std::fs::File>) -> Result<Self> {
         let mut manifests = catalog::builtin_manifests()?;
         let mut errors = BTreeMap::new();
         let plugins_dir = root.join("plugins");
@@ -97,6 +103,7 @@ impl Manager {
             root,
             manifests,
             errors,
+            _catalog_lock: catalog_lock,
         })
     }
 
@@ -371,9 +378,8 @@ fn order_set(order: &[String]) -> BTreeSet<String> {
 
 #[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.is_file()
-        && std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    path.is_file() && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
 }
 
 #[cfg(not(unix))]
@@ -422,6 +428,7 @@ mod tests {
                 errors: BTreeMap::new(),
                 store: crate::state::StateStore::new(root.join("plugins.json")),
                 bin: root.join("bin"),
+                _catalog_lock: None,
             },
         ))
     }
