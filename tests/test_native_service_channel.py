@@ -50,6 +50,11 @@ def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -
     assert receive(input) == {"type": "reply", "id": 1, "result": {"Ok": None}}
 
 
+def option_rows(screen: str) -> list[str]:
+    rows = [line.partition("│")[2].strip() for line in screen.splitlines()]
+    return [row for row in rows if row.removeprefix("> ").partition(" ")[0].isdecimal()]
+
+
 def run_companion(mode: str, marker: Path) -> None:
     if mode == "descendant":
         descriptors = []
@@ -514,12 +519,11 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
                 raise AssertionError(f"Expected {parts!r} on screen:\n{screen()}") from exc
 
         def choose(label: str, menu: str) -> None:
-            labels = {"Exit Probe", "Hold Probe", "Shell"}
-            rows = [line.split("│", 1)[-1].strip() for line in menu.splitlines()]
-            options = [row.removeprefix("> ") for row in rows if row.removeprefix("> ") in labels]
-            for _ in range(options.index(label)):
+            rows = option_rows(menu)
+            index = next(index for index, row in enumerate(rows) if label in row)
+            for _ in range(index):
                 key("Down")
-            visible(f"> {label}")
+            visible(f"> {rows[index].removeprefix('> ')}")
             key("Enter")
 
         def call_path(name: str) -> bytes:
@@ -592,7 +596,7 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         tmux("resize-window", "-t", tag, "-x", "56", "-y", "12")
         key("o")
         visible("Open directory with", "Looking for handlers")
-        visible("Open directory with", "Hold Probe", "Shell", "Open with: timeout")
+        visible("Open directory with", "hold-probe", "Shell", "Open with: timeout")
 
         key("C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe", b"Exit Probe", b"shell-provider")
@@ -623,11 +627,25 @@ def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
         def screen() -> str:
             return tmux("capture-pane", "-p", "-t", tag).stdout
 
-        def visible(text: str) -> None:
+        def visible(*parts: str) -> str:
+            def match() -> str | None:
+                text = screen()
+                return text if all(part in text for part in parts) else None
+
             try:
-                wait_for(lambda: text in screen())
+                return wait_for(match)
             except AssertionError as exc:
-                raise AssertionError(f"Expected {text!r}:\n{screen()}") from exc
+                raise AssertionError(f"Expected {parts!r}:\n{screen()}") from exc
+
+        def choose(action: str) -> None:
+            key("o")
+            menu = visible(action)
+            rows = option_rows(menu)
+            index = next(index for index, row in enumerate(rows) if action in row)
+            for _ in range(index):
+                key("Down")
+            visible(f"> {rows[index].removeprefix('> ')}")
+            key("Enter")
 
         def launched(prompt: str | None) -> None:
             visible("OpenCode test pane:")
@@ -636,60 +654,51 @@ def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
             wait_for(lambda: "OpenCode test pane:" not in screen())
 
         visible("chosen directory/")
-        key("?")
-        visible("o: open with")
-        key("Escape")
         wait_for((tmp_path / "file-probe").with_suffix(".ready").exists)
-        key("o")
-        visible("> OpenCode")
-        key("Enter")
+        choose(action="Open opencode")
         launched(None)
         key("Enter")
         visible("two words.txt")
         key("o")
-        visible("> Explain with OpenCode")
-        visible("Edit with OpenCode")
-        visible("File Probe")
-        key("Enter")
-        launched('Explain the file "two words.txt".')
-        key("o")
-        visible("> Explain with OpenCode")
+        visible("Explain file-probe · File Probe", "Edit file-probe · File Probe")
+        tmux("resize-window", "-t", tag, "-x", "44", "-y", "9")
+        visible("File actions", "> 1 Explain")
         key("Down")
-        key("Enter")
+        visible("> 2 Explain")
+        key("Escape")
+        tmux("resize-window", "-t", tag, "-x", "140", "-y", "38")
+        visible("two words.txt")
+        choose(action="Explain opencode")
+        launched('Explain the file "two words.txt".')
+        choose(action="Edit opencode")
         visible("Edit instruction")
         key("Enter")
         visible("Enter an edit instruction.")
-        key("o")
-        visible("> Explain with OpenCode")
-        key("Down")
-        key("Enter")
+        wait_for(lambda: "Enter an edit instruction." not in screen())
+        choose(action="Edit opencode")
         visible("Edit instruction")
         tmux("send-keys", "-t", tag, "-l", "　")
         key("Enter")
         visible("Enter an edit instruction.")
-        key("o")
-        visible("> Explain with OpenCode")
-        key("Down")
-        key("Enter")
+        assert json.loads(record.read_text())[1] == ["--prompt", 'Explain the file "two words.txt".']
+        choose(action="Edit opencode")
         visible("Edit instruction")
         tmux("resize-window", "-t", tag, "-x", "58", "-y", "13")
-        visible("Continue")
-        visible("Cancel")
+        tmux("send-keys", "-t", tag, "-l", "before resize")
+        visible("Continue", "Cancel", "before resize")
         tmux("resize-window", "-t", tag, "-x", "44", "-y", "9")
         visible("Resize to edit")
         key("Enter")
         visible("Resize to edit")
-        assert "OpenCode test pane:" not in screen()
         tmux("resize-window", "-t", tag, "-x", "140", "-y", "38")
-        visible("Edit instruction")
+        visible("Edit instruction", "before resize")
+        key("C-u")
         instruction = "change 👩‍💻 to a\u00a0b　c"
         tmux("send-keys", "-t", tag, "-l", instruction)
         key("Enter")
         launched(f'Edit the file "two words.txt": {instruction}')
         fake.unlink()
-        key("o")
-        visible("> Explain with OpenCode")
-        key("Enter")
+        choose(action="Explain opencode")
         visible("opencode not found on PATH")
 
 
@@ -728,6 +737,7 @@ def test_files_reports_no_actions_and_keeps_a_reopened_call_failure_visible(
         key("o")
         visible("Nothing selected.")
         key("Backspace")
+        visible("chosen directory/")
         key("Down")
         visible("file.txt")
         key("o")

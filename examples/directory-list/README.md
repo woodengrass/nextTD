@@ -19,6 +19,7 @@ tdnext desktop .
 
 在 Files 選目錄，按 `o`，用上下鍵選 **Directory listing** 後按 Enter。
 Shell 也啟用時，兩者都會出現在同一個選單。
+看完浮動窗格內的 `ls -la` 輸出後，在該窗格按 `Ctrl+p` 再按 `x` 關閉窗格，回到 Files。
 
 `companion` 是不佔用窗格的程式；`./` 相對於 manifest 所在目錄。
 `open_with::serve` 連到目前工作階段，註冊 `tdnext.open-with.v1` 並宣告就緒。
