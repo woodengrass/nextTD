@@ -27,9 +27,10 @@ pub fn open_session(dir: &Path) -> Option<File> {
 }
 
 pub fn write(mut file: &File, message: &str) {
-    if !message.is_empty()
-        && let Err(error) = file.write_all(message.as_bytes())
-    {
+    if message.is_empty() {
+        return;
+    }
+    if let Err(error) = file.write_all(message.as_bytes()) {
         log::warn!("Writing plugin debug log: {error}");
     }
 }

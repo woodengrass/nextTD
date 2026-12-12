@@ -318,7 +318,7 @@ pub fn start(session: &Path) -> io::Result<Option<Companions>> {
                     Ok(child) => children.push((child, log)),
                     Err(error) => {
                         if let Some(log) = log {
-                            log.finish(format_args!("starting {}: {error}", p.id));
+                            log.finish(format_args!("Companion failed to start: {error}"));
                         }
                         log::error!("starting {}: {}", p.id, error);
                     }
