@@ -78,6 +78,12 @@ pub enum Operation {
 pub struct Handler {
     pub instance: u64,
     pub label: String,
+    #[serde(default)]
+    pub provider: String,
+}
+
+pub fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= 128 && !label.chars().any(char::is_control)
 }
 
 pub struct DeadlineStream<'a>(pub &'a UnixStream, pub Instant);

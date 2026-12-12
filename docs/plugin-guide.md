@@ -110,6 +110,8 @@ tdnext plugin add --yes https://example.org/releases/show-directory-linux-x86_64
 - `requires`、`optional`：允許查詢及呼叫的服務鍵。Companion 會等所有 `requires` 都有就緒的提供者才啟動；`optional` 不會擋啟動，可能查到空清單。
 - `publishes`、`subscribes`：允許發布或訂閱的事件鍵。使用 SDK 的 `Event<T>`、`emit`、`subscribe` 接收同一套資料格式；內建的 `SERVICES_CHANGED` 可用來重新查詢提供者。
 
+服務鍵與事件鍵須用小寫 ASCII，格式為 `[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+`，至少有兩段，以 `.` 分隔。例如 `mytool.summarize.v1` 合法，`MyTool.summarize.v1` 會被拒絕。
+
 ## 4. Files 的服務鍵與派送
 
 Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑的位元組陣列，例如 `{"path":[47,116,109,112]}` 是 `/tmp`，也能保留非 UTF-8 檔名；在 Rust 裡用 `Request::new` 及 `request.path()` 處理。三種請求的差別如下：
@@ -122,7 +124,9 @@ Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑�
 
 三者的成功回覆都是 JSON `null`（Rust 的 `Ok(())`），失敗為錯誤字串，Files 會顯示錯誤。回覆成功可表示已啟動工作（例如已開啟工具窗格）而非等互動工具退出。只提供目錄功能可用 `open_with::serve`；提供多個動作用 `serve_actions` 搭配 `Action::{Directory, Explain, Edit}`。內建 OpenCode 插件同時示範這三個鍵。
 
-`Client::handlers(key)` 會列出該鍵所有已就緒的註冊，附 `instance` 和標籤；Files 把可用 handler 全部列出。每次呼叫只派給所選的 `instance` 一次，不自動更換提供者或重試。核心約 4 秒後回 `timeout`（不代表提供者的工作已取消）；提供者撤銷註冊或斷線時會移除該 handler，已在途或仍指向舊實例的呼叫可收到 `provider_gone`。SDK 等單次請求回覆的上限是 6 秒。不要重用上次工作階段的實例 ID。
+`Client::handlers(key)` 會列出該鍵所有已就緒的註冊，附 `instance`、提供者的插件 ID 和標籤；Files 以動作、提供者和標籤列出所有可用 handler。每次呼叫只派給所選的 `instance` 一次，不自動更換提供者或重試。核心約 4 秒後回 `timeout`（不代表提供者的工作已取消）；提供者撤銷註冊或斷線時會移除該 handler，已在途或仍指向舊實例的呼叫可收到 `provider_gone`。SDK 等單次請求回覆的上限是 6 秒。不要重用上次工作階段的實例 ID。
+
+註冊標籤不可為空，不可含控制字元，且上限是 128 個 UTF-8 位元組（不是 128 個字元）。標籤由執行中的插件提供，SDK 和核心會在註冊時以 `invalid label` 拒絕不合規的標籤。請為不同動作取簡短且不同的標籤，例如「用 MyTool 解說」與「用 MyTool 編輯」，避免窄畫面截斷重要資訊。
 
 ## 5. 定義新服務鍵
 

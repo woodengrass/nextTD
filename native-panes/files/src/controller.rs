@@ -262,14 +262,36 @@ impl Controller {
         self.poll_at(Instant::now());
     }
     fn service_request(&mut self, action: crate::open_with::Action) {
+        use crate::open_with::Action;
+        let unavailable = match &action {
+            Action::List(directory) => Self::no_handlers(*directory),
+            Action::Open(..) => "Open with: service unavailable",
+        };
         if let Some(channel) = &self.services
             && channel.requests.try_send(action).is_ok()
         {
             self.service_busy = true;
         } else {
-            self.ui.dialog = None;
-            self.notify("No directory handler available.", Severity::Warning);
+            self.service_problem(unavailable.into(), Severity::Warning);
         }
+    }
+    fn no_handlers(directory: bool) -> &'static str {
+        if directory {
+            "No directory handler available."
+        } else {
+            "No file actions available. Enable an agent plugin."
+        }
+    }
+    fn service_problem(&mut self, message: String, severity: Severity) {
+        if let Some(Dialog::OpenWith { failure, .. }) = &mut self.ui.dialog {
+            let failure = failure.take();
+            self.ui.dialog = None;
+            if let Some(failure) = failure {
+                self.notify(failure, Severity::Error);
+                return;
+            }
+        }
+        self.notify(message, severity);
     }
     fn poll_services(&mut self) {
         use crate::open_with::{Action, Reply};
@@ -303,13 +325,8 @@ impl Controller {
                     }
                     if let Ok(list) = result {
                         if list.is_empty() {
-                            let message = if *directory {
-                                "No directory handler available."
-                            } else {
-                                "Select a directory to open with."
-                            };
-                            self.ui.dialog = None;
-                            self.notify(message, Severity::Warning);
+                            let message = Self::no_handlers(*directory);
+                            self.service_problem(message.into(), Severity::Warning);
                         } else {
                             *handlers = list;
                         }
@@ -319,22 +336,25 @@ impl Controller {
                 result.map(|_| ())
             }
             Ok(Reply::OpenFinished(outcome)) => {
-                if let Err(error) = outcome {
-                    self.notify(format!("Open with: {error}"), Severity::Error);
-                }
                 // The menu may have been opened again while the handler ran.
-                if let Some(Dialog::OpenWith { directory, .. }) = self.ui.dialog {
+                if let Some(Dialog::OpenWith {
+                    directory, failure, ..
+                }) = &mut self.ui.dialog
+                {
+                    *failure = outcome
+                        .err()
+                        .map(|error| data::message(&format!("Open with: {error}")));
+                    let directory = *directory;
                     self.service_request(Action::List(directory));
+                } else if let Err(error) = outcome {
+                    self.notify(format!("Open with: {error}"), Severity::Error);
                 }
                 Ok(())
             }
             Err(error) => Err(error),
         };
         if let Err(error) = result {
-            if matches!(self.ui.dialog, Some(Dialog::OpenWith { .. })) {
-                self.ui.dialog = None;
-            }
-            self.notify(format!("Open with: {error}"), Severity::Error);
+            self.service_problem(format!("Open with: {error}"), Severity::Error);
         }
     }
     fn poll_at(&mut self, now: Instant) {
@@ -877,6 +897,7 @@ impl Controller {
     }
     fn name(&mut self, kind: Name, title: &str, value: String) {
         let cursor = value.chars().count();
+        let instruction = matches!(kind, Name::Instruction(..));
         self.name = Some(kind);
         self.ui.dialog = Some(Dialog::Name {
             title: title.into(),
@@ -884,6 +905,7 @@ impl Controller {
             cursor,
             selected: cursor != 0,
             button: 0,
+            instruction,
         })
     }
     fn submit(&mut self, s: String) {
@@ -966,7 +988,29 @@ impl Controller {
             ready: self.delete.is_some(),
         })
     }
+    fn dialog_area(&self) -> ratatui::layout::Rect {
+        ratatui::layout::Rect::new(0, 0, self.width, self.height)
+    }
+    fn instruction_hidden(&self) -> bool {
+        self.ui.dialog.as_ref().is_some_and(|d| {
+            matches!(
+                d,
+                Dialog::Name {
+                    instruction: true,
+                    ..
+                }
+            ) && ui::dialogs(self.dialog_area(), d).1.is_empty()
+        })
+    }
     fn accept(&mut self) {
+        if self.instruction_hidden() {
+            return;
+        }
+        if let Some(d @ Dialog::OpenWith { failure, .. }) = &self.ui.dialog
+            && ui::action_rows(ui::dialogs(self.dialog_area(), d).0, failure.is_some()) == 0
+        {
+            return;
+        }
         match self.ui.dialog.take() {
             Some(Dialog::OpenWith {
                 path,
@@ -1004,11 +1048,15 @@ impl Controller {
         }
     }
     fn insert(&mut self, s: &str) {
+        if self.instruction_hidden() {
+            return;
+        }
         if let Some(Dialog::Name {
             value,
             cursor,
             selected,
             button: 0,
+            instruction,
             ..
         }) = &mut self.ui.dialog
         {
@@ -1021,23 +1069,28 @@ impl Controller {
                 .char_indices()
                 .nth(*cursor)
                 .map_or(value.len(), |(i, _)| i);
-            let escaped = if matches!(self.name, Some(Name::Instruction(..))) {
-                data::message(s)
+            let escaped;
+            let input = if *instruction {
+                s
             } else {
-                data::single_line(s)
+                escaped = data::single_line(s);
+                &escaped
             };
-            value.insert_str(idx, &escaped);
-            *cursor += escaped.chars().count()
+            value.insert_str(idx, input);
+            *cursor += input.chars().count()
         }
     }
     fn modal_key(&mut self, k: KeyEvent) {
-        let Some(d) = &mut self.ui.dialog else { return };
         if k.code == K::Esc {
             self.ui.dialog = None;
             self.delete = None;
             self.name = None;
             return;
         }
+        if self.instruction_hidden() {
+            return;
+        }
+        let Some(d) = &mut self.ui.dialog else { return };
         match d {
             Dialog::OpenWith {
                 handlers, selected, ..
@@ -1259,8 +1312,13 @@ impl Controller {
                             return self.enter();
                         }
                         K::Char('?') => self.ui.dialog = Some(Dialog::Help),
-                        K::Char('o') => {
-                            if let Some(path) = self.target() {
+                        K::Char('o') if self.permitted() => {
+                            if self.ui.loading {
+                                self.notify(
+                                    "Folder is still loading; try again.",
+                                    Severity::Warning,
+                                );
+                            } else if let Some(path) = self.selected() {
                                 let directory = path.is_dir();
                                 if directory || path.is_file() {
                                     self.ui.dialog = Some(Dialog::OpenWith {
@@ -1268,6 +1326,7 @@ impl Controller {
                                         directory,
                                         handlers: Vec::new(),
                                         selected: 0,
+                                        failure: None,
                                     });
                                     if !self.service_busy {
                                         self.service_request(crate::open_with::Action::List(
@@ -1276,10 +1335,12 @@ impl Controller {
                                     }
                                 } else {
                                     self.notify(
-                                        "Select a directory to open with.",
+                                        "Select a file or directory to open with.",
                                         Severity::Warning,
                                     );
                                 }
+                            } else {
+                                self.notify("Nothing selected.", Severity::Warning);
                             }
                         }
                         K::Char('v') => {
@@ -1371,6 +1432,7 @@ impl Controller {
                     self.reload(self.selected())
                 }
             }
+            Event::Paste(s) if matches!(self.name, Some(Name::Instruction(..))) => self.insert(&s),
             Event::Paste(s) => self.insert(&s.replace(['\n', '\r'], " ")),
             Event::Mouse(m) => {
                 let hit = ui::hit(&self.ui, w, h, m.column, m.row);

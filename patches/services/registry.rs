@@ -1,4 +1,4 @@
-use super::wire::{EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY};
+use super::wire::{valid_label, EncodedFrame, Frame, Handler, Operation, SERVICES_CHANGED_KEY};
 use crossbeam::channel::Sender;
 use serde::Deserialize;
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub struct Permissions {
 }
 
 pub struct Peer {
-    pub plugin: Option<String>,
+    pub provider: String,
     pub socket: UnixStream,
     pub out: Sender<Delivery>,
     pub changed: Sender<()>,
@@ -59,6 +59,12 @@ impl Delivery {
     }
 }
 
+pub struct Ticket {
+    pub provider: String,
+    pub permissions: Permissions,
+    pub expiry: Instant,
+}
+
 struct Pending {
     caller: u64,
     request: u64,
@@ -71,17 +77,11 @@ pub struct Registry {
     next: u64,
     pub peers: BTreeMap<u64, Peer>,
     calls: BTreeMap<u64, Pending>,
-    pub tickets: BTreeMap<String, (Option<String>, Permissions, Instant)>,
+    pub tickets: BTreeMap<String, Ticket>,
 }
 
-fn record_service(
-    log: Option<&mut String>,
-    action: &str,
-    plugin: Option<&str>,
-    key: &str,
-    label: &str,
-) {
-    if let (Some(log), Some(plugin)) = (log, plugin) {
+fn record_service(log: Option<&mut String>, action: &str, plugin: &str, key: &str, label: &str) {
+    if let Some(log) = log {
         let _ = writeln!(
             log,
             "{action} plugin {plugin:?} service {key:?} label {label:?}"
@@ -152,20 +152,16 @@ impl Registry {
             self.peers[&caller].send(Delivery::Replies(replies));
         }
     }
-    pub fn disconnect(&mut self, id: u64, mut log: Option<&mut String>) {
+    pub fn disconnect(&mut self, id: u64, log: Option<&mut String>) {
         let peer = self.peers.remove(&id);
         self.calls.retain(|_, call| call.caller != id);
         self.cancel("provider_gone", |call| call.provider == id);
         if let Some(peer) = peer {
             let changed = peer.ready && !peer.services.is_empty();
-            for (key, label) in peer.services {
-                record_service(
-                    log.as_deref_mut(),
-                    "revoked",
-                    peer.plugin.as_deref(),
-                    &key,
-                    &label,
-                );
+            if let Some(log) = log {
+                for (key, label) in &peer.services {
+                    record_service(Some(log), "revoked", &peer.provider, key, label);
+                }
             }
             if changed {
                 self.changed();
@@ -174,7 +170,7 @@ impl Registry {
     }
     pub fn expire(&mut self) {
         let now = Instant::now();
-        self.tickets.retain(|_, (_, _, expiry)| *expiry > now);
+        self.tickets.retain(|_, ticket| ticket.expiry > now);
         self.cancel("timeout", |call| call.deadline <= now);
     }
     fn request(
@@ -187,13 +183,13 @@ impl Registry {
         let peer = self.peers.get_mut(&caller).ok_or("disconnected")?;
         match op {
             Operation::Provide { key, label } if peer.permissions.provides.contains(&key) => {
-                if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+                if !valid_label(&label) {
                     return Err("invalid label".into());
                 }
                 if peer.services.contains_key(&key) {
                     return Err("already registered".into());
                 }
-                record_service(log, "registered", peer.plugin.as_deref(), &key, &label);
+                record_service(log, "registered", &peer.provider, &key, &label);
                 peer.services.insert(key, label);
                 if peer.ready {
                     self.changed();
@@ -224,6 +220,7 @@ impl Registry {
                         Some(Handler {
                             instance,
                             label: p.services.get(&key)?.clone(),
+                            provider: p.provider.clone(),
                         })
                     })
                     .collect();
@@ -299,7 +296,7 @@ impl Registry {
                 } else {
                     let removed = p.services.remove(&key);
                     if let Some(label) = &removed {
-                        record_service(log, "revoked", p.plugin.as_deref(), &key, label);
+                        record_service(log, "revoked", &p.provider, &key, label);
                     }
                     let changed = p.ready && removed.is_some();
                     self.cancel("provider_gone", |p| p.provider == who && p.key == key);

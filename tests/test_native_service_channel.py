@@ -20,6 +20,8 @@ from native_processes import tagged_processes, terminate_tagged
 from native_session import wait_for
 
 OPEN_WITH = "tdnext.open-with.v1"
+EXPLAIN_FILE = "tdnext.explain-file.v1"
+EDIT_FILE = "tdnext.edit-file.v1"
 TOPIC = "test.service-event"
 CHANGED = "tdnext.services.changed"
 MAX_FRAME = 1024 * 1024
@@ -46,6 +48,16 @@ def handshake(client: socket.socket, input: BinaryIO, token: str) -> None:
 def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -> None:
     client.sendall(encode({"type": "request", "id": 1, "op": op, **fields}))
     assert receive(input) == {"type": "reply", "id": 1, "result": {"Ok": None}}
+
+
+def option_rows(screen: str) -> list[str]:
+    rows = []
+    for line in screen.splitlines():
+        row = line.partition("│")[2].strip()
+        number, _, action = row.removeprefix("> ").partition(" ")
+        if number.isdecimal() and action.startswith(("Open ", "Explain ", "Edit ")):
+            rows.append(row)
+    return rows
 
 
 def run_companion(mode: str, marker: Path) -> None:
@@ -87,13 +99,19 @@ def run_companion(mode: str, marker: Path) -> None:
             assert receive(reader)["type"] == "reject"
             sys.exit(1)
         handshake(client, reader, os.environ["TDNEXT_PLUGIN_TOKEN"])
-        request(client, reader, "provide", key=OPEN_WITH, label=mode)
+        keys = (EXPLAIN_FILE, EDIT_FILE) if mode == "File Probe" else (OPEN_WITH,)
+        for key in keys:
+            request(client, reader, "provide", key=key, label=mode)
         request(client, reader, "ready")
         if mode == "Debug Probe":
             client.sendall(encode({"type": "revoke", "key": OPEN_WITH, "subscription": False}))
             return
         marker.with_suffix(".ready").touch()
         invocation = receive(reader)
+        if mode == "File Probe":
+            marker.write_text(json.dumps(invocation))
+            client.sendall(encode({"type": "reply", "id": invocation["id"], "result": {"Ok": None}}))
+            signal.pause()
         assert invocation["type"] == "invoke" and invocation["key"] == OPEN_WITH, invocation
         marker.write_bytes(bytes(invocation["value"]["path"]))
         if mode == "Hold Probe":
@@ -115,7 +133,7 @@ def desktop_bundle(tmp_path: Path, setup: tuple[dict[str, str], str]) -> Path:
 @contextmanager
 def desktop(
     tmp_path: Path, setup: tuple[dict[str, str], str], companions: dict[str, tuple[str, str]],
-    *, enable_shell: bool = False, enable_agent: bool = False, debug: bool = False,
+    *, enable_shell: bool = False, enable_agent: bool = False, debug: bool = False, include_file: bool = False,
 ):
     base, _ = setup
     bundle = desktop_bundle(tmp_path, setup)
@@ -146,6 +164,8 @@ def desktop(
     work.mkdir()
     chosen = work / "chosen directory"
     chosen.mkdir()
+    if include_file:
+        (work / "file.txt").touch()
     if enable_agent:
         (chosen / "two words.txt").write_text("Hello\n")
     tag = f"services-{Path(env['ZELLIJ_SOCKET_DIR']).name}"
@@ -504,12 +524,11 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
                 raise AssertionError(f"Expected {parts!r} on screen:\n{screen()}") from exc
 
         def choose(label: str, menu: str) -> None:
-            labels = {"Exit Probe", "Hold Probe", "Shell"}
-            rows = [line.split("│", 1)[-1].strip() for line in menu.splitlines()]
-            options = [row.removeprefix("> ") for row in rows if row.removeprefix("> ") in labels]
-            for _ in range(options.index(label)):
+            rows = option_rows(menu)
+            index = next(index for index, row in enumerate(rows) if label in row)
+            for _ in range(index):
                 key("Down")
-            visible(f"> {label}")
+            visible(f"> {rows[index].removeprefix('> ')}")
             key("Enter")
 
         def call_path(name: str) -> bytes:
@@ -579,9 +598,10 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
 
         # This provider never replies. One keypress must be enough to reopen
         # the menu even if Files is still waiting for the previous invocation.
+        tmux("resize-window", "-t", tag, "-x", "56", "-y", "12")
         key("o")
         visible("Open directory with", "Looking for handlers")
-        visible("Open directory with", "Hold Probe", "Shell", "Open with: timeout")
+        visible("Open directory with", "hold-probe", "Shell", "Open with: timeout")
 
         key("C-q")
         wait_for_shutdown(native_env_without_btop, tag, b"Hold Probe", b"Exit Probe", b"shell-provider")
@@ -604,18 +624,33 @@ def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
     env["PATH"] = os.pathsep.join([str(programs), *(
         part for part in env["PATH"].split(os.pathsep) if not (Path(part) / "opencode").exists()
     )])
-    with desktop(tmp_path, native_env_without_btop, {}, enable_agent=True) as (tmux, tag, directory):
+    companions = {"file-probe": ("File Probe", f'provides = ["{EXPLAIN_FILE}", "{EDIT_FILE}"]')}
+    with desktop(tmp_path, native_env_without_btop, companions, enable_agent=True) as (tmux, tag, directory):
         def key(value: str) -> None:
             tmux("send-keys", "-t", tag, value)
 
         def screen() -> str:
             return tmux("capture-pane", "-p", "-t", tag).stdout
 
-        def visible(text: str) -> None:
+        def visible(*parts: str) -> str:
+            def match() -> str | None:
+                text = screen()
+                return text if all(part in text for part in parts) else None
+
             try:
-                wait_for(lambda: text in screen())
+                return wait_for(match)
             except AssertionError as exc:
-                raise AssertionError(f"Expected {text!r}:\n{screen()}") from exc
+                raise AssertionError(f"Expected {parts!r}:\n{screen()}") from exc
+
+        def choose(action: str) -> None:
+            key("o")
+            menu = visible(action)
+            rows = option_rows(menu)
+            index = next(index for index, row in enumerate(rows) if action in row)
+            for _ in range(index):
+                key("Down")
+            visible(f"> {rows[index].removeprefix('> ')}")
+            key("Enter")
 
         def launched(prompt: str | None) -> None:
             visible("OpenCode test pane:")
@@ -624,31 +659,95 @@ def test_files_launches_opencode_in_selection_with_prompt_or_reports_missing(
             wait_for(lambda: "OpenCode test pane:" not in screen())
 
         visible("chosen directory/")
-        key("o")
-        visible("> OpenCode")
-        key("Enter")
+        wait_for((tmp_path / "file-probe").with_suffix(".ready").exists)
+        choose(action="Open opencode")
         launched(None)
         key("Enter")
         visible("two words.txt")
         key("o")
-        visible("> Explain with OpenCode")
-        visible("Edit with OpenCode")
-        key("Enter")
-        launched('Explain the file "two words.txt".')
-        key("o")
-        visible("> Explain with OpenCode")
+        visible("Explain file-probe · File Probe", "Edit file-probe · File Probe")
+        tmux("resize-window", "-t", tag, "-x", "44", "-y", "9")
+        visible("File actions", "> 1 Explain", "Global: Ctrl+q quit")
         key("Down")
-        key("Enter")
+        visible("> 2 Explain")
+        key("Escape")
+        wait_for(lambda: "File actions" not in screen())
+        tmux("resize-window", "-t", tag, "-x", "140", "-y", "38")
+        visible("two words.txt")
+        choose(action="Explain opencode")
+        launched('Explain the file "two words.txt".')
+        choose(action="Edit opencode")
         visible("Edit instruction")
-        instruction = "Replace hello with $world; keep spacing."
+        key("Enter")
+        visible("Enter an edit instruction.")
+        wait_for(lambda: "Enter an edit instruction." not in screen())
+        choose(action="Edit opencode")
+        visible("Edit instruction")
+        tmux("send-keys", "-t", tag, "-l", "　")
+        key("Enter")
+        visible("Enter an edit instruction.")
+        assert json.loads(record.read_text())[1] == ["--prompt", 'Explain the file "two words.txt".']
+        choose(action="Edit opencode")
+        visible("Edit instruction")
+        tmux("resize-window", "-t", tag, "-x", "58", "-y", "13")
+        tmux("send-keys", "-t", tag, "-l", "before resize")
+        visible("Continue", "Cancel", "before resize")
+        tmux("resize-window", "-t", tag, "-x", "44", "-y", "9")
+        visible("Resize to edit")
+        key("Enter")
+        visible("Resize to edit")
+        tmux("resize-window", "-t", tag, "-x", "140", "-y", "38")
+        visible("Edit instruction", "before resize")
+        key("C-u")
+        instruction = "change 👩‍💻 to a\u00a0b　c"
         tmux("send-keys", "-t", tag, "-l", instruction)
         key("Enter")
         launched(f'Edit the file "two words.txt": {instruction}')
         fake.unlink()
-        key("o")
-        visible("> Explain with OpenCode")
-        key("Enter")
+        choose(action="Explain opencode")
         visible("opencode not found on PATH")
+
+
+def test_files_reports_no_actions_and_keeps_a_reopened_call_failure_visible(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    companions = {"hold-probe": ("Hold Probe", f'provides = ["{OPEN_WITH}"]')}
+    with desktop(tmp_path, native_env_without_btop, companions, include_file=True) as (tmux, tag, _):
+        def key(value: str) -> None:
+            tmux("send-keys", "-t", tag, value)
+
+        def visible(text: str) -> None:
+            def screen() -> str:
+                return tmux("capture-pane", "-p", "-t", tag).stdout
+
+            try:
+                wait_for(lambda: text in screen())
+            except AssertionError as exc:
+                raise AssertionError(f"Expected {text!r}:\n{screen()}") from exc
+
+        visible("chosen directory/")
+        wait_for((tmp_path / "hold-probe").with_suffix(".ready").exists)
+        key("o")
+        visible("Hold Probe")
+        key("Enter")
+        wait_for((tmp_path / "hold-probe").exists)
+        key("o")
+        visible("Looking for handlers")
+        provider = next(pid for pid, _, command in tagged_processes(tag) if b"Hold Probe" in command)
+        os.kill(provider, signal.SIGTERM)
+        visible("Open with: provider_gone")
+        wait_for(lambda: "Looking for handlers" not in tmux("capture-pane", "-p", "-t", tag).stdout)
+        visible("Open with: provider_gone")
+        key("Enter")
+        visible("This folder is empty.")
+        key("o")
+        visible("Nothing selected.")
+        key("h")
+        visible("chosen directory/")
+        key("Down")
+        visible("file.txt")
+        key("o")
+        visible("No file actions available. Enable an agent plugin.")
 
 
 def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(

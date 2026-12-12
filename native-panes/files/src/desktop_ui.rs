@@ -214,22 +214,17 @@ pub fn dim(cell: &mut ratatui::buffer::Cell, table_header: bool) {
 
 pub fn paint_modal(f: &mut Frame, dialog: &Dialog) {
     let area = f.area();
-    let (body, input, cancel, submit) = ui::dialogs(area, dialog);
-    let modal = Rect::new(
-        body.x.saturating_sub(2),
-        body.y.saturating_sub(1),
-        body.width.saturating_add(4),
-        body.height.saturating_add(2),
-    )
-    .intersection(area);
-    recolor_text(f, modal, Color::White, Color::Black);
+    let (_, input, cancel, submit) = ui::dialogs(area, dialog);
+    recolor_text(f, ui::dialog_area(area, dialog), Color::White, Color::Black);
     if let Dialog::Name {
         selected,
         cursor,
         value,
         button,
+        instruction,
         ..
     } = dialog
+        && !input.is_empty()
     {
         for y in input.y..input.bottom().min(area.bottom()) {
             for x in input.x..input.right().min(area.right()) {
@@ -254,11 +249,11 @@ pub fn paint_modal(f: &mut Frame, dialog: &Dialog) {
             }
         }
         let width = usize::from(input.width.saturating_sub(6));
-        let cursor_width = value.chars().take(*cursor).collect::<String>().width();
+        let (display, cursor_width) = ui::name_text(value, *cursor, *instruction);
         let offset = cursor_width.saturating_sub(width.saturating_sub(1));
         let start = input.x.saturating_add(3);
         if *selected && input.y.saturating_add(1) < area.bottom() {
-            let visible = value.width().saturating_sub(offset).min(width);
+            let visible = display.width().saturating_sub(offset).min(width);
             for x in start
                 ..start
                     .saturating_add(u16::try_from(visible).unwrap_or(u16::MAX))

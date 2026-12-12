@@ -1,10 +1,11 @@
-use crate::data::{Listing, Preview, single_line};
+use crate::data::{Listing, Preview, message, single_line};
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
     widgets::{Block, Paragraph, Wrap},
 };
+use std::borrow::Cow;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub enum Dialog {
         directory: bool,
         handlers: Vec<crate::open_with::Choice>,
         selected: usize,
+        failure: Option<String>,
     },
     Name {
         title: String,
@@ -34,6 +36,7 @@ pub enum Dialog {
         cursor: usize,
         selected: bool,
         button: usize,
+        instruction: bool,
     },
     Delete {
         name: String,
@@ -92,6 +95,9 @@ fn inset(r: Rect, n: u16) -> Rect {
     Rect::new(r.x + n, r.y, r.width.saturating_sub(n * 2), r.height)
 }
 fn ellipsis(s: &str, w: u16) -> String {
+    if w == 0 {
+        return String::new();
+    }
     if s.width() <= usize::from(w) {
         return s.into();
     }
@@ -212,26 +218,62 @@ fn help_text() -> Paragraph<'static> {
     .style(style())
 }
 
-pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
+pub(crate) fn dialog_area(area: Rect, d: &Dialog) -> Rect {
     let width_limit = (u32::from(area.width) * 9 / 10) as u16;
     let (w, h) = match d {
-        Dialog::OpenWith { handlers, .. } => (56.min(width_limit), handlers.len().max(1) + 4),
+        Dialog::OpenWith {
+            handlers, failure, ..
+        } => (
+            area.width.saturating_sub(2).min(160),
+            handlers.len().max(1) + 3 + usize::from(failure.is_some()),
+        ),
         Dialog::Help => {
             let w = 68.min(width_limit);
             (w, help_text().line_count(w.saturating_sub(4)) + 2)
         }
+        Dialog::Name {
+            instruction: true, ..
+        } if area.height < 11 => (width_limit, 7),
         Dialog::Name { .. } => (60.min(width_limit), 11),
         Dialog::Delete { .. } => (64.min(width_limit), 9),
     };
     let h = h.min(usize::from(area.height)) as u16;
-    let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-    let body = Rect::new(r.x + 2, r.y + 1, w.saturating_sub(4), h.saturating_sub(2));
-    let input = Rect::new(body.x, body.y + 2, body.width, 3);
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
+    let r = dialog_area(area, d);
+    let instruction = matches!(
+        d,
+        Dialog::Name {
+            instruction: true,
+            ..
+        }
+    );
+    let compact = instruction && area.height < 11;
+    let pad = u16::from(!compact && r.height > 2);
+    let body = Rect::new(
+        r.x + 2,
+        r.y + pad,
+        r.width.saturating_sub(4),
+        r.height.saturating_sub(2 * pad),
+    );
     let btn = 16.min(body.width / 2);
+    if instruction && (body.height < 7 || btn < 10) {
+        return (body, Rect::ZERO, Rect::ZERO, Rect::ZERO);
+    }
+    let input = Rect::new(body.x, body.y + if compact { 1 } else { 2 }, body.width, 3);
     let submit = Rect::new(
         body.right() - btn,
         body.y
-            + if matches!(d, Dialog::Name { .. }) {
+            + if compact {
+                4
+            } else if matches!(d, Dialog::Name { .. }) {
                 6
             } else {
                 4
@@ -242,6 +284,28 @@ pub(crate) fn dialogs(area: Rect, d: &Dialog) -> (Rect, Rect, Rect, Rect) {
     let cancel = Rect::new(submit.x - btn, submit.y, btn, 3);
     (body, input, cancel, submit)
 }
+
+pub(crate) fn action_rows(body: Rect, failure: bool) -> u16 {
+    if body.width < 16 {
+        return 0;
+    }
+    body.height.saturating_sub(1 + u16::from(failure))
+}
+
+pub(crate) fn name_text(value: &str, cursor: usize, instruction: bool) -> (Cow<'_, str>, usize) {
+    let prefix = value
+        .char_indices()
+        .nth(cursor)
+        .map_or(value.len(), |(i, _)| i);
+    if instruction {
+        return (
+            Cow::Owned(message(value)),
+            message(&value[..prefix]).width(),
+        );
+    }
+    (Cow::Borrowed(value), value[..prefix].width())
+}
+
 fn button(f: &mut Frame, r: Rect, s: &str, primary: bool, enabled: bool, focus: bool) {
     let st = if !enabled {
         style().dim()
@@ -273,29 +337,71 @@ fn modal(f: &mut Frame, d: &Dialog) {
             directory,
             handlers,
             selected,
+            failure,
             ..
         } => {
+            let header = u16::from(failure.is_some());
+            if let Some(failure) = failure {
+                text(
+                    f,
+                    line(body, 0),
+                    &ellipsis(failure, body.width),
+                    style().bold().underlined(),
+                );
+            }
+            let visible = usize::from(action_rows(body, failure.is_some()));
+            let title = if visible == 0 {
+                "Resize menu"
+            } else if *directory {
+                "Open directory with"
+            } else {
+                "File actions"
+            };
+            let hint = format!("{title}   ↑/↓ select   Enter open");
             text(
                 f,
-                line(body, 0),
-                if *directory {
-                    "Open directory with   ↑/↓ select   Enter open"
-                } else {
-                    "File actions   ↑/↓ select   Enter open"
-                },
+                line(body, header),
+                &ellipsis(
+                    if hint.width() <= usize::from(body.width) {
+                        &hint
+                    } else {
+                        title
+                    },
+                    body.width,
+                ),
                 style().bold(),
             );
-            let visible = usize::from(body.height.saturating_sub(2));
+            if visible == 0 {
+                return;
+            }
             let top = (selected + 1).saturating_sub(visible);
             if handlers.is_empty() {
-                text(f, line(body, 2), "Looking for handlers…", style());
+                text(
+                    f,
+                    line(body, header + 1),
+                    &ellipsis("Looking for handlers…", body.width),
+                    style(),
+                );
             }
             for (index, choice) in handlers.iter().enumerate().skip(top).take(visible) {
                 let marker = if index == *selected { "> " } else { "  " };
+                let action = match choice.kind {
+                    tdnext_sdk::open_with::Action::Directory => "Open",
+                    tdnext_sdk::open_with::Action::Explain => "Explain",
+                    tdnext_sdk::open_with::Action::Edit => "Edit",
+                };
+                let provider = &choice.handler.provider;
+                let label = &choice.handler.label;
+                let identity = if provider.is_empty() {
+                    Cow::Borrowed(label.as_str())
+                } else {
+                    Cow::Owned(format!("{provider} · {label}"))
+                };
+                let row = format!("{marker}{} {action} {identity}", index + 1);
                 text(
                     f,
-                    line(body, 2 + (index - top) as u16),
-                    &format!("{marker}{}", choice.handler.label),
+                    line(body, header + 1 + (index - top) as u16),
+                    &ellipsis(&row, body.width),
                     style(),
                 );
             }
@@ -307,7 +413,17 @@ fn modal(f: &mut Frame, d: &Dialog) {
             cursor,
             selected,
             button: b,
+            instruction,
         } => {
+            if *instruction && input.is_empty() {
+                text(
+                    f,
+                    line(body, 0),
+                    &ellipsis("Resize to edit", body.width),
+                    style().bold(),
+                );
+                return;
+            }
             text(f, line(body, 0), title, style());
             let border = if *b == 0 {
                 style().bold()
@@ -332,10 +448,10 @@ fn modal(f: &mut Frame, d: &Dialog) {
                 }
             }
             let r = inset(line(input, 1), 3);
-            let x = value.chars().take(*cursor).collect::<String>().width();
+            let (display, x) = name_text(value, *cursor, *instruction);
             let off = x.saturating_sub(r.width.saturating_sub(1).into());
             f.render_widget(
-                Paragraph::new(value.as_str())
+                Paragraph::new(display.as_ref())
                     .scroll((0, off.min(65535) as u16))
                     .style(if *selected {
                         style().reversed()
@@ -622,9 +738,7 @@ pub fn draw_with_breadcrumb(f: &mut Frame, ui: &Ui, breadcrumb: &str) {
                 }
             }
         }
-        let (body, _, _, _) = dialogs(a, d);
-        let area =
-            Rect::new(body.x - 2, body.y - 1, body.width + 4, body.height + 2).intersection(a);
+        let area = dialog_area(a, d);
         f.render_widget(ratatui::widgets::Clear, area);
         f.render_widget(Block::default().style(style()), area);
         modal(f, d);
@@ -767,6 +881,7 @@ mod tests {
             cursor: 7,
             selected: false,
             button: 0,
+            instruction: false,
         });
         for (w, h) in [(50, 4), (50, 3), (2, 1), (0, 0)] {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -957,6 +1072,7 @@ mod tests {
             cursor: 1,
             selected: false,
             button: 0,
+            instruction: false,
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
@@ -1009,6 +1125,7 @@ mod tests {
             "f: new file",
             "r: rename",
             "e: edit",
+            "o: open with",
             "y: copy",
             "x: cut",
             "p: paste",
