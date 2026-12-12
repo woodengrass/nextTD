@@ -51,8 +51,13 @@ def request(client: socket.socket, input: BinaryIO, op: str, **fields: object) -
 
 
 def option_rows(screen: str) -> list[str]:
-    rows = [line.partition("│")[2].strip() for line in screen.splitlines()]
-    return [row for row in rows if row.removeprefix("> ").partition(" ")[0].isdecimal()]
+    rows = []
+    for line in screen.splitlines():
+        row = line.partition("│")[2].strip()
+        number, _, action = row.removeprefix("> ").partition(" ")
+        if number.isdecimal() and action.startswith(("Open ", "Explain ", "Edit ")):
+            rows.append(row)
+    return rows
 
 
 def run_companion(mode: str, marker: Path) -> None:
