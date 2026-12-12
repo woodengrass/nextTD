@@ -29,3 +29,34 @@ fn usage_lists_supported_commands_and_rejects_stock_zellij() -> std::io::Result<
     assert!(!usage.contains("install-zellij"));
     Ok(())
 }
+
+#[test]
+fn subcommands_show_help_and_reject_unknown_flags() -> std::io::Result<()> {
+    let state = tempfile::tempdir()?;
+    for (command, usage) in [
+        (&["plugin", "add"][..], "usage: tdnext plugin add"),
+        (&["desktop"][..], "usage: tdnext desktop"),
+    ] {
+        let run = |flag| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_tdnext"))
+                .args(command)
+                .arg(flag)
+                .env("TDNEXT_STATE_DIR", state.path())
+                .output()
+        };
+        let help = run("--help")?;
+        assert!(help.status.success(), "{help:?}");
+        assert!(
+            String::from_utf8_lossy(&help.stdout).starts_with(usage),
+            "{help:?}"
+        );
+        assert!(help.stderr.is_empty(), "{help:?}");
+        let unknown = run("--unknown")?;
+        assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+        assert!(
+            String::from_utf8_lossy(&unknown.stderr).contains("--unknown"),
+            "{unknown:?}"
+        );
+    }
+    Ok(())
+}
