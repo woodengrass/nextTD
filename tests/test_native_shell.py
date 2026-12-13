@@ -104,13 +104,15 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
         )
 
     try:
+        shell_tab = session.tab_id("Shell")
         session.send_key("M-2")
-        wait_for(lambda: session.active_tab() == session.tab_id("Shell"))
+        wait_for(lambda: session.active_tab() == shell_tab)
         wait_for(lambda: "TDNEXT_SHELL_READY>" in capture_host())
-        pane_id = wait_for(lambda: next(
-            (row.split()[1] for row in session.action("list-clients").splitlines()[1:]
-             if "tdnext.pane view shell" in row), None
-        ))
+        # The running command can change from the launcher to the shell after exec.
+        panes = json.loads(session.action("list-panes", "--all", "--json"))
+        shell_panes = [pane for pane in panes if pane["tab_id"] == shell_tab and not pane["is_plugin"]]
+        assert len(shell_panes) == 1, panes
+        pane_id = f"terminal_{shell_panes[0]['id']}"
         session.send_key(
             f"printf 'PANE_%s\\n' READY; read -r value < {shlex.quote(str(gate))}; "
             "printf 'HIDDEN_%s\\n' \"$value\""
