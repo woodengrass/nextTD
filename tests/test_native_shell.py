@@ -84,7 +84,7 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
     env, binary = native_env
     home = tmp_path / "home"
     home.mkdir()
-    env.update({"HOME": str(home), "SHELL": "/bin/sh"})
+    env.update({"HOME": str(home), "SHELL": "/bin/sh", "PS1": "TDNEXT_SHELL_READY> "})
     env.pop("ENV", None)
     ids = frozenset({"desktop", "files", "shell", "settings"})
     StateStore(tmp_path / "state" / "plugins.json").write(PluginState(installed=ids, enabled=ids))
@@ -96,9 +96,17 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
     (work / "sample.txt").write_text("FILES_STABLE\n")
     session = NativeSession(work, env, binary)
     tmux = ["tmux", "-S", session.tmux_socket]
+
+    def capture_host() -> str:
+        return subprocess.check_output(
+            [*tmux, "capture-pane", "-p", "-t", session.tmux_name],
+            env=env, text=True, timeout=5,
+        )
+
     try:
         session.send_key("M-2")
         wait_for(lambda: session.active_tab() == session.tab_id("Shell"))
+        wait_for(lambda: "TDNEXT_SHELL_READY>" in capture_host())
         pane_id = wait_for(lambda: next(
             (row.split()[1] for row in session.action("list-clients").splitlines()[1:]
              if "tdnext.pane view shell" in row), None
@@ -110,10 +118,7 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
         session.send_key("Enter")
         wait_for(lambda: "PANE_READY" in session.action("dump-screen", "--pane-id", pane_id))
         session.switch("Files")
-        wait_for(lambda: "FILES_STABLE" in subprocess.check_output(
-            [*tmux, "capture-pane", "-p", "-t", session.tmux_name],
-            env=env, text=True, timeout=5,
-        ))
+        wait_for(lambda: "FILES_STABLE" in capture_host())
         subprocess.run(
             [*tmux, "pipe-pane", "-O", "-t", session.tmux_name, f"cat > {shlex.quote(str(wire))}"],
             env=env, check=True, timeout=5,
