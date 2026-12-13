@@ -34,6 +34,25 @@ fn general_app(root: &std::path::Path) -> App {
 }
 
 #[test]
+fn plugins_shows_bundled_opencode_before_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.refresh_plugins(tdnext_manager::Manager::at(dir.path().to_path_buf()));
+    app.switch_section(Section::Plugins);
+
+    let (screen, _) = settings_frame(&mut app, 120, 38);
+    assert!(
+        (0..screen.area.height).any(|y| {
+            let row: String = (0..screen.area.width)
+                .map(|x| screen[(x, y)].symbol())
+                .collect();
+            row.contains("OpenCode  Available")
+        }),
+        "Settings should show the bundled OpenCode plugin as Available on fresh state"
+    );
+}
+
+#[test]
 fn opening_plugins_keeps_a_known_catalog_error_visible() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("plugins.json"), "{not json").unwrap();
