@@ -41,6 +41,7 @@ fn navigation_at_plugin_list_edges_emits_no_bytes() -> anyhow::Result<()> {
             b" Files ".as_slice(),
             b" Codicons ",
             b" Monitor ",
+            b" OpenCode ",
             b" Settings ",
             b" Shell ",
         ] {

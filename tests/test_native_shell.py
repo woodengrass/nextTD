@@ -84,7 +84,7 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
     env, binary = native_env
     home = tmp_path / "home"
     home.mkdir()
-    env.update({"HOME": str(home), "SHELL": "/bin/sh"})
+    env.update({"HOME": str(home), "SHELL": "/bin/sh", "PS1": "TDNEXT_SHELL_READY> "})
     env.pop("ENV", None)
     ids = frozenset({"desktop", "files", "shell", "settings"})
     StateStore(tmp_path / "state" / "plugins.json").write(PluginState(installed=ids, enabled=ids))
@@ -96,13 +96,23 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
     (work / "sample.txt").write_text("FILES_STABLE\n")
     session = NativeSession(work, env, binary)
     tmux = ["tmux", "-S", session.tmux_socket]
+
+    def capture_host() -> str:
+        return subprocess.check_output(
+            [*tmux, "capture-pane", "-p", "-t", session.tmux_name],
+            env=env, text=True, timeout=5,
+        )
+
     try:
+        shell_tab = session.tab_id("Shell")
         session.send_key("M-2")
-        wait_for(lambda: session.active_tab() == session.tab_id("Shell"))
-        pane_id = wait_for(lambda: next(
-            (row.split()[1] for row in session.action("list-clients").splitlines()[1:]
-             if "tdnext.pane view shell" in row), None
-        ))
+        wait_for(lambda: session.active_tab() == shell_tab)
+        wait_for(lambda: "TDNEXT_SHELL_READY>" in capture_host())
+        # The running command can change from the launcher to the shell after exec.
+        panes = json.loads(session.action("list-panes", "--all", "--json"))
+        shell_panes = [pane for pane in panes if pane["tab_id"] == shell_tab and not pane["is_plugin"]]
+        assert len(shell_panes) == 1, panes
+        pane_id = f"terminal_{shell_panes[0]['id']}"
         session.send_key(
             f"printf 'PANE_%s\\n' READY; read -r value < {shlex.quote(str(gate))}; "
             "printf 'HIDDEN_%s\\n' \"$value\""
@@ -110,10 +120,7 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
         session.send_key("Enter")
         wait_for(lambda: "PANE_READY" in session.action("dump-screen", "--pane-id", pane_id))
         session.switch("Files")
-        wait_for(lambda: "FILES_STABLE" in subprocess.check_output(
-            [*tmux, "capture-pane", "-p", "-t", session.tmux_name],
-            env=env, text=True, timeout=5,
-        ))
+        wait_for(lambda: "FILES_STABLE" in capture_host())
         subprocess.run(
             [*tmux, "pipe-pane", "-O", "-t", session.tmux_name, f"cat > {shlex.quote(str(wire))}"],
             env=env, check=True, timeout=5,
