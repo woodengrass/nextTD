@@ -262,17 +262,12 @@ impl Controller {
         self.poll_at(Instant::now());
     }
     fn service_request(&mut self, action: crate::open_with::Action) {
-        use crate::open_with::Action;
-        let unavailable = match &action {
-            Action::List(directory) => Self::no_handlers(*directory),
-            Action::Open(..) => "Open with: service unavailable",
-        };
         if let Some(channel) = &self.services
             && channel.requests.try_send(action).is_ok()
         {
             self.service_busy = true;
         } else {
-            self.service_problem(unavailable.into(), Severity::Warning);
+            self.service_problem("Open with: service unavailable".into(), Severity::Warning);
         }
     }
     fn no_handlers(directory: bool) -> &'static str {
@@ -1313,7 +1308,12 @@ impl Controller {
                         }
                         K::Char('?') => self.ui.dialog = Some(Dialog::Help),
                         K::Char('o') if self.permitted() => {
-                            if self.ui.loading {
+                            if self.services.is_none() {
+                                self.notify(
+                                    "Open with needs a running desktop.",
+                                    Severity::Warning,
+                                );
+                            } else if self.ui.loading {
                                 self.notify(
                                     "Folder is still loading; try again.",
                                     Severity::Warning,
