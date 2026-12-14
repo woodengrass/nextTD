@@ -585,6 +585,7 @@ fn add_url(root: &Path, checksum_status: &str, answer: &str, yes: bool) -> Resul
     let mut child = command
         .arg("https://example.invalid/plugin.tar.gz?download=1")
         .env("PATH", root)
+        .env("SHELL", "/bin/bash")
         .env("FIXTURE", root)
         .env("CHECKSUM_STATUS", checksum_status)
         .env("TDNEXT_STATE_DIR", root.join("state"))
@@ -776,5 +777,19 @@ fn confirmation_lists_newly_enabled_dependencies_and_their_programs() -> Result<
     let repeated = add_url(root.path(), "200", "", true)?;
     assert!(repeated.status.success(), "{repeated:?}");
     assert!(!String::from_utf8(repeated.stdout)?.contains("opencode-provider"));
+    Ok(())
+}
+
+#[test]
+fn confirmation_previews_the_users_interactive_shell() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    download_fixture(root.path(), Some("shell"))?;
+    let declined = add_url(root.path(), "200", "n\n", false)?;
+    assert_eq!(declined.status.code(), Some(1), "{declined:?}");
+    let stdout = String::from_utf8(declined.stdout)?;
+    assert!(
+        stdout.contains("Also enabling: shell (\"Shell\")\nView: \"/bin/bash\" \"-i\"\n"),
+        "{stdout}"
+    );
     Ok(())
 }

@@ -210,6 +210,8 @@ desktop_ready attached
 watcher_ready
 grep -Fxq 'install-verified-dist: cleaned 2 detached tdnext desktop session(s).' "$work/install.log" ||
   { echo "Expected the installer to report two cleanups" >&2; exit 1; }
+grep -Fxq '  tdnext enable settings' "$work/install.log" ||
+  { echo "Expected the installer to explain how to enable Settings" >&2; exit 1; }
 
 # Interrupt the activator while the socket is actually off its public path.
 start_desktop interrupted "$old"

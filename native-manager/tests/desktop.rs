@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::{fs, io, os::unix::fs::symlink, process::Command};
 
 #[test]
@@ -32,5 +33,45 @@ fn symlinked_tdnext_finds_desktop_and_core_beside_its_target() -> io::Result<()>
         "tdnext: cannot start a desktop inside an existing Zellij session"
     );
     assert_eq!(output.status.code(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn desktop_uses_text_icons_when_the_selected_provider_is_missing() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let manager = dir.join("tdnext");
+    fs::copy(env!("CARGO_BIN_EXE_tdnext"), &manager)?;
+    fs::write(dir.join("tdnext-core"), "")?;
+    let desktop = dir.join("tdnext-desktop");
+    fs::write(&desktop, "#!/bin/sh\ncat \"$4\"\n")?;
+    fs::set_permissions(desktop, fs::Permissions::from_mode(0o755))?;
+    let state = dir.join("state");
+    fs::create_dir(&state)?;
+    fs::write(
+        state.join("plugins.json"),
+        r#"{"installed":["desktop","files","custom"],"enabled":["desktop","files","custom"]}"#,
+    )?;
+    let appearance = r#"{"provider_id":"custom","icon_mode":"codicons"}"#;
+    fs::write(state.join("appearance.json"), appearance)?;
+
+    let output = Command::new(manager)
+        .arg("desktop")
+        .arg(dir)
+        .env("TDNEXT_STATE_DIR", &state)
+        .env_remove("ZELLIJ")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let config: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(config["views"][0]["id"], "files");
+    assert_eq!(config["views"][0]["icon"], "▤");
+    assert_eq!(
+        fs::read_to_string(state.join("appearance.json"))?,
+        appearance
+    );
     Ok(())
 }
