@@ -151,7 +151,8 @@ def test_overflowing_sidebar_follows_selection_and_reaches_every_view(
 
     def resize(height: int) -> None:
         subprocess.run(
-            ["tmux", "-S", session.tmux_socket, "resize-window", "-t", session.tmux_name, "-x", "80", "-y", str(height)],
+            ["tmux", "-S", session.tmux_socket, "resize-window", "-t", session.tmux_name,
+             "-x", "80", "-y", str(height)],
             env=env, capture_output=True, check=True, timeout=5,
         )
 
@@ -171,6 +172,7 @@ def test_overflowing_sidebar_follows_selection_and_reaches_every_view(
 
     try:
         resize(24)
+        wait_for(lambda: len(sidebar()) == 24)
         selected(1)
         session.send_key("M-9")
         selected(9)
