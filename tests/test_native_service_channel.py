@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import BinaryIO
 
 import pytest
-
 from native_environment import native_env_without_btop as native_env_without_btop
 from native_processes import tagged_processes, terminate_tagged
 from native_session import wait_for
