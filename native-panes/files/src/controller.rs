@@ -997,6 +997,16 @@ impl Controller {
             ) && ui::dialogs(self.dialog_area(), d).1.is_empty()
         })
     }
+    fn choose_handler(&mut self, index: usize) {
+        if let Some(Dialog::OpenWith {
+            selected, handlers, ..
+        }) = &mut self.ui.dialog
+            && index < handlers.len()
+        {
+            *selected = index;
+            self.accept();
+        }
+    }
     fn accept(&mut self) {
         if self.instruction_hidden() {
             return;
@@ -1099,6 +1109,9 @@ impl Controller {
                 K::Up => *selected = selected.saturating_sub(1),
                 K::Down => *selected = (*selected + 1).min(handlers.len().saturating_sub(1)),
                 K::Enter if !handlers.is_empty() => self.accept(),
+                K::Char(number @ '1'..='9') if !k.modifiers.intersects(M::CONTROL | M::ALT) => {
+                    self.choose_handler(usize::from(number as u8 - b'1'));
+                }
                 _ => (),
             },
             Dialog::Help { scroll } => match k.code {
@@ -1465,6 +1478,7 @@ impl Controller {
                                     *button = 0
                                 }
                             }
+                            Hit::Handler(index) => self.choose_handler(index),
                             Hit::Folder(i) => {
                                 self.ui.focus = Focus::Folders;
                                 self.ui.neighbour = i;
