@@ -22,7 +22,9 @@ pub enum Severity {
 }
 #[derive(Clone, PartialEq, Eq)]
 pub enum Dialog {
-    Help,
+    Help {
+        scroll: u16,
+    },
     OpenWith {
         path: std::path::PathBuf,
         directory: bool,
@@ -227,7 +229,7 @@ pub(crate) fn dialog_area(area: Rect, d: &Dialog) -> Rect {
             area.width.saturating_sub(2).min(160),
             handlers.len().max(1) + 3 + usize::from(failure.is_some()),
         ),
-        Dialog::Help => {
+        Dialog::Help { .. } => {
             let w = 68.min(width_limit);
             (w, help_text().line_count(w.saturating_sub(4)) + 2)
         }
@@ -290,6 +292,15 @@ pub(crate) fn action_rows(body: Rect, failure: bool) -> u16 {
         return 0;
     }
     body.height.saturating_sub(1 + u16::from(failure))
+}
+
+pub(crate) fn help_max_scroll(body: Rect) -> u16 {
+    u16::try_from(
+        help_text()
+            .line_count(body.width)
+            .saturating_sub(usize::from(body.height)),
+    )
+    .unwrap_or(u16::MAX)
 }
 
 pub(crate) fn name_text(value: &str, cursor: usize, instruction: bool) -> (Cow<'_, str>, usize) {
@@ -406,7 +417,10 @@ fn modal(f: &mut Frame, d: &Dialog) {
                 );
             }
         }
-        Dialog::Help => f.render_widget(help_text(), body.intersection(f.area())),
+        Dialog::Help { scroll } => f.render_widget(
+            help_text().scroll(((*scroll).min(help_max_scroll(body)), 0)),
+            body.intersection(f.area()),
+        ),
         Dialog::Name {
             title,
             value,
@@ -751,7 +765,7 @@ pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     let pt = (x, y).into();
     if let Some(d) = &ui.dialog {
         let (_, input, cancel, submit) = dialogs(Rect::new(0, 0, w, h), d);
-        return if matches!(d, Dialog::Help | Dialog::OpenWith { .. }) {
+        return if matches!(d, Dialog::Help { .. } | Dialog::OpenWith { .. }) {
             Hit::None
         } else if cancel.contains(pt) {
             Hit::Cancel
@@ -1104,7 +1118,7 @@ mod tests {
     #[test]
     fn help_displays_every_shortcut_in_compact_desktop_pane() {
         let mut ui = ui();
-        ui.dialog = Some(Dialog::Help);
+        ui.dialog = Some(Dialog::Help { scroll: 0 });
         let (w, h) = (58, 19);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();

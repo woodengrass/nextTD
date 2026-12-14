@@ -1085,6 +1085,12 @@ impl Controller {
         if self.instruction_hidden() {
             return;
         }
+        let help_max_scroll = match &self.ui.dialog {
+            Some(dialog @ Dialog::Help { .. }) => {
+                ui::help_max_scroll(ui::dialogs(self.dialog_area(), dialog).0)
+            }
+            _ => 0,
+        };
         let Some(d) = &mut self.ui.dialog else { return };
         match d {
             Dialog::OpenWith {
@@ -1095,11 +1101,12 @@ impl Controller {
                 K::Enter if !handlers.is_empty() => self.accept(),
                 _ => (),
             },
-            Dialog::Help => {
-                if k.code == K::Char('?') {
-                    self.ui.dialog = None
-                }
-            }
+            Dialog::Help { scroll } => match k.code {
+                K::Char('?') => self.ui.dialog = None,
+                K::Up => *scroll = (*scroll).min(help_max_scroll).saturating_sub(1),
+                K::Down => *scroll = scroll.saturating_add(1).min(help_max_scroll),
+                _ => {}
+            },
             Dialog::Delete { button, ready, .. } => match k.code {
                 K::BackTab | K::Tab if *ready => *button = 1 - *button,
                 K::Enter | K::Char(' ') => {
@@ -1306,7 +1313,7 @@ impl Controller {
                         K::Right | K::Char('l') if self.ui.focus == Focus::Table => {
                             return self.enter();
                         }
-                        K::Char('?') => self.ui.dialog = Some(Dialog::Help),
+                        K::Char('?') => self.ui.dialog = Some(Dialog::Help { scroll: 0 }),
                         K::Char('o') if self.permitted() => {
                             if self.services.is_none() {
                                 self.notify(
@@ -2196,7 +2203,7 @@ mod controller_tests {
     }
 
     fn help_is_rendered(c: &Controller) -> bool {
-        if !matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)) {
+        if !matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })) {
             return false;
         }
         let mut terminal =
@@ -2243,7 +2250,7 @@ mod controller_tests {
         );
         c.handle(key(K::Char('?'), M::empty()), 80, 24);
         assert!(
-            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)),
+            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })),
             "pressing ? must show help while paste is pending"
         );
         assert!(help_is_rendered(&c), "help must be user-visible");
@@ -2285,7 +2292,7 @@ mod controller_tests {
         );
         c.handle(key(K::Char('?'), M::empty()), 80, 24);
         assert!(
-            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)),
+            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })),
             "pressing ? must show help while delete is pending"
         );
         assert!(help_is_rendered(&c), "help must be user-visible");
