@@ -150,7 +150,9 @@ def test_signal_with_live_pty_restores_terminal(tmp_path: Path, signum: signal.S
         )
         output = see(master, b"signal-ready")
         assert b"\x1b[?1049h" in output
-        wait_for_input_poll(proc.pid)
+        # A rendered directory is not evidence that keyboard input is live.
+        os.write(master, b"?")
+        see(master, b"Arrows/j/k:")
         proc.send_signal(signum)
         see(master, b"\x1b[?1049l")
         assert proc.wait(timeout=2) == 0

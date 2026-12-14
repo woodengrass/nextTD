@@ -67,7 +67,7 @@ def _native_env(tmp_path: Path, *, require_btop: bool) -> Iterator[tuple[dict[st
     StateStore(state / "plugins.json").write(PluginState(installed=ids, enabled=ids))
     excluded = {"ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID"}
     env = {key: value for key, value in os.environ.items() if key not in excluded}
-    with TemporaryDirectory(prefix="tdn-", dir="/tmp" if sys.platform == "darwin" else None) as socket:
+    with TemporaryDirectory(prefix="tdn-", dir="/tmp") as socket:
         env.update({
             "TERM": "xterm-256-color", "TDNEXT_STATE_DIR": str(state), "ZELLIJ_SOCKET_DIR": socket,
             "TDNEXT_TEST_TMUX_SOCKET": str(Path(socket) / "tmux.sock"),

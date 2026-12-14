@@ -76,15 +76,17 @@ class DesktopOutput:
         return offset
 
     def write_hidden(self, pane_id: str, fifo: Path, text: str) -> None:
-        offset = self.quiet_wire_offset()
-        self.write(fifo, b"\x1b[2J\x1b[1;1H" + text.encode())
-        # Include deferred renders, and sample before a CLI query can cause output.
-        deadline = time.monotonic() + 0.2
-        while time.monotonic() < deadline:
-            rendered = self.wire.read_bytes()[offset:]
-            assert not rendered, f"Hidden output from {pane_id} wrote {len(rendered)} host bytes: {rendered[:80]!r}"
-            time.sleep(0.01)
-        assert text in self.session.action("dump-screen", "--pane-id", pane_id)
+        initial = f"{fifo.name}_READY".encode()
+        with self.session.subscribe_to_pane(pane_id, fifo.with_suffix(".output"), initial) as output:
+            offset = self.quiet_wire_offset()
+            self.write(fifo, b"\x1b[2J\x1b[1;1H" + text.encode())
+            wait_for(lambda: text.encode() in output.read_bytes())
+            # Include deferred renders as well as bytes since the write.
+            deadline = time.monotonic() + 0.2
+            while time.monotonic() < deadline:
+                rendered = self.wire.read_bytes()[offset:]
+                assert not rendered, f"Hidden output from {pane_id} wrote {len(rendered)} host bytes: {rendered[:80]!r}"
+                time.sleep(0.01)
 
     @staticmethod
     def write(fifo: Path, data: bytes) -> None:

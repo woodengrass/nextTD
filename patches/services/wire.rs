@@ -88,9 +88,23 @@ pub fn valid_label(label: &str) -> bool {
 
 pub struct DeadlineStream<'a>(pub &'a UnixStream, pub Instant);
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_TIMES: std::cell::RefCell<std::collections::VecDeque<Instant>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+pub(crate) fn monotonic_now() -> Instant {
+    #[cfg(test)]
+    if let Some(now) = TEST_TIMES.with(|times| times.borrow_mut().pop_front()) {
+        return now;
+    }
+    Instant::now()
+}
+
 impl DeadlineStream<'_> {
     fn remaining(&self) -> io::Result<Option<Duration>> {
-        let remaining = self.1.saturating_duration_since(Instant::now());
+        let remaining = self.1.saturating_duration_since(monotonic_now());
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }

@@ -152,7 +152,7 @@ impl Client {
     }
     fn receive_reply(&mut self, id: u64) -> io::Result<Result<Value, String>> {
         let reader = self.reader.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        let mut stream = DeadlineStream(reader, Instant::now() + WAIT);
+        let mut stream = DeadlineStream(reader, wire::monotonic_now() + WAIT);
         loop {
             match wire::read(&mut stream)? {
                 Frame::Reply { id: reply, result } if reply == id => {
@@ -246,10 +246,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::{Read, Write},
-        thread,
-    };
+    use std::{io::Read, thread};
 
     #[test]
     fn ready_deadline_covers_both_parts_of_a_reply_frame() {
@@ -260,40 +257,34 @@ mod tests {
             sequence: 0,
             queued: VecDeque::new(),
         };
-        let host = thread::spawn(move || {
-            let Frame::Request {
-                id,
-                operation: Operation::Ready,
-            } = wire::read(&mut server).unwrap()
-            else {
-                panic!("expected ready");
-            };
-            let mut reply = Vec::new();
-            wire::write(
-                &mut reply,
-                &Frame::Reply {
-                    id,
-                    result: Ok(Value::Null),
-                },
-            )
-            .unwrap();
-            thread::sleep(Duration::from_millis(3_600));
-            server.write_all(&reply[..4]).unwrap();
-            thread::sleep(Duration::from_millis(3_600));
-            let _ = server.write_all(&reply[4..]);
-        });
+        // Buffer the complete reply so OS scheduling cannot affect either
+        // read. Advance the clock past the common deadline between reads.
+        wire::write(
+            &mut server,
+            &Frame::Reply {
+                id: 1,
+                result: Ok(Value::Null),
+            },
+        )
+        .unwrap();
         let start = Instant::now();
+        wire::TEST_TIMES.with(|times| {
+            *times.borrow_mut() = [start, start + WAIT / 2, start + WAIT].into();
+        });
         let result = client.ready();
-        let elapsed = start.elapsed();
-        host.join().unwrap();
+        let unused_times = wire::TEST_TIMES.with(|times| times.borrow().len());
         assert!(
             matches!(result, Err(ref err) if err.kind() == io::ErrorKind::TimedOut),
-            "ready returned {result:?} after {elapsed:?}"
+            "ready returned {result:?} after the reply deadline"
         );
-        assert!(
-            elapsed < WAIT + Duration::from_secs(1),
-            "ready timed out after {elapsed:?}"
-        );
+        assert_eq!(unused_times, 0, "timeout occurred before reading the body");
+        assert!(matches!(
+            wire::read(&mut server).unwrap(),
+            Frame::Request {
+                id: 1,
+                operation: Operation::Ready
+            }
+        ));
     }
 
     #[test]

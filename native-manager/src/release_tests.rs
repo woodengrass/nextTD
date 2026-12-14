@@ -1,7 +1,7 @@
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -143,10 +143,9 @@ impl Installation {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        if child.wait_timeout(Duration::from_secs(8))?.is_none() {
+        let timed_out = child.wait_timeout(Duration::from_secs(8))?.is_none();
+        if timed_out {
             let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-            child.wait()?;
-            anyhow::bail!("tdnext {command} did not return");
         }
         let Output {
             status,
@@ -154,6 +153,10 @@ impl Installation {
             stderr,
         } = child.wait_with_output()?;
         let (stdout, stderr) = (String::from_utf8(stdout)?, String::from_utf8(stderr)?);
+        ensure!(
+            !timed_out,
+            "tdnext {command} did not return: {stdout}{stderr}"
+        );
         ensure!(
             status.success(),
             "tdnext {command} exited with {status}: {stdout}{stderr}"
@@ -175,29 +178,48 @@ fn read_pid(path: &Path) -> Result<Pid> {
 #[test]
 fn interrupted_desktop_check_reaps_curl_and_later_launch_retries() -> Result<()> {
     let install = Installation::new()?;
+    let ready = install.state.join("curl-started");
     ensure!(
-        Command::new("mkfifo")
-            .arg(install.state.join("curl-started"))
-            .status()?
-            .success(),
+        Command::new("mkfifo").arg(&ready).status()?.success(),
         "mkfifo failed"
     );
-    install.desktop("read -r ready < \"$TDNEXT_STATE_DIR/curl-started\"\n")?;
+    // Keep both FIFO ends open for the first launch. The desktop can read
+    // the buffered notification even if the curl writer has already closed.
+    let gate_reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(&ready)
+        .context("opening the curl readiness FIFO reader")?;
+    let gate_writer = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(&ready)
+        .context("opening the curl readiness FIFO writer")?;
+    install.desktop(
+        r#"
+echo 'first desktop: waiting for curl PID' >&2
+read -r ready < "$TDNEXT_STATE_DIR/curl-started"
+[ "$ready" = ready ]
+echo 'first desktop: saw curl PID and is exiting' >&2
+"#,
+    )?;
     install.curl(
         r#"
-printf '%s\n' "$$" > "$TDNEXT_STATE_DIR/curl.pid"
+printf '%s\n' "$$" > "$TDNEXT_STATE_DIR/curl.pid.tmp"
+mv "$TDNEXT_STATE_DIR/curl.pid.tmp" "$TDNEXT_STATE_DIR/curl.pid"
 printf 'ready\n' > "$TDNEXT_STATE_DIR/curl-started"
 exec sleep 30
 "#,
     )?;
     let first = install.invoke("desktop");
+    drop((gate_reader, gate_writer));
     let pid_file = install.state.join("curl.pid");
     let pid = read_pid(&pid_file)
         .with_context(|| format!("desktop did not start curl; first launch: {first:?}"))?;
     if test_kill_process(pid) != Err(Errno::SRCH) {
         kill_process(pid, Signal::KILL)?;
     }
-    first?;
+    first.context("first launch did not complete cancellation")?;
     assert!(
         !install.state.join("update-check.json").try_exists()?,
         "interrupted check was recorded as complete"
@@ -206,7 +228,9 @@ exec sleep 30
 
     install.curl("printf 'https://github.com/woodengrass/nextTD/releases/tag/v0.2.2'\n")?;
     install.desktop(WAIT_FOR_CACHE)?;
-    install.invoke("desktop")?;
+    install
+        .invoke("desktop")
+        .context("second launch did not complete the retried check")?;
     Ok(())
 }
 

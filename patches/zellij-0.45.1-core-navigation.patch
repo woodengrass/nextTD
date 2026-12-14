@@ -1746,7 +1746,7 @@ index 68f27d1..2a4743d 100644
      /// Change focus to the next pane
      FocusNextPane,
      /// Change focus to the previous pane
-@@ -1688,6 +1700,29 @@ mod tests {
+@@ -1688,6 +1700,30 @@ mod tests {
      }
  
      #[test]
@@ -1773,6 +1773,7 @@ index 68f27d1..2a4743d 100644
 +        }
 +    }
 +
++    #[test]
      fn action_return_to_origin_parses() {
          let cli = CliArgs::try_parse_from(["zellij", "action", "return-to-origin"])
              .expect("return-to-origin should parse");

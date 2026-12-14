@@ -1,3 +1,4 @@
+import fcntl
 import os
 import select
 import signal
@@ -11,10 +12,6 @@ import pytest
 from native_environment import native_env_without_btop as native_env_without_btop
 from native_processes import tagged_processes, terminate_tagged
 from native_session import NativeSession, wait_for
-
-
-class StopBeforeLaunch(Exception):
-    pass
 
 
 def test_closing_host_terminal_ends_desktop_session(
@@ -46,25 +43,27 @@ def test_closing_host_terminal_ends_desktop_session(
 
 
 def test_native_startup_does_not_unlink_an_in_progress_peer_socket(
-    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
 ) -> None:
     env, binary = native_env_without_btop
     socket_dir = Path(env["ZELLIJ_SOCKET_DIR"]) / "contract_version_1"
-    socket_dir.mkdir()
-    peer_path = socket_dir / "peer-starting"
-    original_run = subprocess.run
+    socket_dir.mkdir(mode=0o700)
+    peer_path = socket_dir / "tdnext"
+    owner_path = socket_dir / f".tdnext-owner-{peer_path.name}"
 
-    def run(command: list[str], **kwargs):
-        if command[0] == "tmux" and "new-session" in command:
-            assert peer_path.exists(), "starting a session removed another server's bound socket"
-            raise StopBeforeLaunch
-        return original_run(command, **kwargs)
-
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+    with owner_path.open("xb") as owner, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        # Model the real owner between bind and listen, when connect reports
+        # ECONNREFUSED even though a desktop already owns the name.
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         peer.bind(str(peer_path))
-        monkeypatch.setattr(subprocess, "run", run)
-        with pytest.raises(StopBeforeLaunch):
-            NativeSession(tmp_path, env, binary)
+        before = peer_path.stat()
+        session = NativeSession(tmp_path, env, binary)
+        try:
+            assert peer_path.exists(), "starting a session removed another server's bound socket"
+            assert os.path.samestat(before, peer_path.stat()), "starting a session replaced the peer socket"
+            assert session.name != peer_path.name
+        finally:
+            session.close()
 
 
 def test_monitor_pid_does_not_confuse_a_probe_for_monitor(tmp_path: Path) -> None:

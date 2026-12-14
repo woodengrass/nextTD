@@ -3,6 +3,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from native_processes import attached_session as _attached_session
@@ -83,6 +85,7 @@ class NativeSession:
     def __init__(
         self, root: Path, env: dict[str, str], binary: str, *, expected_tabs: int = 3,
         expected_panes: int | None = None, views: list[dict[str, object]] | None = None,
+        launcher: Path | None = None,
     ) -> None:
         self.env = env
         self.binary = binary
@@ -101,19 +104,21 @@ class NativeSession:
                 f"Rust Files binary is missing at {files_binary}: "
                 "build with cargo build --locked --release --manifest-path native-panes/files/Cargo.toml"
             )
-        state_dir = Path(env["TDNEXT_STATE_DIR"])
-        config_path = state_dir / "desktop.json"
-        if views is None:
-            views = views_for_state(state_dir, python, files_binary)
-        config_path.write_text(
-            json.dumps({"views": views}), encoding="utf-8",
-        )
+        if launcher is None:
+            state_dir = Path(env["TDNEXT_STATE_DIR"])
+            config_path = state_dir / "desktop.json"
+            if views is None:
+                views = views_for_state(state_dir, python, files_binary)
+            config_path.write_text(json.dumps({"views": views}), encoding="utf-8")
+            command = [self.desktop, "--core", self.binary, "--config", str(config_path), str(root)]
+        else:
+            command = [str(launcher), "desktop", str(root)]
         self.tmux_socket = env["TDNEXT_TEST_TMUX_SOCKET"]
         self.tmux_name = f"tdnext-{uuid.uuid4().hex}"
         subprocess.run(
             ["tmux", "-S", self.tmux_socket, "-f", "/dev/null", "new-session", "-d", "-s", self.tmux_name,
              "-x", "120", "-y", "36", "-e", f"TDNEXT_TEST_SESSION={self.tmux_name}",
-             self.desktop, "--core", self.binary, "--config", str(config_path), str(root)],
+             *command],
             env=env, capture_output=True, check=True, timeout=5,
         )
         self.startup_diagnostics = "waiting for an attached native pane"
@@ -242,6 +247,21 @@ class NativeSession:
     def tabs(self) -> list[dict[str, str | int | bool]]:
         return json.loads(self.action("list-tabs", "--json"))
 
+    @contextmanager
+    def subscribe_to_pane(self, pane_id: str, output: Path, initial: bytes) -> Iterator[Path]:
+        # A dump-screen action can repaint the attached host. Subscribe before
+        # measuring its output so only the pane update itself is under test.
+        with output.open("wb") as stream, subprocess.Popen(
+            [self.binary, "--session", self.name, "subscribe", "--pane-id", pane_id],
+            env=self.target_env, stdout=stream,
+        ) as subscriber:
+            try:
+                wait_for(lambda: initial in output.read_bytes())
+                yield output
+            finally:
+                subscriber.terminate()
+                subscriber.wait(timeout=5)
+
     def tab_id(self, name: str) -> int:
         return next(int(tab["tab_id"]) for tab in self.tabs() if str(tab["name"]).split("@", 1)[0] == name)
 
@@ -257,6 +277,12 @@ class NativeSession:
         self.send_key("M-o")
         self.wait_for_settings()
 
+    def settings_pane(self) -> str | None:
+        tab_id = self.tab_id("tdnext-header:settings")
+        panes = json.loads(self.action("list-panes", "--all", "--json"))
+        tool = next((pane for pane in panes if pane["tab_id"] == tab_id and not pane["is_plugin"]), None)
+        return f"terminal_{tool['id']}" if tool is not None else None
+
     def wait_for_settings(self) -> None:
         target = self.tab_id("tdnext-header:settings")
         wait_for(lambda: self.active_tab() == target)
@@ -264,16 +290,10 @@ class NativeSession:
 
         def settings_ready() -> bool:
             nonlocal last_state
-            output = self.action("list-panes", "--all", "--json")
-            if not output.strip():
-                last_state = "No panes returned"
+            pane_id = self.settings_pane()
+            if pane_id is None:
+                last_state = "Settings tool pane missing"
                 return False
-            panes = json.loads(output)
-            tool = next((pane for pane in panes if "panes tool settings" in (pane.get("pane_command") or "")), None)
-            if tool is None:
-                last_state = f"Settings tool pane missing: {output}"
-                return False
-            pane_id = f"terminal_{tool['id']}"
             clients = self.action("list-clients")
             screen = self.action("dump-screen", "--pane-id", pane_id)
             last_state = f"pane={pane_id}; clients={clients!r}; screen={screen!r}"
@@ -288,9 +308,8 @@ class NativeSession:
 
     def back_to(self, name: str) -> None:
         target = self.tab_id(name)
-        panes = json.loads(self.action("list-panes", "--all", "--json"))
-        tool = next(pane for pane in panes if "panes tool settings" in (pane.get("pane_command") or ""))
-        pane_id = f"terminal_{tool['id']}"
+        pane_id = self.settings_pane()
+        assert pane_id is not None, "Settings tool pane missing"
         self.send_key("Escape")
 
         def returned() -> bool:
