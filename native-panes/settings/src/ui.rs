@@ -1,12 +1,13 @@
-use crate::app::{App, Dialog, Focus, Section};
+use crate::app::{App, Dialog, Focus, Plugin, Section};
 use ratatui::{
     Frame,
-    buffer::CellWidth,
+    buffer::{Buffer, CellWidth},
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Span, Text},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
+use std::{borrow::Cow, collections::BTreeMap};
 use tdnext_manager::Action;
 
 const PLUGIN_LIST_MIN_HEIGHT: u16 = 4;
@@ -465,29 +466,31 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         vertical: 1,
         horizontal: 1,
     });
-    let name_width = app
-        .plugins
+    let name_budget = inner.width.saturating_sub(3 + "Available".len() as u16);
+    let labels = plugin_labels(&app.plugins, usize::from(name_budget));
+    let name_width = labels
         .iter()
-        .map(|plugin| plugin.name.chars().count())
+        .map(|label| cell_width(label))
         .max()
-        .unwrap_or(6)
-        .max(6)
-        + 2;
-    frame.render_widget(
-        Paragraph::new(format!(" {:width$}State", "Plugin", width = name_width)).style(
-            Style::default()
-                .fg(Color::White)
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        ),
+        .unwrap_or_default()
+        .max("Plugin".len())
+        .min(usize::from(name_budget)) as u16;
+    draw_plugin_row(
+        frame.buffer_mut(),
         Rect::new(inner.x, inner.y, inner.width, inner.height.min(1)),
+        name_width,
+        "Plugin",
+        "State",
+        Style::default()
+            .fg(Color::White)
+            .bg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
     );
     let visible = usize::from(list.height.saturating_sub(3));
-    if app.row < app.list_top {
-        app.list_top = app.row;
-    }
-    if app.row >= app.list_top.saturating_add(visible) {
-        app.list_top = app.row.saturating_add(1).saturating_sub(visible);
+    if let Some(row) = app.row {
+        app.list_top = app
+            .list_top
+            .clamp(row.saturating_sub(visible.saturating_sub(1)), row);
     }
     app.list_top = app.list_top.min(app.plugins.len().saturating_sub(visible));
     for (index, plugin) in app
@@ -514,7 +517,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         } else {
             "Available"
         };
-        let style = if index == app.row {
+        let style = if Some(index) == app.row {
             Style::default()
                 .fg(Color::White)
                 .bg(Color::Cyan)
@@ -522,14 +525,13 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
         } else {
             Style::default().fg(Color::White).bg(Color::Black)
         };
-        frame.render_widget(
-            Paragraph::new(format!(
-                " {:width$}{state}",
-                plugin.name,
-                width = name_width
-            ))
-            .style(style),
+        draw_plugin_row(
+            frame.buffer_mut(),
             rect,
+            name_width,
+            &labels[index],
+            state,
+            style,
         );
         targets.0.push((rect, Hit::Row(index)));
     }
@@ -599,12 +601,70 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     }
 }
 
-fn draw_plugin_detail(frame: &mut Frame, app: &App, area: Rect) {
-    if area.is_empty() {
+fn draw_plugin_row(
+    buffer: &mut Buffer,
+    row: Rect,
+    name_width: u16,
+    label: &str,
+    state: &str,
+    style: Style,
+) {
+    buffer.set_style(row, style);
+    let name_x = row.x.saturating_add(1);
+    let state_x = name_x.saturating_add(name_width).saturating_add(2);
+    if row.is_empty() {
         return;
     }
-    let description = app.plugins.get(app.row).map_or_else(
-        || "No plugins found.".into(),
+    draw_clipped_line(
+        buffer,
+        Rect::new(name_x, row.y, name_width, 1),
+        label,
+        style,
+    );
+    buffer.set_stringn(
+        state_x,
+        row.y,
+        state,
+        usize::from(row.right().saturating_sub(state_x)),
+        style,
+    );
+}
+
+fn plugin_labels(plugins: &[Plugin], name_budget: usize) -> Vec<Cow<'_, str>> {
+    let names: Vec<_> = plugins
+        .iter()
+        .map(|plugin| plugin.name.lines().next().unwrap_or_default())
+        .collect();
+    let mut counts = BTreeMap::new();
+    for &name in &names {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    names
+        .into_iter()
+        .zip(plugins)
+        .enumerate()
+        .map(|(index, (name, plugin))| {
+            if counts[name] == 1 {
+                Cow::Borrowed(name)
+            } else if cell_width(&plugin.id) + 2 <= name_budget {
+                Cow::Owned(format!("{}: {name}", plugin.id))
+            } else {
+                // Long IDs can share a clipped prefix; the row number still distinguishes them.
+                Cow::Owned(format!("{}: {}: {name}", index + 1, plugin.id))
+            }
+        })
+        .collect()
+}
+
+fn draw_plugin_detail(frame: &mut Frame, app: &App, area: Rect) {
+    let description = app.selected_plugin().map_or_else(
+        || {
+            if app.plugins.is_empty() {
+                "No plugins found.".into()
+            } else {
+                "Select a plugin.".into()
+            }
+        },
         |plugin| {
             let prefix = if app.protected.contains(&plugin.id) {
                 "Protected (running Desktop / Settings): "
@@ -614,15 +674,28 @@ fn draw_plugin_detail(frame: &mut Frame, app: &App, area: Rect) {
             format!("{prefix}{}", plugin.description)
         },
     );
-    let text = description.lines().next().unwrap_or_default();
-    let style = Style::default().fg(Color::Gray);
-    let width = usize::from(area.width);
-    let text_width: usize = Span::raw(text)
-        .styled_graphemes(style)
+    draw_clipped_line(
+        frame.buffer_mut(),
+        area,
+        description.lines().next().unwrap_or_default(),
+        Style::default().fg(Color::Gray),
+    );
+}
+
+fn cell_width(text: &str) -> usize {
+    Span::raw(text)
+        .styled_graphemes(Style::default())
+        .filter(|grapheme| !grapheme.symbol.contains(char::is_control))
         .map(|grapheme| usize::from(grapheme.symbol.cell_width()))
-        .sum();
-    let clipped = text_width > width;
-    let buffer = frame.buffer_mut();
+        .sum()
+}
+
+fn draw_clipped_line(buffer: &mut Buffer, area: Rect, text: &str, style: Style) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let clipped = cell_width(text) > width;
     buffer.set_stringn(area.x, area.y, text, width - usize::from(clipped), style);
     if clipped {
         buffer.set_string(area.right() - 1, area.y, "…", style);

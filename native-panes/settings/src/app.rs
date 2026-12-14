@@ -84,7 +84,7 @@ pub struct App {
     pub plugins: Vec<Plugin>,
     pub section: Section,
     pub focus: Focus,
-    pub row: usize,
+    pub row: Option<usize>,
     pub list_top: usize,
     pub general_top: usize,
     pub general_size: (u16, u16),
@@ -123,7 +123,7 @@ impl App {
             plugins: Vec::new(),
             section: Section::General,
             focus: Focus::Provider,
-            row: 0,
+            row: None,
             list_top: 0,
             general_top: 0,
             general_size: (0, 0),
@@ -213,9 +213,16 @@ impl App {
                         id,
                     }
                 })
-                .collect())
+                .collect::<Vec<_>>())
         }) {
             Ok(plugins) => {
+                self.row = if self.plugins.is_empty() {
+                    (!plugins.is_empty()).then_some(0)
+                } else {
+                    self.selected_plugin().and_then(|selected| {
+                        plugins.iter().position(|plugin| plugin.id == selected.id)
+                    })
+                };
                 self.plugins = plugins;
                 if self.catalog_error.as_ref() == Some(&self.feedback) {
                     self.feedback = self.section.reminder().into();
@@ -229,7 +236,19 @@ impl App {
                 Some(error)
             }
         };
-        self.row = self.row.min(self.plugins.len().saturating_sub(1));
+    }
+
+    pub fn selected_plugin(&self) -> Option<&Plugin> {
+        self.row.and_then(|row| self.plugins.get(row))
+    }
+
+    pub fn move_selection(&mut self, step: isize) {
+        if let Some(last) = self.plugins.len().checked_sub(1) {
+            self.row = Some(
+                self.row
+                    .map_or(0, |row| row.saturating_add_signed(step).min(last)),
+            );
+        }
     }
 
     pub fn choices(&self, focus: Focus) -> Vec<(String, String)> {
@@ -341,7 +360,7 @@ impl App {
     }
 
     pub fn action_available(&self, action: Action) -> bool {
-        let Some(plugin) = self.plugins.get(self.row) else {
+        let Some(plugin) = self.selected_plugin() else {
             return false;
         };
         if self.busy || !self.protection_valid {
@@ -364,7 +383,7 @@ impl App {
         if !self.action_available(action) {
             return;
         }
-        let Some(id) = self.plugins.get(self.row).map(|plugin| plugin.id.clone()) else {
+        let Some(id) = self.selected_plugin().map(|plugin| plugin.id.clone()) else {
             return;
         };
         if matches!(action, Action::Disable | Action::Uninstall) {

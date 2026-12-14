@@ -16,7 +16,7 @@ fn general_app(root: &std::path::Path) -> App {
         plugins: Vec::new(),
         section: Section::General,
         focus: Focus::Provider,
-        row: 0,
+        row: Some(0),
         list_top: 0,
         general_top: 0,
         general_size: (0, 0),

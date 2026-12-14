@@ -160,7 +160,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
                 KeyCode::Enter | KeyCode::Char(' ') => activate(app, app.focus),
                 KeyCode::Up => {
                     if app.focus == Focus::List {
-                        app.row = app.row.saturating_sub(1);
+                        app.move_selection(-1);
                     } else if app.focus == Focus::Feedback {
                         app.feedback_top = app.feedback_top.saturating_sub(1);
                     } else {
@@ -169,7 +169,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
                 }
                 KeyCode::Down => {
                     if app.focus == Focus::List {
-                        app.row = (app.row + 1).min(app.plugins.len().saturating_sub(1));
+                        app.move_selection(1);
                     } else if app.focus == Focus::Feedback {
                         app.feedback_top = app.feedback_top.saturating_add(1);
                     } else {
@@ -210,7 +210,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
                         match hit {
                             Hit::Focus(focus) => activate(app, focus),
                             Hit::Row(row) => {
-                                app.row = row;
+                                app.row = Some(row);
                                 app.focus = Focus::List;
                             }
                             _ => return Outcome::Ignored,
@@ -234,10 +234,7 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
                 {
                     app.feedback_top = app.feedback_top.saturating_add_signed(step);
                 } else if app.section == Section::Plugins {
-                    app.row = app
-                        .row
-                        .saturating_add_signed(isize::from(step))
-                        .min(app.plugins.len().saturating_sub(1));
+                    app.move_selection(isize::from(step));
                 } else {
                     app.general_follow_focus = false;
                     app.general_top = app.general_top.saturating_add_signed(isize::from(step));
