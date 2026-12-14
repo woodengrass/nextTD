@@ -81,7 +81,8 @@ class NativeSession:
     """
 
     def __init__(
-        self, root: Path, env: dict[str, str], binary: str, *, expected_tabs: int = 3, expected_panes: int | None = None
+        self, root: Path, env: dict[str, str], binary: str, *, expected_tabs: int = 3,
+        expected_panes: int | None = None, views: list[dict[str, object]] | None = None,
     ) -> None:
         self.env = env
         self.binary = binary
@@ -102,8 +103,10 @@ class NativeSession:
             )
         state_dir = Path(env["TDNEXT_STATE_DIR"])
         config_path = state_dir / "desktop.json"
+        if views is None:
+            views = views_for_state(state_dir, python, files_binary)
         config_path.write_text(
-            json.dumps({"views": views_for_state(state_dir, python, files_binary)}), encoding="utf-8",
+            json.dumps({"views": views}), encoding="utf-8",
         )
         self.tmux_socket = env["TDNEXT_TEST_TMUX_SOCKET"]
         self.tmux_name = f"tdnext-{uuid.uuid4().hex}"
