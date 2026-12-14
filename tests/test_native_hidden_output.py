@@ -124,7 +124,8 @@ def test_pane_behind_fullscreen_float_stays_quiet(desktop_output: DesktopOutput,
     desktop = desktop_output
     hidden_id, hidden = desktop.spawn("COVERED", placement)
     foreground_id, foreground = desktop.spawn("FULLSCREEN", "--floating")
-    desktop.write(foreground, b"\x1b[6;8H\x1b[?25l")
+    desktop.write(foreground, b"\x1b[2J\x1b[1;1HFULLSCREEN_ARMED\x1b[6;8H\x1b[?25l")
+    desktop.see("FULLSCREEN_ARMED")
     desktop.session.action("toggle-fullscreen", "--pane-id", foreground_id)
     wait_for(lambda: "COVERED_READY" not in desktop.tmux("capture-pane", "-p"))
 
