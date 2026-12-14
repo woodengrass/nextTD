@@ -262,17 +262,12 @@ impl Controller {
         self.poll_at(Instant::now());
     }
     fn service_request(&mut self, action: crate::open_with::Action) {
-        use crate::open_with::Action;
-        let unavailable = match &action {
-            Action::List(directory) => Self::no_handlers(*directory),
-            Action::Open(..) => "Open with: service unavailable",
-        };
         if let Some(channel) = &self.services
             && channel.requests.try_send(action).is_ok()
         {
             self.service_busy = true;
         } else {
-            self.service_problem(unavailable.into(), Severity::Warning);
+            self.service_problem("Open with: service unavailable".into(), Severity::Warning);
         }
     }
     fn no_handlers(directory: bool) -> &'static str {
@@ -1002,6 +997,16 @@ impl Controller {
             ) && ui::dialogs(self.dialog_area(), d).1.is_empty()
         })
     }
+    fn choose_handler(&mut self, index: usize) {
+        if let Some(Dialog::OpenWith {
+            selected, handlers, ..
+        }) = &mut self.ui.dialog
+            && index < handlers.len()
+        {
+            *selected = index;
+            self.accept();
+        }
+    }
     fn accept(&mut self) {
         if self.instruction_hidden() {
             return;
@@ -1090,6 +1095,12 @@ impl Controller {
         if self.instruction_hidden() {
             return;
         }
+        let help_max_scroll = match &self.ui.dialog {
+            Some(dialog @ Dialog::Help { .. }) => {
+                ui::help_max_scroll(ui::dialogs(self.dialog_area(), dialog).0)
+            }
+            _ => 0,
+        };
         let Some(d) = &mut self.ui.dialog else { return };
         match d {
             Dialog::OpenWith {
@@ -1098,13 +1109,17 @@ impl Controller {
                 K::Up => *selected = selected.saturating_sub(1),
                 K::Down => *selected = (*selected + 1).min(handlers.len().saturating_sub(1)),
                 K::Enter if !handlers.is_empty() => self.accept(),
+                K::Char(number @ '1'..='9') if !k.modifiers.intersects(M::CONTROL | M::ALT) => {
+                    self.choose_handler(usize::from(number as u8 - b'1'));
+                }
                 _ => (),
             },
-            Dialog::Help => {
-                if k.code == K::Char('?') {
-                    self.ui.dialog = None
-                }
-            }
+            Dialog::Help { scroll } => match k.code {
+                K::Char('?') => self.ui.dialog = None,
+                K::Up => *scroll = (*scroll).min(help_max_scroll).saturating_sub(1),
+                K::Down => *scroll = scroll.saturating_add(1).min(help_max_scroll),
+                _ => {}
+            },
             Dialog::Delete { button, ready, .. } => match k.code {
                 K::BackTab | K::Tab if *ready => *button = 1 - *button,
                 K::Enter | K::Char(' ') => {
@@ -1311,9 +1326,14 @@ impl Controller {
                         K::Right | K::Char('l') if self.ui.focus == Focus::Table => {
                             return self.enter();
                         }
-                        K::Char('?') => self.ui.dialog = Some(Dialog::Help),
+                        K::Char('?') => self.ui.dialog = Some(Dialog::Help { scroll: 0 }),
                         K::Char('o') if self.permitted() => {
-                            if self.ui.loading {
+                            if self.services.is_none() {
+                                self.notify(
+                                    "Open with needs a running desktop.",
+                                    Severity::Warning,
+                                );
+                            } else if self.ui.loading {
                                 self.notify(
                                     "Folder is still loading; try again.",
                                     Severity::Warning,
@@ -1458,6 +1478,7 @@ impl Controller {
                                     *button = 0
                                 }
                             }
+                            Hit::Handler(index) => self.choose_handler(index),
                             Hit::Folder(i) => {
                                 self.ui.focus = Focus::Folders;
                                 self.ui.neighbour = i;
@@ -2196,7 +2217,7 @@ mod controller_tests {
     }
 
     fn help_is_rendered(c: &Controller) -> bool {
-        if !matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)) {
+        if !matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })) {
             return false;
         }
         let mut terminal =
@@ -2243,7 +2264,7 @@ mod controller_tests {
         );
         c.handle(key(K::Char('?'), M::empty()), 80, 24);
         assert!(
-            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)),
+            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })),
             "pressing ? must show help while paste is pending"
         );
         assert!(help_is_rendered(&c), "help must be user-visible");
@@ -2285,7 +2306,7 @@ mod controller_tests {
         );
         c.handle(key(K::Char('?'), M::empty()), 80, 24);
         assert!(
-            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help)),
+            matches!(c.ui.dialog, Some(crate::ui::Dialog::Help { .. })),
             "pressing ? must show help while delete is pending"
         );
         assert!(help_is_rendered(&c), "help must be user-visible");
