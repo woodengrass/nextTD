@@ -139,19 +139,32 @@ fn confirm(url: &str, manifest: &Manifest, dependencies: &[Manifest], yes: bool)
     Ok(())
 }
 
-fn write_plugin(out: &mut impl io::Write, label: &str, manifest: &Manifest) -> io::Result<()> {
+fn write_plugin(out: &mut impl io::Write, label: &str, manifest: &Manifest) -> Result<()> {
     writeln!(out, "{label}: {} ({:?})", manifest.id, manifest.name)?;
-    if let Some(program) = &manifest.command {
-        write_program(out, "View", program, &manifest.args)?;
+    if manifest.id == "shell" {
+        let shell_env = std::env::var_os("SHELL");
+        let mut shell = crate::run::shell_invocation(
+            manifest.command.as_deref(),
+            manifest.args.clone(),
+            shell_env.as_deref(),
+        );
+        if let Some(name) = shell.program.to_str().filter(|name| !name.contains('/'))
+            && let Some(path) = tdnext_manager::Manager::load()?.executable(name)
+        {
+            shell.program = path;
+        }
+        write_program(out, "View", shell.program.as_os_str(), &shell.args)?;
+    } else if let Some(program) = &manifest.command {
+        write_program(out, "View", OsStr::new(program), &manifest.args)?;
     }
     let companion = manifest
         .ipc
         .as_ref()
         .and_then(|ipc| ipc.companion.split_first());
     if let Some((program, args)) = companion {
-        write_program(out, "Companion", program, args)?;
+        write_program(out, "Companion", OsStr::new(program), args)?;
     }
-    if manifest.command.is_none() && companion.is_none() {
+    if manifest.id != "shell" && manifest.command.is_none() && companion.is_none() {
         writeln!(out, "Programs: none declared")?;
     }
     Ok(())
@@ -160,7 +173,7 @@ fn write_plugin(out: &mut impl io::Write, label: &str, manifest: &Manifest) -> i
 fn write_program(
     out: &mut impl io::Write,
     role: &str,
-    program: &str,
+    program: &OsStr,
     args: &[String],
 ) -> io::Result<()> {
     write!(out, "{role}: {program:?}")?;

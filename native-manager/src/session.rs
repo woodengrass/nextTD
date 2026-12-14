@@ -1,8 +1,7 @@
 //! Session membership: which enabled plugins form one desktop launch.
 //!
-//! Collection rejects an enabled id with no usable manifest instead of
-//! silently skipping it; an explicit empty desktop (host only) is allowed,
-//! matching the explicit-plugin-startup decision.
+//! Collection rejects missing enabled plugins, except the selected optional
+//! icon provider. An explicit empty desktop (host only) is allowed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +25,7 @@ impl Session {
         manifests: &BTreeMap<String, Manifest>,
         errors: &BTreeMap<String, String>,
         enabled: &BTreeSet<String>,
+        selected_icon_provider: Option<&str>,
     ) -> Result<Self> {
         for manifest in manifests.values().filter(|m| enabled.contains(&m.id)) {
             let closure = tdnext_manager::graph::dependency_order(manifests, &manifest.id, errors)
@@ -43,6 +43,9 @@ impl Session {
             if !manifests.contains_key(id) {
                 if let Some(diagnostic) = errors.get(id) {
                     anyhow::bail!("{diagnostic}");
+                }
+                if selected_icon_provider == Some(id.as_str()) {
+                    continue;
                 }
                 anyhow::bail!("Required plugin not found: {id}");
             }
@@ -220,6 +223,7 @@ mod tests {
             &manager.manifests,
             &manager.errors,
             &enabled,
+            None,
         ))?;
         assert_eq!(error.to_string(), "Required plugin not found: ghost");
         Ok(())
@@ -250,6 +254,7 @@ mod tests {
             &manager.manifests,
             &manager.errors,
             &enabled,
+            None,
         ))?;
         assert!(error.to_string().contains("legacy Python"), "{error:?}");
         Ok(())
@@ -259,7 +264,7 @@ mod tests {
     fn collect_accepts_host_only_state() -> Result<()> {
         let manager = tdnext_manager::Manager::at(tempfile::tempdir()?.path().to_path_buf())?;
         let enabled: BTreeSet<String> = ["desktop".to_string()].into_iter().collect();
-        let session = Session::collect(&manager.manifests, &manager.errors, &enabled)?;
+        let session = Session::collect(&manager.manifests, &manager.errors, &enabled, None)?;
         assert_eq!(session.host_id, "desktop");
         assert!(session.views.is_empty());
         Ok(())
