@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import TypedDict
@@ -126,6 +127,72 @@ def test_clicking_second_sidebar_button_row_toggles_collapse(
                 wait_for(lambda label=after: capture(session).splitlines()[3].startswith(label))
             except AssertionError as exc:
                 raise AssertionError(f"clicking the second sidebar button row did not show {after.strip()!r}") from exc
+    finally:
+        session.close()
+
+
+def test_overflowing_sidebar_follows_selection_and_reaches_every_view(
+    tmp_path: Path, native_env: tuple[dict[str, str], str]
+) -> None:
+    env, core = native_env
+    views: list[dict[str, object]] = [
+        {
+            "id": f"view-{number:02}",
+            "name": f"View {number:02}",
+            "icon": "V",
+            "placement": "sidebar",
+            "command": SPLIT_COMMAND[0],
+            "args": list(SPLIT_COMMAND[1:]),
+            "shortcuts": "",
+        }
+        for number in range(1, 11)
+    ]
+    session = NativeSession(tmp_path, env, core, expected_tabs=len(views), views=views)
+
+    def resize(height: int) -> None:
+        subprocess.run(
+            ["tmux", "-S", session.tmux_socket, "resize-window", "-t", session.tmux_name,
+             "-x", "80", "-y", str(height)],
+            env=env, capture_output=True, check=True, timeout=5,
+        )
+
+    def sidebar() -> list[str]:
+        return [line.partition("│")[0].strip() for line in capture(session).splitlines()]
+
+    def wheel(button: int, row: int) -> None:
+        session.send_raw_input(f"\x1b[<{button};5;{row}M".encode())
+
+    def selected(number: int) -> None:
+        name = f"View {number:02}"
+        wait_for(lambda: session.active_tab() == session.tab_id(name))
+        try:
+            wait_for(lambda: f"> V    {name}" in sidebar(), timeout=3)
+        except AssertionError as exc:
+            raise AssertionError(f"{name} is active but not selected in the sidebar: {sidebar()}") from exc
+
+    try:
+        resize(24)
+        wait_for(lambda: len(sidebar()) == 24)
+        selected(1)
+        session.send_key("M-9")
+        selected(9)
+        wheel(65, 12)
+        selected(10)
+
+        row = sidebar().index("V    View 07") + 1
+        session.mouse(5, row, release=False)
+        session.mouse(5, row, release=True)
+        selected(7)
+
+        resize(6)
+        wait_for(lambda: len(sidebar()) == 6 and "> V    View 07" in sidebar())
+        row = sidebar().index("> V    View 07") + 1
+        for number in range(6, 0, -1):
+            wheel(64, row)
+            selected(number)
+        for number in range(2, 11):
+            wheel(65, row)
+            selected(number)
     finally:
         session.close()
 
