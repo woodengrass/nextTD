@@ -1,8 +1,16 @@
 use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Mutex;
 use std::{fs, io, os::unix::fs::symlink, process::Command};
+
+// A concurrent fork can inherit the other fixture's writable executable
+// descriptor until exec, causing ETXTBSY when the fixture tries to launch.
+static DESKTOP_FIXTURE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn symlinked_tdnext_finds_desktop_and_core_beside_its_target() -> io::Result<()> {
+    let _fixture = DESKTOP_FIXTURE
+        .lock()
+        .map_err(|_| io::Error::other("desktop fixture lock poisoned"))?;
     let temp = tempfile::tempdir()?;
     let release = temp.path().join("release");
     let bin = temp.path().join("bin");
@@ -38,6 +46,9 @@ fn symlinked_tdnext_finds_desktop_and_core_beside_its_target() -> io::Result<()>
 
 #[test]
 fn desktop_uses_text_icons_when_the_selected_provider_is_missing() -> anyhow::Result<()> {
+    let _fixture = DESKTOP_FIXTURE
+        .lock()
+        .map_err(|_| io::Error::other("desktop fixture lock poisoned"))?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let manager = dir.join("tdnext");
