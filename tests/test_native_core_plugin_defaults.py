@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from native_environment import native_env_without_btop as native_env_without_btop
-from native_session import NativeSession, wait_for
+from native_session import NativeSession, attached_session, wait_for
 
 
 @pytest.fixture
@@ -49,20 +49,18 @@ def test_core_first_session_only_opens_terminal_panes(desktop: NativeSession) ->
             env=desktop.env, capture_output=True, text=True, check=check, timeout=5,
         )
 
-    child("new-window", "-d", "-n", "stock", desktop.binary, "--session", "StockChild")
+    tag = f"{desktop.tmux_name}-stock"
+    child("new-window", "-d", "-n", "stock", "-e", f"TDNEXT_TEST_SESSION={tag}",
+          desktop.binary, "--session", "StockChild")
     try:
-        def child_panes():
-            result = subprocess.run(
-                [desktop.binary, "--session", "StockChild", "action", "list-panes", "--all", "--json"],
-                env=desktop.env, capture_output=True, text=True, check=False, timeout=5,
-            )
-            if result.returncode == 0 and result.stdout:
-                panes = json.loads(result.stdout)
-                if any(not pane["is_plugin"] for pane in panes):
-                    return panes
-            return None
-
-        panes = wait_for(child_panes)
+        # Before attachment, a missing target can return a session list with exit code 0.
+        assert wait_for(lambda: attached_session(tag, 1)) == "StockChild"
+        result = subprocess.run(
+            [desktop.binary, "--session", "StockChild", "action", "list-panes", "--all", "--json"],
+            env=desktop.env, capture_output=True, text=True, check=True, timeout=5,
+        )
+        panes = json.loads(result.stdout)
+        assert any(not pane["is_plugin"] for pane in panes)
         assert not [pane["title"] for pane in panes if pane["is_plugin"]]
     finally:
         subprocess.run(
