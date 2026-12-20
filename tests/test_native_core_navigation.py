@@ -36,6 +36,7 @@ import pytest
 from native_environment import native_env as native_env  # noqa: F401  (fixture re-export)
 from native_processes import tagged_processes, terminate_tagged
 from native_session import NativeSession, views_for_state, wait_for
+from test_native_fast_shortcut import actions_finished
 
 CANDIDATE_ENV = "TDNEXT_CORE_BINARY"
 CORE_FLAG = "TDNEXT_CORE_NAVIGATION"
@@ -245,25 +246,50 @@ def test_core_keyboard_open_return_reopen_with_modal_escape_precedence(
         session.close()
 
 
-def test_core_mouse_open_back_proves_core_route(
-    tmp_path: Path, core_native: tuple[dict[str, str], str]
+@pytest.mark.parametrize("first_input", ["M-o", "header-click"])
+def test_core_cold_settings_opens_without_consent_and_returns_to_files(
+    tmp_path: Path, core_native: tuple[dict[str, str], str], first_input: str,
 ) -> None:
     env, core = core_native
     session = NativeSession(tmp_path, env, core)
     try:
         assert session.sessions() == {session.name}
         wait_for(lambda: core_flag_active(session))
-        session.switch("Files")
-        session.click_header()
+        wait_for(lambda: "Tool (Files)" in capture(session))
+        assert session.active_tab() == session.tab_id("Files")
+        assert header_tab_name(session) == BARE_HEADER
         dest = session.tab_id(BARE_HEADER)
         sightings: list[str] = []
+        if first_input == "header-click":
+            session.click_header()
+        else:
+            session.send_key(first_input)
         wait_for(lambda: settings_open(session, dest, sightings))
+        wait_for(lambda: actions_finished(session))
+        screen = capture(session)
+        assert not any(prompt in screen for prompt in ("asks permission to:", "Allow?", "(y/n)")), screen
         assert header_tab_name(session) == BARE_HEADER
         assert not sightings
         assert core_flag_active(session)
         session.back_to("Files")
-        assert session.active_tab() == session.tab_id("Files")
+        wait_for(lambda: actions_finished(session))
+        wait_for(lambda: "Tool (Files)" in capture(session))
         assert header_tab_name(session) == BARE_HEADER
+        session.send_key("f")
+        wait_for(lambda: "New file name" in capture(session))
+        session.send_key("Escape")
+        wait_for(lambda: "New file name" not in capture(session))
+
+        if first_input == "header-click":
+            # A mouse round trip must not consume the later keyboard shortcut.
+            session.send_key("M-o")
+            wait_for(lambda: settings_open(session, dest, sightings))
+            wait_for(lambda: actions_finished(session))
+            assert header_tab_name(session) == BARE_HEADER
+            assert not sightings
+            session.back_to("Files")
+            wait_for(lambda: "Tool (Files)" in capture(session))
+            assert header_tab_name(session) == BARE_HEADER
     finally:
         session.close()
 
@@ -279,6 +305,7 @@ def test_core_header_without_action_preserves_origin_for_next_click(
         origin = session.action("list-clients")
         session.click_header(x=10)
         wait_for(lambda: session.active_tab() == session.tab_id("Files"))
+        assert session.action("list-clients") == origin
         session.click_header()
         session.wait_for_settings()
         session.back_to("Files")
@@ -287,7 +314,7 @@ def test_core_header_without_action_preserves_origin_for_next_click(
         session.close()
 
 
-def test_core_other_isolated_session_unaffected(
+def test_core_independent_sessions_keep_their_own_return_tabs(
     tmp_path: Path, core_native: tuple[dict[str, str], str]
 ) -> None:
     env, core = core_native
@@ -298,22 +325,38 @@ def test_core_other_isolated_session_unaffected(
             assert first.name != second.name
             assert second.sessions() == {first.name, second.name}
             monitor = wait_for(first.btop_pid)
+            other_monitor = wait_for(second.btop_pid)
             first.switch("Monitor")
             second.switch("Files")
             first.send_key("M-o")
             dest = first.tab_id(BARE_HEADER)
             sightings: list[str] = []
             wait_for(lambda: settings_open(first, dest, sightings))
+            wait_for(lambda: actions_finished(first))
             assert header_tab_name(first) == BARE_HEADER
             assert not sightings
             assert second.active_tab() == second.tab_id("Files")
             assert header_tab_name(second) == BARE_HEADER
             first.back_to("Monitor")
+            assert second.active_tab() == second.tab_id("Files")
+            assert header_tab_name(second) == BARE_HEADER
+
+            first.open_settings()
+            second.open_settings()
+            wait_for(lambda: actions_finished(second))
+            first.back_to("Monitor")
+            wait_for(lambda: actions_finished(first))
             assert first.active_tab() == first.tab_id("Monitor")
             assert header_tab_name(first) == BARE_HEADER
             assert first.btop_pid() == monitor
-            assert second.active_tab() == second.tab_id("Files")
+            assert second.active_tab() == second.tab_id(BARE_HEADER)
+            second.back_to("Files")
+            wait_for(lambda: actions_finished(second))
             assert header_tab_name(second) == BARE_HEADER
+            wait_for(lambda: "Tool (Files)" in capture(second))
+            second.send_key("f")
+            wait_for(lambda: "New file name" in capture(second))
+            assert second.btop_pid() == other_monitor
         finally:
             second.close()
     finally:
@@ -330,7 +373,12 @@ def test_core_floating_origin_returns_to_floating_pane(
         assert session.sessions() == {session.name}
         wait_for(lambda: core_flag_active(session))
         session.switch("Files")
-        origin = session.action("new-pane", "--floating", "--", sys.executable, "-c", "input()").strip()
+        command = (
+            "print('ORIGIN_READY', flush=True); answer=input(); "
+            "print('ORIGIN_REPLY:'+answer, flush=True); input()"
+        )
+        origin = session.action("new-pane", "--floating", "--", sys.executable, "-u", "-c", command).strip()
+        wait_for(lambda: "ORIGIN_READY" in capture(session))
         panes = json.loads(session.action("list-panes", "--all", "--json"))
         floating = next(item for item in panes if f"terminal_{item['id']}" == origin and not item["is_plugin"])
         session.mouse(floating["pane_x"] + 2, floating["pane_y"] + 2, release=False)
@@ -343,9 +391,14 @@ def test_core_floating_origin_returns_to_floating_pane(
         dest = session.tab_id(BARE_HEADER)
         sightings: list[str] = []
         wait_for(lambda: settings_open(session, dest, sightings))
+        wait_for(lambda: actions_finished(session))
         assert header_tab_name(session) == BARE_HEADER
         assert not sightings
         session.back_to("Files")
         wait_for(lambda: origin in session.action("list-clients"))
+        wait_for(lambda: actions_finished(session))
+        session.send_key("proof")
+        session.send_key("Enter")
+        wait_for(lambda: "ORIGIN_REPLY:proof" in capture(session))
     finally:
         session.close()

@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import subprocess
@@ -11,6 +10,7 @@ from native_processes import tagged_processes, terminate_tagged
 from native_session import NativeSession, wait_for
 
 from tdnext.core.models import PluginState
+from tdnext.core.session import SESSION_ENV
 from tdnext.core.state import StateStore
 
 
@@ -73,22 +73,6 @@ def open_shortcut(session: NativeSession) -> None:
     session.send_key("M-o")
     visible(session, "Settings", "Back", "> General", "Provider:", "Style:")
     wait_for(lambda: actions_finished(session))
-
-
-def test_cold_start_opens_settings_without_a_permission_prompt(
-    tmp_path: Path, isolated_native: tuple[dict[str, str], str]
-) -> None:
-    env, binary = isolated_native
-    session = NativeSession(tmp_path, env, binary)
-    try:
-        visible(session, "Tool (Files)")
-        session.send_key("M-o")
-        visible(session, "Settings", "Back", "> General", "Provider:", "Style:")
-        tabs = session.tabs()
-        header = next(tab for tab in tabs if str(tab["name"]).startswith("tdnext-header:settings"))
-        assert str(header["name"]) == "tdnext-header:settings"
-    finally:
-        close_session(session)
 
 
 def test_shortcut_returns_to_shell_process_and_uses_original_session_snapshot(
@@ -156,103 +140,16 @@ def test_arbitrary_native_pane_keeps_user_path_and_receives_no_snapshot(
     try:
         visible(session, "Tool (Files)")
         code = (
-            "import os; print('PANE_SNAPSHOT_'+os.environ.get('TDNEXT_SESSION_SNAPSHOT','absent')); "
+            f"import os; print('PANE_SNAPSHOT_'+('present' if {SESSION_ENV!r} in os.environ else 'absent')); "
             "print('PANE_PATH_'+('same' if os.environ.get('PATH')==os.environ['TDNEXT_TEST_EXPECTED_PATH'] "
             "else 'changed'), flush=True); input()"
         )
 
-        session.action("new-pane", "--floating", "--", sys.executable, "-u", "-c", code)
-
+        pane_id = session.action("new-pane", "--floating", "--", sys.executable, "-u", "-c", code).strip()
+        screen = wait_for(lambda: text if "PANE_PATH_" in (
+            text := session.action("dump-screen", "--pane-id", pane_id)
+        ) else None)
+        assert "PANE_SNAPSHOT_absent" in screen and "PANE_PATH_same" in screen, screen
         visible(session, "PANE_SNAPSHOT_absent", "PANE_PATH_same")
     finally:
         close_session(session)
-
-
-def test_header_click_returns_focus_to_files(tmp_path: Path, isolated_native: tuple[dict[str, str], str]) -> None:
-    env, binary = isolated_native
-    session = NativeSession(tmp_path, env, binary)
-    try:
-        visible(session, "Tool (Files)", "Settings")
-
-        session.click_header()
-        visible(session, "Settings", "Back", "> General", "Provider:", "Style:")
-        wait_for(lambda: actions_finished(session))
-        session.send_key("Escape")
-        visible(session, "Tool (Files)")
-        wait_for(lambda: actions_finished(session))
-        session.send_key("f")
-
-        visible(session, "New file name")
-    finally:
-        close_session(session)
-
-
-@pytest.mark.parametrize("via_shortcut", [True, False], ids=["keyboard", "header-click"])
-def test_header_returns_to_the_exact_floating_pane(
-    tmp_path: Path, isolated_native: tuple[dict[str, str], str], via_shortcut: bool
-) -> None:
-    env, binary = isolated_native
-    session = NativeSession(tmp_path, env, binary)
-    try:
-        visible(session, "Tool (Files)", "Settings")
-        command = (
-            "print('ORIGIN_READY', flush=True); answer=input(); "
-            "print('ORIGIN_REPLY:'+answer, flush=True); input()"
-        )
-        pane_id = session.action("new-pane", "--floating", "--", sys.executable, "-u", "-c", command).strip()
-        panes = json.loads(session.action("list-panes", "--all", "--json"))
-        pane = next(item for item in panes if f"terminal_{item['id']}" == pane_id and not item["is_plugin"])
-        visible(session, "ORIGIN_READY")
-        session.mouse(pane["pane_x"] + 2, pane["pane_y"] + 2, release=False)
-        session.mouse(pane["pane_x"] + 2, pane["pane_y"] + 2, release=True)
-        wait_for(lambda: pane_id in session.action("list-clients"))
-
-        if via_shortcut:
-            open_shortcut(session)
-        else:
-            session.click_header()
-            visible(session, "Settings", "Back", "> General", "Provider:", "Style:")
-            wait_for(lambda: actions_finished(session))
-        tabs = session.tabs()
-        header = next(tab for tab in tabs if str(tab["name"]).startswith("tdnext-header:settings"))
-        assert str(header["name"]) == "tdnext-header:settings"
-        session.send_key("Escape")
-        visible(session, "ORIGIN_READY")
-        wait_for(lambda: actions_finished(session))
-        session.send_key("proof")
-        session.send_key("Enter")
-
-        visible(session, "ORIGIN_REPLY:proof")
-    finally:
-        close_session(session)
-
-
-def test_independent_sessions_retain_their_own_return_destinations(
-    tmp_path: Path, isolated_native: tuple[dict[str, str], str]
-) -> None:
-    env, binary = isolated_native
-    first = NativeSession(tmp_path, env, binary)
-    try:
-        second = NativeSession(tmp_path, env, binary)
-        try:
-            visible(first, "Tool (Files)")
-            second.send_key("M-2")
-            visible(second, "Tool (Monitor)")
-            first_btop, second_btop = wait_for(first.btop_pid), wait_for(second.btop_pid)
-
-            open_shortcut(first)
-            open_shortcut(second)
-            first.send_key("Escape")
-            visible(first, "Tool (Files)")
-            wait_for(lambda: actions_finished(first))
-            first.send_key("f")
-            visible(first, "New file name")
-            second.send_key("Escape")
-            visible(second, "Tool (Monitor)")
-
-            assert first.btop_pid() == first_btop
-            assert second.btop_pid() == second_btop
-        finally:
-            close_session(second)
-    finally:
-        close_session(first)

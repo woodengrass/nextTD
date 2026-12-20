@@ -1,6 +1,5 @@
 import json
 import shlex
-import sys
 from pathlib import Path
 
 import pytest
@@ -85,25 +84,6 @@ def test_native_settings_returns_to_originating_sidebar_pane(
             session.open_settings()
         session.back_to("Files")
         wait_for(lambda: pane in session.action("list-clients"))
-    finally:
-        session.close()
-
-
-def test_native_shortcut_returns_to_originating_floating_pane(
-    tmp_path: Path, native_env: tuple[dict[str, str], str]
-) -> None:
-    env, binary = native_env
-    session = NativeSession(tmp_path, env, binary)
-    try:
-        pane_id = session.action("new-pane", "--floating", "--", sys.executable, "-c", "input()").strip()
-        panes = json.loads(session.action("list-panes", "--all", "--json"))
-        pane = next(item for item in panes if f"terminal_{item['id']}" == pane_id and not item["is_plugin"])
-        session.mouse(pane["pane_x"] + 2, pane["pane_y"] + 2, release=False)
-        session.mouse(pane["pane_x"] + 2, pane["pane_y"] + 2, release=True)
-        wait_for(lambda: pane_id in session.action("list-clients"))
-        session.open_settings()
-        session.back_to("Files")
-        wait_for(lambda: pane_id in session.action("list-clients"))
     finally:
         session.close()
 
