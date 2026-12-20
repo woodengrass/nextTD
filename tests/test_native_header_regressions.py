@@ -4,10 +4,32 @@ from pathlib import Path
 
 import pytest
 from native_environment import native_env as native_env
-from native_session import NativeSession, wait_for
+from native_session import NativeSession, views_for_state, wait_for
 
 from tdnext.core.models import PluginState
 from tdnext.core.state import StateStore
+
+
+def test_header_shortcuts_follow_registrations_not_order(
+    tmp_path: Path, native_env: tuple[dict[str, str], str]
+) -> None:
+    env, binary = native_env
+    views = views_for_state(Path(env["TDNEXT_STATE_DIR"]), env["TDNEXT_PYTHON"], env["TDNEXT_FILES_BINARY"])
+    views.insert(0, {
+        "id": "aaa", "name": "Another", "placement": "header",
+        "bindings": {"open": "Alt+a"},
+        "command": env["TDNEXT_PYTHON"], "args": ["-c", "input()"],
+    })
+    session = NativeSession(tmp_path, env, binary, expected_tabs=4, views=views)
+    try:
+        session.send_key("M-o")
+        wait_for(lambda: session.active_tab() != session.tab_id("Files"))
+        assert session.active_tab() == session.tab_id("tdnext-header:settings")
+        session.back_to("Files")
+        session.send_key("M-a")
+        wait_for(lambda: session.active_tab() == session.tab_id("tdnext-header:aaa"))
+    finally:
+        session.close()
 
 
 def files_pane(session: NativeSession) -> str:

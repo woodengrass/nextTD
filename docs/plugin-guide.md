@@ -107,6 +107,33 @@ tdnext add --yes https://example.org/releases/show-directory-linux-x86_64.tar.gz
 | `requires_plugins`、`requires_executables` | 依賴的插件 ID 與執行檔清單。`add` 和 `enable` 要求依賴已啟用；缺少的執行檔須事先準備。 |
 | `platform` | 發行封存檔的目標平台；本機目錄選填。 |
 
+### 註冊桌面快捷鍵
+
+`shortcuts` 只顯示工具的頁尾說明。要讓使用者從其他窗格切換到你的 `desktop.view`，在 `plugin.toml` 加入獨立的表格：
+
+```toml
+[bindings]
+open = "Alt+a"
+```
+
+每個 view 可註冊一個 `open`。`sidebar` 會切換到該 view；`header` 會記住原窗格，插件可用 `$TDNEXT_ZELLIJ action return-to-origin` 返回。沒有註冊的 header 仍可點選。Settings 自己註冊 `Alt+o`，和 header 排序無關。
+
+單鍵格式為 `Alt+` 或 `Ctrl+` 加一個小寫英文字母或數字，或 `F1` 到 `F12`。以英文輸入法為準，Zellij 鎖定模式下不攔截。請選用終端機能傳送的組合。
+
+`desktop.host` 以同一個表格註冊外框操作。以下是隨包 host 的宣告；`views` 可用 `Alt+1..9` 或 `Ctrl+1..9`，保留九個位置，只綁定實際存在的側邊欄項目：
+
+```toml
+[bindings]
+quit = "Ctrl+q"
+panes = "Ctrl+p"
+sidebar = "F7"
+views = "Alt+1..9"
+```
+
+已啟用插件的快捷鍵不可重複。`add` 或 `enable` 衝突時會列出按鍵與兩個插件 ID，拒絕變更；先停用其中一個或修改宣告再重新加入。啟動時也會檢查要載入的插件，衝突就停止啟動。重新開啟桌面才會套用變更。自訂 host 從 `--config` 的 JSON 頂層 `bindings` 讀取自己的註冊，各 view 的註冊在 `views[].bindings`。
+
+### IPC
+
 `[ipc]` 可用於 view 與 service：
 
 - `companion`：背景程式的 argv，第一項是執行檔。`desktop.service` 必須指定；view 省略時由 view 程式本身連線。

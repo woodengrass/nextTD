@@ -35,6 +35,7 @@ pub fn desktop(
     }
     let enabled = ready.into_iter().collect();
     let session = Session::collect(&manager.manifests, &manager.errors, &enabled)?;
+    manager.validate_bindings(&enabled)?;
     let appearance = read_appearance(&manager.root)?;
     let icons = session_icons(&session.views, &appearance, &enabled, &manager.manifests);
     let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
@@ -60,7 +61,8 @@ pub fn desktop(
     let tdnext_exe = current_exe
         .to_str()
         .with_context(|| format!("launcher path {} is not UTF-8", current_exe.display()))?;
-    let config = build_config(&session.views, &icons, tdnext_exe);
+    let mut config = build_config(&session.views, &icons, tdnext_exe);
+    config["bindings"] = serde_json::to_value(&host.bindings)?;
     let temp = tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")

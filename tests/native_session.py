@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 import time
+import tomllib
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -63,10 +64,12 @@ def views_for_state(state_dir: Path, python: str, files_binary: str) -> list[dic
                 "shortcuts": shortcuts.get(name, ""),
             })
     if "settings" in enabled:
+        manifest = Path(__file__).parents[1] / "plugins/settings/plugin.toml"
         views.append({
             "id": "settings", "name": "Settings", "icon": "S", "placement": "header",
             "command": python, "args": ["-m", "tdnext.plugins.desktop.panes", "tool", "settings"],
             "shortcuts": "Esc back",
+            "bindings": tomllib.loads(manifest.read_text(encoding="utf-8"))["bindings"],
         })
     return views
 
