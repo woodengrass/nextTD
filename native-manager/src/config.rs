@@ -41,8 +41,8 @@ pub fn session_icons(
 pub fn shortcuts_for(id: &str) -> &str {
     match id {
         "files" => {
-            "Enter open   Backspace up   ? help   v preview   b folders   g path   n folder   \
-             r rename   y/x/p copy/move   d delete"
+            "Enter open   o open with   Backspace up   ? help   v preview   b folders   g path   \
+             n folder   r rename   y/x/p copy/move   d delete"
         }
         "monitor" => "btop: q quit   arrows select   ? help",
         "shell" => "Shell keys   Ctrl+g Zellij lock",
@@ -116,7 +116,7 @@ mod tests {
             serde_json::json!({ "views": [
                 {
                     "id": "files", "name": "files", "icon": "[F]",
-                    "shortcuts": "Enter open   Backspace up   ? help   v preview   b folders   g path   n folder   r rename   y/x/p copy/move   d delete",
+                    "shortcuts": "Enter open   o open with   Backspace up   ? help   v preview   b folders   g path   n folder   r rename   y/x/p copy/move   d delete",
                     "placement": "sidebar", "command": "/dist/tdnext",
                     "args": ["run", "files"], "enabled": true,
                 },
