@@ -9,21 +9,54 @@ import uuid
 from pathlib import Path
 
 import pytest
+from native_environment import _native_env
 from native_environment import native_env_without_btop as native_env_without_btop
 from native_processes import tagged_processes, terminate_tagged
 from native_session import NativeSession, wait_for
 
 
-def test_closing_host_terminal_ends_desktop_session(
+@pytest.fixture
+def desktop_temp_env(
     tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
-) -> None:
+) -> tuple[dict[str, str], str]:
     env, binary = native_env_without_btop
+    temp = tmp_path / "desktop-temp"
+    temp.mkdir()
+    return {**env, "TMPDIR": str(temp)}, binary
+
+
+def desktop_temp_path(session: NativeSession) -> Path:
+    (path,) = Path(session.env["TMPDIR"]).glob("tdnext-desktop-*")
+    assert (path / "chrome.json").is_file()
+    return path
+
+
+def assert_desktop_temp_removed(path: Path) -> None:
+    try:
+        wait_for(lambda: not path.exists(), timeout=5)
+    except AssertionError as exc:
+        raise AssertionError(f"Desktop left its temporary directory behind: {path}") from exc
+
+
+def desktop_pid(session: NativeSession) -> int:
+    pane = subprocess.run(
+        ["tmux", "-S", session.tmux_socket, "display-message", "-p", "-t", session.tmux_name, "#{pane_pid}"],
+        env=session.env, capture_output=True, text=True, check=True, timeout=5,
+    )
+    return int(pane.stdout)
+
+
+def test_closing_host_terminal_ends_desktop_session(
+    tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str],
+) -> None:
+    env, binary = desktop_temp_env
     session = NativeSession(tmp_path, env, binary)
 
     def server_pids() -> set[int]:
         return {pid for pid, _, command in tagged_processes(session.tmux_name) if b"--server" in command[1:]}
 
     try:
+        temp = desktop_temp_path(session)
         assert session.name in session.sessions()
         assert server_pids(), f"No server started for {session.name}"
         session.stop_tmux()
@@ -34,12 +67,95 @@ def test_closing_host_terminal_ends_desktop_session(
                 f"Closing the host terminal did not end {session.name}: "
                 f"server PIDs={server_pids()}, listed sessions={session.sessions()}"
             ) from exc
+        assert_desktop_temp_removed(temp)
     finally:
         try:
             if session.name in session.sessions():
                 session.close()
         finally:
             terminate_tagged(session.tmux_name)
+
+
+@pytest.mark.parametrize(
+    "signum", [signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT], ids=lambda signum: signum.name,
+)
+def test_signaling_only_the_host_ends_the_desktop(
+    tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str], signum: signal.Signals,
+) -> None:
+    env, binary = desktop_temp_env
+    session = NativeSession(tmp_path, env, binary)
+    try:
+        temp = desktop_temp_path(session)
+        os.kill(desktop_pid(session), signum)
+        assert_desktop_temp_removed(temp)
+        wait_for(lambda: session.name not in session.sessions(), timeout=5)
+    finally:
+        try:
+            if session.name in session.sessions():
+                session.close()
+        finally:
+            terminate_tagged(session.tmux_name)
+
+
+@pytest.mark.parametrize("ending", ["quit", "core", "teardown", "tagged-teardown"])
+def test_desktop_removes_temporary_directory_when_core_exits(
+    tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str], ending: str,
+) -> None:
+    env, binary = desktop_temp_env
+    session = NativeSession(tmp_path, env, binary)
+    try:
+        temp = desktop_temp_path(session)
+        if ending == "quit":
+            session.send_key("C-q")
+        elif ending == "core":
+            subprocess.run(
+                [binary, "kill-session", session.name], env=env, capture_output=True, check=True, timeout=5,
+            )
+        elif ending == "teardown":
+            session.close()
+        else:
+            terminate_tagged(session.tmux_name)
+        assert_desktop_temp_removed(temp)
+        wait_for(lambda: session.name not in session.sessions(), timeout=5)
+    finally:
+        try:
+            if session.name in session.sessions():
+                session.close()
+        finally:
+            terminate_tagged(session.tmux_name)
+
+
+def test_native_fixture_cleans_up_when_host_cannot_run_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    with _native_env(tmp_path, require_btop=False) as (env, binary):
+        session = NativeSession(tmp_path, env, binary)
+        try:
+            temp = desktop_temp_path(session)
+            os.kill(desktop_pid(session), signal.SIGKILL)
+        finally:
+            try:
+                session.stop_tmux()
+            finally:
+                terminate_tagged(session.tmux_name)
+    assert not temp.exists(), f"Native test fixture left a temporary directory behind: {temp}"
+
+
+def test_failed_desktop_startup_removes_temporary_directory(
+    tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str],
+) -> None:
+    env, binary = desktop_temp_env
+    # Socket validation runs after creating the temp directory, before starting the core.
+    contract = Path(env["ZELLIJ_SOCKET_DIR"]) / "contract_version_1"
+    contract.touch()
+    result = subprocess.run(
+        [env["TDNEXT_DESKTOP_BINARY"], "--core", binary, str(tmp_path)],
+        env=env, capture_output=True, text=True, check=False, timeout=5,
+    )
+    assert result.returncode == 1
+    assert "must be a private directory" in result.stderr
+    assert list(Path(env["TMPDIR"]).iterdir()) == []
 
 
 def test_native_startup_does_not_unlink_an_in_progress_peer_socket(
