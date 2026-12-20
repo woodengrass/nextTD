@@ -110,6 +110,7 @@ def child_env(home: Path, state: Path, tag: str, term: str) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith('ZELLIJ')}
     env.update({
         'HOME': str(home),
+        'TMPDIR': str(home),
         'TDNEXT_STATE_DIR': str(state),
         'TDNEXT_TEST_SESSION': tag,
         'TERM': term,

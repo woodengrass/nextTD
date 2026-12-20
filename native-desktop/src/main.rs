@@ -18,7 +18,10 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use config::Config;
 use executable_path::current_exe;
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process};
 use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+use signal_hook::iterator::Signals;
 
 #[derive(Debug, Parser)]
 #[command(about = "Standalone desktop for the patched tdnext Zellij core")]
@@ -113,6 +116,17 @@ fn run(args: Args) -> Result<ExitCode> {
         }
     };
     let config = Config::load(config_path.as_deref())?;
+    let mut signals = Signals::new(
+        [
+            Signal::HUP,
+            Signal::INT,
+            Signal::QUIT,
+            Signal::TERM,
+            Signal::CHILD,
+        ]
+        .map(Signal::as_raw),
+    )
+    .context("listening for desktop shutdown")?;
     let temp = tempfile::Builder::new()
         .prefix("tdnext-desktop-")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -154,7 +168,31 @@ fn run(args: Args) -> Result<ExitCode> {
         .env("XDG_CACHE_HOME", temp.path().join("cache"))
         .current_dir(&directory);
     let _debug_logs = debug::configure(&mut command);
-    let status = command.status().context("running desktop core")?;
+    if signals
+        .pending()
+        .any(|signal| signal != Signal::CHILD.as_raw())
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut child = command.spawn().context("starting desktop core")?;
+    let status = loop {
+        if let Some(status) = child.try_wait().context("waiting for desktop core")? {
+            break status;
+        }
+        // Keep the directory alive until the core exits. The core handles
+        // shutdown signals as Quit; SIGCHLD wakes us after it finishes.
+        for signal in signals.wait().filter_map(Signal::from_named_raw) {
+            if signal != Signal::CHILD {
+                // Only this loop reaps the child, so its PID cannot be reused here.
+                match kill_process(Pid::from_child(&child), signal) {
+                    Ok(()) | Err(Errno::SRCH) => {}
+                    Err(error) => return Err(error).context("signaling desktop core"),
+                }
+            }
+        }
+    };
+    temp.close()
+        .context("removing desktop temporary directory")?;
     if !status.success() {
         bail!("desktop core exited with {status}");
     }
