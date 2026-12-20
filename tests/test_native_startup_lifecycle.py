@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from native_environment import _native_env
 from native_environment import native_env_without_btop as native_env_without_btop
 from native_processes import tagged_processes, terminate_tagged
 from native_session import NativeSession, wait_for
@@ -35,6 +36,14 @@ def assert_desktop_temp_removed(path: Path) -> None:
         wait_for(lambda: not path.exists(), timeout=5)
     except AssertionError as exc:
         raise AssertionError(f"Desktop left its temporary directory behind: {path}") from exc
+
+
+def desktop_pid(session: NativeSession) -> int:
+    pane = subprocess.run(
+        ["tmux", "-S", session.tmux_socket, "display-message", "-p", "-t", session.tmux_name, "#{pane_pid}"],
+        env=session.env, capture_output=True, text=True, check=True, timeout=5,
+    )
+    return int(pane.stdout)
 
 
 def test_closing_host_terminal_ends_desktop_session(
@@ -77,11 +86,7 @@ def test_signaling_only_the_host_ends_the_desktop(
     session = NativeSession(tmp_path, env, binary)
     try:
         temp = desktop_temp_path(session)
-        pane = subprocess.run(
-            ["tmux", "-S", session.tmux_socket, "display-message", "-p", "-t", session.tmux_name, "#{pane_pid}"],
-            env=env, capture_output=True, text=True, check=True, timeout=5,
-        )
-        os.kill(int(pane.stdout), signum)
+        os.kill(desktop_pid(session), signum)
         assert_desktop_temp_removed(temp)
         wait_for(lambda: session.name not in session.sessions(), timeout=5)
     finally:
@@ -118,6 +123,23 @@ def test_desktop_removes_temporary_directory_when_core_exits(
                 session.close()
         finally:
             terminate_tagged(session.tmux_name)
+
+
+def test_native_fixture_cleans_up_when_host_cannot_run_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    with _native_env(tmp_path, require_btop=False) as (env, binary):
+        session = NativeSession(tmp_path, env, binary)
+        try:
+            temp = desktop_temp_path(session)
+            os.kill(desktop_pid(session), signal.SIGKILL)
+        finally:
+            try:
+                session.stop_tmux()
+            finally:
+                terminate_tagged(session.tmux_name)
+    assert not temp.exists(), f"Native test fixture left a temporary directory behind: {temp}"
 
 
 def test_failed_desktop_startup_removes_temporary_directory(
