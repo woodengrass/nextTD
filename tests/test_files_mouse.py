@@ -65,9 +65,11 @@ def test_select_then_open_file(mouse_root: dict[str, Path]) -> None:
 def test_open_sidebar_folder(mouse_root: dict[str, Path]) -> None:
     pty = start_files(mouse_root)
     try:
+        breadcrumb = f"Files  /  {mouse_root['sibling']}"
+        pty.resize(max(130, len(breadcrumb) + 2), 30)
         pty.click_sgr("sibling")
-        frame = pty.wait_for("inside-sibling")
-        assert f"Files  /  {mouse_root['sibling']}" in frame
+        pty.wait_for("inside-sibling")
+        pty.wait_for(breadcrumb)
     finally:
         pty.close()
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -90,20 +91,34 @@ def files_screen(session: NativeSession, pane_id: str) -> str:
     return session.action("dump-screen", "--pane-id", pane_id)
 
 
-def select_editor(session: NativeSession, pane_id: str, *, downs: int, choice: str) -> Path:
+def select_editor(session: NativeSession, pane_id: str, *, choice: str) -> Path:
     """Select an editor through the real Settings UI and wait for editor.json."""
-    wait_for(lambda: "Editor:" in session.action("dump-screen", "--pane-id", pane_id))
-    session.send_key("Tab")
-    session.send_key("Tab")
-    session.send_key("Tab")
+    def screen(*flags: str) -> str:
+        return session.action("dump-screen", "--pane-id", pane_id, *flags)
+
+    def wait_for_focus(value: str) -> None:
+        # Settings renders the focused value in bold. Ignore other styles
+        # between the final bold SGR and the value.
+        focused = re.compile(r"\x1b\[1m(?:\x1b\[(?!0m|22m)[0-9;]*m)*" + re.escape(value))
+        try:
+            wait_for(lambda: focused.search(screen("--ansi")))
+        except AssertionError as exc:
+            raise AssertionError(f"{value!r} did not get focus; screen={screen()!r}") from exc
+
+    wait_for_focus("None (text)")
+    for value in ("Compatibility", "Icons: restart. Editor: next file open.", "Environment"):
+        session.send_key("Tab")
+        wait_for_focus(value)
     session.send_key("Enter")
     try:
-        wait_for(lambda: "Neovim (nvim)" in session.action("dump-screen", "--pane-id", pane_id))
+        wait_for(lambda: "Neovim (nvim)" in screen())
     except AssertionError as exc:
-        screen = session.action("dump-screen", "--pane-id", pane_id)
-        raise AssertionError(f"Editor overlay did not open; screen={screen!r}") from exc
-    for _ in range(downs):
+        raise AssertionError(f"Editor overlay did not open; screen={screen()!r}") from exc
+    for option in ("Neovim (nvim)", "Vi (vi)"):
         session.send_key("Down")
+        wait_for_focus(option)
+        if f"({choice})" in option:
+            break
     session.send_key("Enter")
     editor_path = Path(session.env["TDNEXT_STATE_DIR"]) / "editor.json"
 
@@ -143,7 +158,7 @@ def test_native_nvim_selected_in_settings_edits_real_file(
         monitor = wait_for(session.btop_pid)
         session.open_settings()
         pane = settings_pane(session)
-        editor_path = select_editor(session, pane, downs=1, choice="nvim")
+        editor_path = select_editor(session, pane, choice="nvim")
         assert '"nvim"' in editor_path.read_text(encoding="utf-8")
         session.back_to("Files")
         files = files_pane(session)
@@ -196,7 +211,7 @@ def test_native_vi_selected_in_settings_edits_real_file(
         monitor = wait_for(session.btop_pid)
         session.open_settings()
         pane = settings_pane(session)
-        editor_path = select_editor(session, pane, downs=2, choice="vi")
+        editor_path = select_editor(session, pane, choice="vi")
         assert '"vi"' in editor_path.read_text(encoding="utf-8")
         session.back_to("Files")
         files = files_pane(session)

@@ -212,12 +212,14 @@ def test_sidebar_key_round_trip_restores_split_layout(
         before = tiles(session)
         pids_before = wait_for(lambda: split_pids(session) or None)
         session.send_key("F7")
-        wait_for(lambda: session.active_tab() == session.tab_id("Files"))
+        wait_for(lambda: capture(session).splitlines()[3].startswith(" Expand"))
         toggled = tiles(session)
         assert set(toggled) == set(before)
+        assert session.active_tab() == session.tab_id("Files")
         assert split_pids(session) == pids_before
         session.send_key("F7")
-        wait_for(lambda: session.active_tab() == session.tab_id("Files"))
+        wait_for(lambda: capture(session).splitlines()[3].startswith(" F7: Collapse"))
+        assert session.active_tab() == session.tab_id("Files")
         assert tiles(session) == before
         assert split_pids(session) == pids_before
         session.open_settings()

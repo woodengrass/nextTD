@@ -139,19 +139,20 @@ def test_hidden_shell_output_only_reaches_the_client_when_shown(
                 size = current_size
             return (size,) if time.monotonic() - last_change >= 0.15 else None
 
-        offset, = wait_for(quiet_offset)
-        fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, "w") as output:
-            output.write("LATEST\n")
+        with session.subscribe_to_pane(pane_id, tmp_path / "shell-output", b"PANE_READY") as output:
+            offset, = wait_for(quiet_offset)
+            fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "w") as writer:
+                writer.write("LATEST\n")
 
-        # Observe the host through the debounce window, including cursor-only frames.
-        deadline = time.monotonic() + 0.25
-        while time.monotonic() < deadline:
-            rendered = wire.read_bytes()[offset:]
-            assert not rendered, f"Hidden pane output reached the host: {rendered!r}"
-            time.sleep(0.01)
+            wait_for(lambda: b"HIDDEN_LATEST" in output.read_bytes())
+            # Include deferred renders and cursor-only frames.
+            deadline = time.monotonic() + 0.25
+            while time.monotonic() < deadline:
+                rendered = wire.read_bytes()[offset:]
+                assert not rendered, f"Hidden pane output reached the host: {rendered[:80]!r}"
+                time.sleep(0.01)
 
-        assert "HIDDEN_LATEST" in session.action("dump-screen", "--pane-id", pane_id)
         session.send_key("M-2")
         wait_for(lambda: b"HIDDEN_LATEST" in wire.read_bytes())
     finally:

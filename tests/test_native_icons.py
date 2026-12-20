@@ -3,6 +3,8 @@ from pathlib import Path
 
 from native_environment import native_env as native_env
 from native_session import NativeSession, wait_for
+from test_native_core_navigation import capture
+from test_native_service_channel import desktop_bundle
 
 from tdnext.core.appearance import Appearance, AppearanceStore
 from tdnext.core.models import PluginState
@@ -53,27 +55,49 @@ def test_native_panes_keep_their_own_icon_snapshot_after_settings_change(
     store.write(PluginState(installed=initial.installed | {"icons"}, enabled=initial.enabled | {"icons"}))
     appearance = AppearanceStore(state / "appearance.json")
     appearance.write(Appearance(provider_id="icons", icon_mode="codicons"))
-    first = NativeSession(tmp_path, env, binary)
+    bundle = desktop_bundle(tmp_path, native_env)
+    settings = Path(__file__).parents[1] / "native-panes/settings/target/release/tdnext-settings"
+    (bundle / "tdnext-settings").symlink_to(settings)
+    launcher = bundle / "tdnext"
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "note.txt").write_text("ICON_READY\n")
+
+    def sidebar_icons(session: NativeSession) -> dict[str, str]:
+        def visible_icons() -> dict[str, str] | None:
+            icons: dict[str, str] = {}
+            for line in capture(session).splitlines():
+                labels = line.partition("│")[0].split()
+                if len(labels) >= 2 and labels[-1] in {"Files", "Monitor"}:
+                    icons[labels[-1]] = labels[-2]
+            return icons if icons.keys() == {"Files", "Monitor"} else None
+
+        return wait_for(visible_icons)
+
+    first = NativeSession(work, env, binary, launcher=launcher)
     try:
-        panes = json.loads(first.action("list-panes", "--all", "--json"))
-        content = next(p for p in panes if "tdnext-files" in (p.get("pane_command") or ""))
-        wait_for(lambda: "Files" in first.action("dump-screen", "--pane-id", f"terminal_{content['id']}"))
+        wait_for(lambda: "ICON_READY" in capture(first))
+        before = sidebar_icons(first)
+        assert before == {"Files": "\uea83", "Monitor": "\ueb31"}
         monitor = wait_for(first.btop_pid)
         appearance.write(Appearance(provider_id="icons", icon_mode="compatibility"))
         store.write(initial)
         first.open_settings()
         first.back_to("Files")
+        assert sidebar_icons(first) == before
         assert first.btop_pid() == monitor
-        second = NativeSession(tmp_path, env, binary)
+        second = NativeSession(work, env, binary, launcher=launcher)
         try:
+            assert sidebar_icons(second) == {"Files": "▤", "Monitor": "▥"}
             second.open_settings()
-            panes = json.loads(second.action("list-panes", "--all", "--json"))
-            tool = next(p for p in panes if "panes tool settings" in (p.get("pane_command") or ""))
+            pane_id = second.settings_pane()
+            assert pane_id is not None
             screen = wait_for(lambda: (output if "Provider:" in (output := second.action(
-                "dump-screen", "--pane-id", f"terminal_{tool['id']}"
+                "dump-screen", "--pane-id", pane_id
             )) else ""))
             assert "unavailable" in screen
             second.back_to("Files")
+            assert sidebar_icons(first) == before
         finally:
             second.close()
     finally:
