@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+import pytest
 from native_environment import native_env_without_btop as native_env_without_btop
 from native_processes import tagged_processes, terminate_tagged
 from native_session import wait_for
@@ -493,6 +494,92 @@ def test_nested_debug_launch_preserves_previous_logs(
     assert result.returncode != 0
     assert "cannot start a desktop inside an existing Zellij session" in result.stderr
     assert previous.exists() and previous.read_text() == "previous session\n", "previous debug log was cleared"
+
+
+def test_standalone_files_explains_that_open_with_needs_a_desktop(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    base, _ = native_env_without_btop
+    bundle = desktop_bundle(tmp_path, native_env_without_btop)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "selected.txt").touch()
+    ids = ["files", "shell", "opencode"]
+    (Path(base["TDNEXT_STATE_DIR"]) / "plugins.json").write_text(json.dumps({"installed": ids, "enabled": ids}))
+    env = {key: value for key, value in base.items() if key not in {"TDNEXT_PLUGIN_SOCKET", "TDNEXT_PLUGIN_TOKEN"}}
+
+    def tmux(*args: str) -> str:
+        return subprocess.run(
+            ["tmux", "-S", env["TDNEXT_TEST_TMUX_SOCKET"], "-f", os.devnull, *args],
+            env=env, capture_output=True, text=True, check=True, timeout=5,
+        ).stdout
+
+    tmux("new-session", "-d", "-c", str(work), "-x", "120", "-y", "38", str(bundle / "tdnext"), "run", "files")
+    try:
+        wait_for(lambda: "selected.txt" in tmux("capture-pane", "-p"))
+        tmux("send-keys", "o")
+        notice = wait_for(lambda: text if "Open with" in (text := tmux("capture-pane", "-p"))
+                          or "No file actions" in text else None)
+        assert "Open with needs a running desktop." in notice, notice
+    finally:
+        tmux("kill-server")
+
+
+def test_files_help_scrolls_in_a_small_desktop(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str],
+) -> None:
+    with desktop(tmp_path, native_env_without_btop, {}) as (tmux, tag, _):
+        def screen() -> str:
+            return tmux("capture-pane", "-p", "-t", tag).stdout
+
+        wait_for(lambda: "chosen directory/" in screen())
+        tmux("resize-window", "-t", tag, "-x", "44", "-y", "22")
+        tmux("send-keys", "-t", tag, "?")
+        start = wait_for(lambda: text if "File shortcuts" in (text := screen()) else None)
+        assert "Escape: close" not in start, start
+        tmux("send-keys", "-t", tag, *(["Down"] * 30))
+        try:
+            end = wait_for(lambda: text if "Escape: close" in (text := screen()) else None)
+        except AssertionError as exc:
+            raise AssertionError(f"Down did not reach the end of Files Help:\n{screen()}") from exc
+        assert "Ctrl+r:" in end, end
+        tmux("send-keys", "-t", tag, *(["Up"] * 30))
+        wait_for(lambda: "File shortcuts" in screen())
+
+
+@pytest.mark.parametrize("input_method", ["number", "click"])
+def test_files_opens_the_chosen_handler_without_moving_the_selection(
+    tmp_path: Path, native_env_without_btop: tuple[dict[str, str], str], input_method: str,
+) -> None:
+    companions = {
+        "first": ("Hold Probe", f'provides = ["{OPEN_WITH}"]'),
+        "second": ("Hold Probe", f'provides = ["{OPEN_WITH}"]'),
+    }
+    with desktop(tmp_path, native_env_without_btop, companions) as (tmux, tag, chosen):
+        def screen() -> str:
+            return tmux("capture-pane", "-p", "-t", tag).stdout
+
+        wait_for(lambda: "chosen directory/" in screen())
+        for plugin in companions:
+            wait_for((tmp_path / plugin).with_suffix(".ready").exists)
+        tmux("send-keys", "-t", tag, "o")
+        menu = wait_for(lambda: text if len(option_rows(text := screen())) == 2 else None)
+        first, second = option_rows(menu)
+        assert first.startswith("> 1 ") and second.startswith("2 "), menu
+        provider = second.split()[2]
+        if input_method == "number":
+            tmux("send-keys", "-t", tag, "2")
+        else:
+            y, line = next((y, line) for y, line in enumerate(menu.splitlines(), 1) if second in line)
+            x = line.index(second) + 1
+            tmux("send-keys", "-t", tag, "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+        marker = tmp_path / provider
+        try:
+            path = wait_for(lambda: marker.read_bytes() if marker.exists() else None)
+        except AssertionError as exc:
+            raise AssertionError(f"{input_method} did not invoke {second!r}:\n{screen()}") from exc
+        assert path == os.fsencode(chosen.resolve())
+        assert not any((tmp_path / other).exists() for other in companions if other != provider)
 
 
 def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(

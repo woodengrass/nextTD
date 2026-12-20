@@ -22,7 +22,9 @@ pub enum Severity {
 }
 #[derive(Clone, PartialEq, Eq)]
 pub enum Dialog {
-    Help,
+    Help {
+        scroll: u16,
+    },
     OpenWith {
         path: std::path::PathBuf,
         directory: bool,
@@ -50,6 +52,7 @@ pub enum Hit {
     Table(usize),
     TableScrollbar,
     Folder(usize),
+    Handler(usize),
     Preview,
     Input,
     Cancel,
@@ -227,7 +230,7 @@ pub(crate) fn dialog_area(area: Rect, d: &Dialog) -> Rect {
             area.width.saturating_sub(2).min(160),
             handlers.len().max(1) + 3 + usize::from(failure.is_some()),
         ),
-        Dialog::Help => {
+        Dialog::Help { .. } => {
             let w = 68.min(width_limit);
             (w, help_text().line_count(w.saturating_sub(4)) + 2)
         }
@@ -292,6 +295,21 @@ pub(crate) fn action_rows(body: Rect, failure: bool) -> u16 {
     body.height.saturating_sub(1 + u16::from(failure))
 }
 
+fn action_list(body: Rect, failure: bool, selected: usize) -> (Rect, usize) {
+    let visible = action_rows(body, failure);
+    let rows = Rect::new(body.x, body.y + 1 + u16::from(failure), body.width, visible);
+    (rows, (selected + 1).saturating_sub(usize::from(visible)))
+}
+
+pub(crate) fn help_max_scroll(body: Rect) -> u16 {
+    u16::try_from(
+        help_text()
+            .line_count(body.width)
+            .saturating_sub(usize::from(body.height)),
+    )
+    .unwrap_or(u16::MAX)
+}
+
 pub(crate) fn name_text(value: &str, cursor: usize, instruction: bool) -> (Cow<'_, str>, usize) {
     let prefix = value
         .char_indices()
@@ -349,8 +367,8 @@ fn modal(f: &mut Frame, d: &Dialog) {
                     style().bold().underlined(),
                 );
             }
-            let visible = usize::from(action_rows(body, failure.is_some()));
-            let title = if visible == 0 {
+            let (rows, top) = action_list(body, failure.is_some(), *selected);
+            let title = if rows.is_empty() {
                 "Resize menu"
             } else if *directory {
                 "Open directory with"
@@ -371,19 +389,23 @@ fn modal(f: &mut Frame, d: &Dialog) {
                 ),
                 style().bold(),
             );
-            if visible == 0 {
+            if rows.is_empty() {
                 return;
             }
-            let top = (selected + 1).saturating_sub(visible);
             if handlers.is_empty() {
                 text(
                     f,
-                    line(body, header + 1),
+                    line(rows, 0),
                     &ellipsis("Looking for handlers…", body.width),
                     style(),
                 );
             }
-            for (index, choice) in handlers.iter().enumerate().skip(top).take(visible) {
+            for (index, choice) in handlers
+                .iter()
+                .enumerate()
+                .skip(top)
+                .take(rows.height.into())
+            {
                 let marker = if index == *selected { "> " } else { "  " };
                 let action = match choice.kind {
                     tdnext_sdk::open_with::Action::Directory => "Open",
@@ -400,13 +422,16 @@ fn modal(f: &mut Frame, d: &Dialog) {
                 let row = format!("{marker}{} {action} {identity}", index + 1);
                 text(
                     f,
-                    line(body, header + 1 + (index - top) as u16),
-                    &ellipsis(&row, body.width),
+                    line(rows, (index - top) as u16),
+                    &ellipsis(&row, rows.width),
                     style(),
                 );
             }
         }
-        Dialog::Help => f.render_widget(help_text(), body.intersection(f.area())),
+        Dialog::Help { scroll } => f.render_widget(
+            help_text().scroll(((*scroll).min(help_max_scroll(body)), 0)),
+            body.intersection(f.area()),
+        ),
         Dialog::Name {
             title,
             value,
@@ -750,8 +775,24 @@ pub fn draw_with_breadcrumb(f: &mut Frame, ui: &Ui, breadcrumb: &str) {
 pub fn hit(ui: &Ui, w: u16, h: u16, x: u16, y: u16) -> Hit {
     let pt = (x, y).into();
     if let Some(d) = &ui.dialog {
-        let (_, input, cancel, submit) = dialogs(Rect::new(0, 0, w, h), d);
-        return if matches!(d, Dialog::Help | Dialog::OpenWith { .. }) {
+        let (body, input, cancel, submit) = dialogs(Rect::new(0, 0, w, h), d);
+        if let Dialog::OpenWith {
+            handlers,
+            selected,
+            failure,
+            ..
+        } = d
+        {
+            let (rows, top) = action_list(body, failure.is_some(), *selected);
+            if rows.contains(pt) {
+                let index = top + usize::from(y - rows.y);
+                if index < handlers.len() {
+                    return Hit::Handler(index);
+                }
+            }
+            return Hit::None;
+        }
+        return if matches!(d, Dialog::Help { .. }) {
             Hit::None
         } else if cancel.contains(pt) {
             Hit::Cancel
@@ -1104,7 +1145,7 @@ mod tests {
     #[test]
     fn help_displays_every_shortcut_in_compact_desktop_pane() {
         let mut ui = ui();
-        ui.dialog = Some(Dialog::Help);
+        ui.dialog = Some(Dialog::Help { scroll: 0 });
         let (w, h) = (58, 19);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|frame| draw(frame, &ui)).unwrap();
