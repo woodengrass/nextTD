@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 from native_environment import native_env as native_env
@@ -9,6 +10,43 @@ from test_native_service_channel import desktop_bundle
 from tdnext.core.appearance import Appearance, AppearanceStore
 from tdnext.core.models import PluginState
 from tdnext.core.state import StateStore
+
+
+def test_installed_provider_supplies_sidebar_and_files_icons(
+    tmp_path: Path, native_env: tuple[dict[str, str], str]
+) -> None:
+    env, binary = native_env
+    launcher = desktop_bundle(tmp_path, native_env) / "tdnext"
+    provider = tmp_path / "acorn"
+    provider.mkdir()
+    (provider / "plugin.toml").write_text("""\
+id = "acorn"
+name = "Acorn"
+description = "Custom icons"
+version = "1.0.0"
+manifest_version = 1
+api_version = 1
+capabilities = ["icons.provider"]
+[icons]
+files = ["[C]", "C!"]
+folder = ["[D]", "D!"]
+file = ["[T]", "T!"]
+""")
+    subprocess.run([launcher, "add", provider], env=env, check=True)
+    AppearanceStore(Path(env["TDNEXT_STATE_DIR"]) / "appearance.json").write(
+        Appearance(provider_id="acorn", icon_mode="codicons")
+    )
+    work = tmp_path / "work"
+    (work / "docs").mkdir(parents=True)
+    (work / "note.txt").touch()
+    session = NativeSession(work, env, binary, launcher=launcher)
+    try:
+        screen = wait_for(lambda: output if "note.txt" in (output := capture(session)) else "")
+        assert any(line.partition("│")[0].split()[-2:] == ["C!", "Files"] for line in screen.splitlines())
+        assert "D! docs/" in screen
+        assert "T! note.txt" in screen
+    finally:
+        session.close()
 
 
 def test_native_settings_keyboard_selects_provider_and_style(

@@ -212,8 +212,8 @@ mod tests {
         for (provider, enabled, codicons, expected) in [
             (None, true, false, ["▤", "X", "Y"]),
             (Some("icons"), false, true, ["▤", "X", "Y"]),
-            (Some("icons"), true, false, ["[F]", "X", "[]"]),
-            (Some("icons"), true, true, ["\u{ea83}", "X", "[]"]),
+            (Some("icons"), true, false, ["[F]", "X", "Y"]),
+            (Some("icons"), true, true, ["\u{ea83}", "X", "Y"]),
         ] {
             let appearance = Appearance {
                 provider_id: provider.map(str::to_string),
