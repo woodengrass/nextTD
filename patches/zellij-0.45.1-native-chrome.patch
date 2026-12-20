@@ -142,15 +142,16 @@ index 15ed027..3c4cdee 100644
      let opts = CliArgs::parse();
 diff --git a/zellij-server/src/desktop_chrome.rs b/zellij-server/src/desktop_chrome.rs
 new file mode 100644
-index 0000000..5a80957
+index 0000000..9afbf7f
 --- /dev/null
 +++ b/zellij-server/src/desktop_chrome.rs
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,385 @@
 +use serde::Deserialize;
 +use std::path::Path;
 +use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::OnceLock;
 +use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
++use zellij_utils::input::mouse::{MouseEvent, MouseEventType};
 +use zellij_utils::pane_size::{Size, Viewport};
 +
 +static CHROME: OnceLock<Option<DesktopChrome>> = OnceLock::new();
@@ -196,6 +197,10 @@ index 0000000..5a80957
 +        self.items
 +            .iter()
 +            .filter(|item| matches!(item.placement, Placement::Sidebar))
++    }
++
++    pub(crate) fn sidebar_index(&self, name: &str) -> Option<usize> {
++        self.sidebar_items().position(|item| item.tab_name == name)
 +    }
 +}
 +
@@ -252,22 +257,41 @@ index 0000000..5a80957
 +    toggle: std::ops::Range<usize>,
 +    tiles: std::ops::Range<usize>,
 +    hints: Option<usize>,
++    tile_height: usize,
++    first_tile: usize,
 +}
 +
 +impl RailGeometry {
-+    fn new(size: Size, viewport: Viewport, count: usize, collapsed: bool) -> Self {
-+        let toggle = (viewport.y + 1)..(viewport.y + 3).min(size.rows);
-+        let start = viewport.y.saturating_add(6);
-+        let end = start.saturating_add(count.saturating_mul(3)).min(viewport.y + viewport.rows);
-+        let end = if end > start && (end - start) % 3 == 1 { end - 1 } else { end };
-+        let tiles = start..end.max(start);
++    fn new(size: Size, viewport: Viewport, count: usize, collapsed: bool, selected: Option<usize>) -> Self {
++        let compact = count > 0 && viewport.rows < 8;
++        let (start, tile_height, tile_rows, toggle) = if compact {
++            // Use the existing labels without tile padding when a full label
++            // would otherwise fall below the viewport.
++            (viewport.y, 1, viewport.rows, 0..0)
++        } else {
++            let rows = viewport.rows.saturating_sub(6);
++            let rows = rows - usize::from(rows % 3 == 1);
++            (viewport.y + 6, 3, rows, (viewport.y + 1)..(viewport.y + 3).min(size.rows))
++        };
++        let tiles = start..start + tile_rows.min(count.saturating_mul(tile_height));
++        let visible = tiles.len().div_ceil(tile_height);
++        let first_tile = if visible > 0 {
++            // Align pages to the first view and fill the final page from the end.
++            (selected.unwrap_or(0) / visible * visible).min(count - visible)
++        } else {
++            0
++        };
 +        let hint_row = size.rows.saturating_sub(4);
-+        let hints = (!collapsed && hint_row >= tiles.end && hint_row >= viewport.y + 5).then_some(hint_row);
-+        Self { toggle, tiles, hints }
++        let hints = (!collapsed && !compact && hint_row >= tiles.end && hint_row >= viewport.y + 5).then_some(hint_row);
++        Self { toggle, tiles, hints, tile_height, first_tile }
 +    }
 +
 +    fn tile_index(&self, row: usize) -> Option<usize> {
-+        self.tiles.contains(&row).then(|| (row - self.tiles.start) / 3)
++        self.tiles.contains(&row).then(|| self.first_tile + (row - self.tiles.start) / self.tile_height)
++    }
++
++    fn is_label_row(&self, row: usize) -> bool {
++        self.tiles.contains(&row) && (row - self.tiles.start) % self.tile_height == self.tile_height / 2
 +    }
 +}
 +
@@ -391,28 +415,29 @@ index 0000000..5a80957
 +            let junction = if viewport.x > 0 { "┬" } else { "" };
 +            output.push(format!("\x1b[2;1H\x1b[49m{separator_color}{}{junction}{}\x1b[0m", "─".repeat(left), "─".repeat(size.cols.saturating_sub(viewport.x))));
 +        }
-+        let rail = RailGeometry::new(size, viewport, available.len(), collapsed);
++        let selected_index = self.sidebar_index(sidebar_tab);
++        let rail = RailGeometry::new(size, viewport, available.len(), collapsed, selected_index);
 +        for row in viewport.y..size.rows {
 +            if viewport.x == 0 { break; }
 +            let offset = row - viewport.y;
 +            let tile_index = rail.tile_index(row);
 +            let item = tile_index.and_then(|index| self.sidebar_items().nth(index));
 +            let available = tile_index.is_some_and(|index| available[index]);
-+            let selected = available && item.is_some_and(|item| item.tab_name == sidebar_tab);
++            let selected = available && tile_index == selected_index;
 +            let toggle = rail.toggle.contains(&row);
-+            let text = if row == rail.toggle.start {
++            let text = if toggle && row == rail.toggle.start {
 +                if collapsed { " Expand".to_owned() } else { " F7: Collapse".to_owned() }
-+            } else if offset == 4 && !collapsed { " VIEWS".to_owned() }
++            } else if offset == 4 && !collapsed && rail.tile_height > 1 { " VIEWS".to_owned() }
 +            else if rail.hints == Some(row) { " Alt+1..9 switch".to_owned() }
 +            else if rail.hints.is_some_and(|first| row == first + 1) { " Ctrl+q quit".to_owned() }
-+            else if offset >= 6 && (offset - 6) % 3 == 1 {
++            else if rail.is_label_row(row) {
 +                item.map(|item| {
 +                    let marker = if selected && item.tab_name == active_tab { ">" } else { " " };
 +                    let name = if item.name.is_empty() { &item.id } else { &item.name };
 +                    if collapsed { format!("{marker} {}", item.icon) } else { format!("{marker} {}{} {name}", item.icon, " ".repeat(4usize.saturating_sub(UnicodeWidthStr::width(item.icon.as_str())))) }
 +                }).unwrap_or_default()
 +            } else { String::new() };
-+            let tile = selected && offset >= 6 && row < viewport.y + viewport.rows;
++            let tile = selected;
 +            let background = if toggle { toggle_bg } else if tile { selected_bg } else if offset >= 6 && rail.hints.is_none_or(|first| row < first) { raised } else { surface };
 +            if viewport.x == 1 {
 +                output.push(format!("\x1b[{};1H\x1b[49m{separator_color}│\x1b[0m", row + 1));
@@ -453,16 +478,20 @@ index 0000000..5a80957
 +        output
 +    }
 +
-+    pub fn hit_test(&self, size: Size, row: usize, col: usize, left_press: bool) -> Click<'_> {
++    pub fn hit_test(
++        &self, size: Size, row: usize, event: MouseEvent, sidebar_tab: &str, tab_is_live: impl Fn(&str) -> bool,
++    ) -> Click<'_> {
 +        let collapsed = COLLAPSED.load(Ordering::Relaxed);
 +        let viewport = chrome_viewport(size, collapsed);
++        let col = event.position.column();
 +        if col >= viewport.x && row >= viewport.y && row < viewport.y + viewport.rows {
 +            return Click::Content;
 +        }
-+        if !left_press {
++        if event.event_type != MouseEventType::Press {
 +            return Click::Chrome;
 +        }
 +        if viewport.y > 0 && row == 0 {
++            if !event.left { return Click::Chrome; }
 +            let header_width: usize = self.items.iter().filter(|item| matches!(item.placement, Placement::Header))
 +                .enumerate().map(|(index, item)| UnicodeWidthStr::width(format!(" {}{} ", item.name, if index == 0 { " [Alt+o]" } else { "" }).as_str()) + 2).sum();
 +            let mut start = size.cols.saturating_sub(header_width);
@@ -476,7 +505,22 @@ index 0000000..5a80957
 +        }
 +        if col < viewport.x && row >= viewport.y {
 +            if col == viewport.x - 1 { return Click::Chrome; }
-+            let rail = RailGeometry::new(size, viewport, self.sidebar_items().count(), collapsed);
++            let count = self.sidebar_items().count();
++            let selected = self.sidebar_index(sidebar_tab);
++            let rail = RailGeometry::new(size, viewport, count, collapsed, selected);
++            if event.wheel_up || event.wheel_down {
++                if count <= rail.tiles.len().div_ceil(rail.tile_height) {
++                    return Click::Chrome;
++                }
++                let is_live = |item: &&ChromeItem| tab_is_live(&item.tab_name);
++                let item = if event.wheel_up {
++                    self.sidebar_items().take(selected.unwrap_or(count)).filter(is_live).last()
++                } else {
++                    self.sidebar_items().skip(selected.map_or(0, |index| index + 1)).find(is_live)
++                };
++                return item.map_or(Click::Chrome, |item| Click::Sidebar(&item.tab_name));
++            }
++            if !event.left { return Click::Chrome; }
 +            if rail.toggle.contains(&row) { return Click::Toggle; }
 +            if let Some(index) = rail.tile_index(row) {
 +                return self.sidebar_items().nth(index)
@@ -844,7 +888,7 @@ index e533b31..e2d6358 100644
  }
  
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
-index 5f87cd1..fd57dad 100644
+index 5f87cd1..14ee505 100644
 --- a/zellij-server/src/screen.rs
 +++ b/zellij-server/src/screen.rs
 @@ -624,6 +624,7 @@ pub enum ScreenInstruction {
@@ -890,7 +934,7 @@ index 5f87cd1..fd57dad 100644
                      self.log_and_report_session_state()
                          .with_context(err_context)?;
                      for (affected_client_id, old_pane_id) in old_focused_panes {
-@@ -4358,6 +4366,32 @@ impl Screen {
+@@ -4358,6 +4366,31 @@ impl Screen {
                  }
              }
  
@@ -901,10 +945,9 @@ index 5f87cd1..fd57dad 100644
 +                    if self.watcher_clients.contains_key(client_id) { continue; }
 +                    if let Some(tab) = self.tabs.get(tab_id) {
 +                        let size = self.size_for_client(Some(*client_id));
-+                        let sidebar_tab = self.navigation_origins.get(client_id)
-+                            .filter(|origin| origin.destination_id == *tab_id)
-+                            .and_then(|origin| self.tabs.get(&origin.tab_id))
-+                            .map(|origin| origin.name.as_str()).unwrap_or(&tab.name);
++                        let sidebar_tab = Self::sidebar_tab_name(
++                            chrome, tab, self.navigation_origins.get(client_id), &self.tabs,
++                        );
 +                        let instructions = self.client_chrome.entry(*client_id).or_default().update(
 +                            chrome,
 +                            size,
@@ -923,7 +966,7 @@ index 5f87cd1..fd57dad 100644
              let pane_render_report = output.drain_pane_render_report();
  
              // Subscriber delivery — gated behind is_empty() for zero overhead
-@@ -5219,6 +5253,7 @@ impl Screen {
+@@ -5219,6 +5252,7 @@ impl Screen {
          };
  
          self.active_tab_ids.insert(client_id, tab_index);
@@ -931,7 +974,7 @@ index 5f87cd1..fd57dad 100644
          self.client_kitty_host_state.borrow_mut().remove(&client_id);
          self.connected_clients
              .borrow_mut()
-@@ -5337,6 +5372,7 @@ impl Screen {
+@@ -5337,6 +5371,7 @@ impl Screen {
              self.detached_navigation_origin = removed_origin;
          }
          self.connected_clients.borrow_mut().remove(&client_id);
@@ -939,10 +982,24 @@ index 5f87cd1..fd57dad 100644
          self.client_kitty_host_state.borrow_mut().remove(&client_id);
          let removed_kitty_capability = self
              .kitty_host_capabilities
-@@ -7430,7 +7466,36 @@ impl Screen {
+@@ -7430,7 +7465,52 @@ impl Screen {
              }
          }
      }
++    fn sidebar_tab_name<'a>(
++        chrome: &crate::desktop_chrome::DesktopChrome, active_tab: &'a Tab,
++        origin: Option<&NavigationOrigin>, tabs: &'a BTreeMap<usize, Tab>,
++    ) -> &'a str {
++        if chrome.sidebar_index(&active_tab.name).is_some() {
++            return &active_tab.name;
++        }
++        origin
++            .filter(|origin| origin.destination_id == active_tab.id)
++            .and_then(|origin| tabs.get(&origin.tab_id))
++            .map(|tab| tab.name.as_str())
++            .unwrap_or(&active_tab.name)
++    }
++
 +    fn toggle_desktop_chrome(&mut self) -> Result<()> {
 +        crate::desktop_chrome::toggle();
 +        let active_tabs: HashSet<_> = self.active_tab_ids.values().copied().collect();
@@ -957,9 +1014,11 @@ index 5f87cd1..fd57dad 100644
      pub fn handle_mouse_event(&mut self, event: MouseEvent, client_id: ClientId) {
 +        if let (Some(chrome), Ok(row)) = (crate::desktop_chrome::current(), usize::try_from(event.position.line())) {
 +            let size = self.size_for_client(Some(client_id));
-+            let left_press = event.event_type == MouseEventType::Press && event.left;
++            let sidebar_tab = self.get_active_tab(client_id)
++                .map(|tab| Self::sidebar_tab_name(chrome, tab, self.navigation_origins.get(&client_id), &self.tabs))
++                .unwrap_or_default();
 +            use crate::desktop_chrome::Click;
-+            match chrome.hit_test(size, row, event.position.column(), left_press) {
++            match chrome.hit_test(size, row, event, sidebar_tab, |name| self.tabs.values().any(|tab| tab.name == name)) {
 +                Click::Content => {},
 +                click => {
 +                    let result = match click {
@@ -976,7 +1035,7 @@ index 5f87cd1..fd57dad 100644
          let is_bare_motion = event.event_type == MouseEventType::Motion
              && !event.left
              && !event.right
-@@ -10378,6 +10443,9 @@ pub(crate) fn screen_thread_main(
+@@ -10378,6 +10458,9 @@ pub(crate) fn screen_thread_main(
              ) => {
                  screen.handle_mouse_event(event, client_id);
              },
