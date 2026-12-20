@@ -9,6 +9,8 @@ mod desktop_ui;
 mod logical_path;
 mod open_with;
 mod terminal;
+#[path = "../../../native-common/terminal_input.rs"]
+mod terminal_input;
 #[cfg(test)]
 mod test_dirs;
 mod ui;
@@ -37,6 +39,9 @@ fn main() -> io::Result<()> {
         let (request, requests) = mpsc::channel();
         let (send, events) = mpsc::channel();
         std::thread::spawn(move || {
+            if send.send(terminal_input::initial_resize()).is_err() {
+                return;
+            }
             while requests.recv().is_ok() {
                 if send.send(event::read()).is_err() {
                     break;
@@ -50,7 +55,6 @@ fn main() -> io::Result<()> {
         };
         let size = screen.size()?;
         app.resize(size.width, size.height);
-        request_event()?;
         loop {
             if closing.load(std::sync::atomic::Ordering::Relaxed) || terminal::hung_up(tty)? {
                 break;

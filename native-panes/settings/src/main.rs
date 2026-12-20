@@ -3,6 +3,8 @@ mod back;
 mod input;
 mod preferences;
 mod terminal;
+#[path = "../../../native-common/terminal_input.rs"]
+mod terminal_input;
 mod ui;
 
 use crossterm::event;
@@ -30,8 +32,8 @@ fn main() -> anyhow::Result<()> {
         // A disconnected tty can trap crossterm inside read(). Keep terminal
         // restoration on the main thread, independent of the input decoder.
         std::thread::spawn(move || {
+            let mut event = terminal_input::initial_resize();
             loop {
-                let event = event::read();
                 if event.as_ref().is_err_and(terminal::is_terminal_disconnect) {
                     closed.store(true, Ordering::Release);
                 }
@@ -39,6 +41,7 @@ fn main() -> anyhow::Result<()> {
                 if tx.send(event).is_err() || failed {
                     break;
                 }
+                event = event::read();
             }
         });
         let mut back = None;
