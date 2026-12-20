@@ -112,6 +112,37 @@ fn seed_views(state: &Path) -> Result<()> {
 }
 
 #[test]
+fn shortcut_conflict_rejects_add_without_replacing_the_owner() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = root.path().join("state");
+    let candidate = root.path().join("candidate");
+    view(
+        &candidate,
+        "first",
+        "First",
+        r#"bindings = { open = "Alt+a" }"#,
+    )?;
+    let result = add(&state, &candidate)?;
+    assert!(result.status.success(), "{result:?}");
+    let snapshot = fs::read(state.join("plugins.json"))?;
+    view(
+        &candidate,
+        "second",
+        "Second",
+        r#"bindings = { open = "Alt+a" }"#,
+    )?;
+    let result = add(&state, &candidate)?;
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr)?;
+    for expected in ["Alt+a", "first", "second"] {
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(fs::read(state.join("plugins.json"))?, snapshot);
+    assert!(!state.join("plugins/second").exists());
+    Ok(())
+}
+
+#[test]
 fn add_rejects_tab_collisions_and_control_characters_before_publishing() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
