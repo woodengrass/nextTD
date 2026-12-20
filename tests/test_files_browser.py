@@ -30,15 +30,17 @@ def test_editor_runs_configured_command_with_selected_real_file_and_restored_env
     state_dir.mkdir()
     log_args = tmp_path / "argv.log"
     log_env = tmp_path / "env.log"
+    log_done = tmp_path / "editor.done"
     fake_editor = tmp_path / "fake-editor"
     fake_editor.write_text(
-        "#!/bin/sh\n"
+        "#!/bin/sh\nset -e\n"
         'printf "%s\\n" "$@" >> "$LOG_ARGS"\n'
         'printf "PATH=%s\\n" "${PATH-<unset>}" >> "$LOG_ENV"\n'
         'for marker in TDNEXT_PATH_BOOTSTRAPPED TDNEXT_ORIGINAL_PATH TDNEXT_ORIGINAL_PATH_PRESENT; do\n'
         '  eval "value=\\${$marker-<unset>}"\n'
         '  printf "%s=%s\\n" "$marker" "$value" >> "$LOG_ENV"\n'
-        "done\n",
+        "done\n"
+        ': > "$LOG_DONE"\n',
         encoding="utf-8",
     )
     fake_editor.chmod(0o755)
@@ -51,6 +53,7 @@ def test_editor_runs_configured_command_with_selected_real_file_and_restored_env
             "EDITOR": f"{fake_editor} --flag",
             "LOG_ARGS": str(log_args),
             "LOG_ENV": str(log_env),
+            "LOG_DONE": str(log_done),
             "PATH": "sentinel-should-be-replaced",
             "TDNEXT_PATH_BOOTSTRAPPED": "1",
             "TDNEXT_ORIGINAL_PATH_PRESENT": "1",
@@ -61,16 +64,11 @@ def test_editor_runs_configured_command_with_selected_real_file_and_restored_env
         pty.wait_for("notes.txt")
         pty.send("e")
 
-        def launched() -> bool:
-            try:
-                return log_args.is_file()
-            except OSError:
-                return False
-
         deadline = time.monotonic() + 20.0
-        while not launched():
+        # The argv log is created before the editor writes the environment.
+        while not log_done.is_file():
             if time.monotonic() > deadline:
-                raise AssertionError(f"fake editor never ran; screen:\n{pty.screen()}")
+                raise AssertionError(f"fake editor did not finish recording; screen:\n{pty.screen()}")
             time.sleep(0.05)
         assert log_args.read_text(encoding="utf-8").splitlines() == ["--flag", str(source)]
         assert dict(
