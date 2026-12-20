@@ -16,7 +16,7 @@ fn general_app(root: &std::path::Path) -> App {
         plugins: Vec::new(),
         section: Section::General,
         focus: Focus::Provider,
-        row: 0,
+        row: Some(0),
         list_top: 0,
         general_top: 0,
         general_size: (0, 0),
@@ -50,6 +50,72 @@ fn plugins_shows_bundled_opencode_before_installation() {
         }),
         "Settings should show the bundled OpenCode plugin as Available on fresh state"
     );
+}
+
+#[test]
+fn plugin_selection_follows_the_id_after_a_catalog_insertion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let catalog = || tdnext_manager::Manager::at(root.to_path_buf());
+    let mut app = general_app(root);
+    app.refresh_plugins(catalog());
+    app.switch_section(Section::Plugins);
+    let (_, targets) = settings_frame(&mut app, 58, 20);
+    for _ in 0..2 {
+        crate::input::handle(
+            &mut app,
+            Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            &targets,
+        );
+    }
+    let (before, _) = settings_frame(&mut app, 58, 20);
+    assert!(screen_contains(&before, "Optional compatibility text"));
+
+    std::fs::write(
+        root.join("plugins.json"),
+        r#"{"installed":["aaa","desktop","files","icons"],"enabled":["desktop","files","icons"]}"#,
+    )
+    .unwrap();
+    app.refresh_plugins(catalog());
+    let (after, _) = settings_frame(&mut app, 58, 20);
+    assert!(
+        screen_contains(&after, "Optional compatibility text"),
+        "refresh selected another plugin: {after:?}"
+    );
+}
+
+#[test]
+fn removing_the_selected_plugin_does_not_select_a_different_action_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = root.join("plugins.json");
+    std::fs::write(
+        &state,
+        r#"{"installed":["aaa","desktop","files"],"enabled":["desktop","files"]}"#,
+    )
+    .unwrap();
+    let mut app = general_app(root);
+    app.refresh_plugins(tdnext_manager::Manager::at(root.to_path_buf()));
+    app.switch_section(Section::Plugins);
+    let (before, _) = settings_frame(&mut app, 58, 20);
+    assert!(screen_contains(&before, "Manifest missing"));
+
+    std::fs::write(
+        &state,
+        r#"{"installed":["desktop","files"],"enabled":["desktop","files"]}"#,
+    )
+    .unwrap();
+    app.refresh_plugins(tdnext_manager::Manager::at(root.to_path_buf()));
+    assert!(!app.action_available(tdnext_manager::Action::Disable));
+}
+
+fn screen_contains(buffer: &Buffer, text: &str) -> bool {
+    (0..buffer.area.height).any(|y| {
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        row.contains(text)
+    })
 }
 
 #[test]
@@ -217,6 +283,77 @@ fn compact_plugins_keeps_a_clickable_row_when_feedback_needs_two_lines() {
         row.is_some_and(|y| matches!(targets.at(5, y), Some(Hit::Row(0)))),
         "the installed Monitor row should remain visible and clickable beside feedback"
     );
+}
+
+#[test]
+fn wide_plugin_names_leave_room_for_the_state_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.switch_section(Section::Plugins);
+    app.plugins = vec![
+        plugin("long", "寬".repeat(60)),
+        plugin("short", "Short".into()),
+    ];
+    let (buffer, targets) = settings_frame(&mut app, 58, 20);
+    let (rect, _) = targets
+        .0
+        .iter()
+        .find(|(_, hit)| matches!(hit, Hit::Row(0)))
+        .unwrap();
+    let state_column = (rect.x..rect.right())
+        .find(|&x| buffer[(x, rect.y - 1)].symbol() == "S")
+        .expect("the State heading should fit");
+    let row = (rect.x..rect.right())
+        .map(|x| buffer[(x, rect.y)].symbol())
+        .collect::<String>();
+    assert_eq!(row.matches('寬').count(), 20);
+    assert!(row.contains('…'));
+    assert_eq!(buffer[(state_column, rect.y)].symbol(), "E");
+    assert!(row.trim_end().ends_with("Enabled"));
+
+    crate::input::handle(
+        &mut app,
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        &targets,
+    );
+    let (buffer, _) = settings_frame(&mut app, 58, 20);
+    assert_eq!(buffer[(state_column, rect.y)].symbol(), "E");
+    assert!(screen_contains(&buffer, "Short"));
+}
+
+#[test]
+fn plugins_with_the_same_display_name_show_their_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = general_app(dir.path());
+    app.switch_section(Section::Plugins);
+    app.plugins = vec![
+        plugin("aaa", "Same Name".into()),
+        plugin("aaab", "Same Name".into()),
+    ];
+    let (buffer, targets) = settings_frame(&mut app, 58, 24);
+    for (index, id) in ["aaa:", "aaab:"].into_iter().enumerate() {
+        let (rect, _) = targets
+            .0
+            .iter()
+            .find(|(_, hit)| matches!(hit, Hit::Row(row) if *row == index))
+            .unwrap();
+        let row: String = (rect.x..rect.right())
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect();
+        assert!(row.contains(id) && row.contains("Same Name"), "{row:?}");
+    }
+}
+
+fn plugin(id: &str, name: String) -> Plugin {
+    Plugin {
+        id: id.into(),
+        name,
+        description: String::new(),
+        role: "desktop.view".into(),
+        installed: true,
+        enabled: true,
+        missing: false,
+    }
 }
 
 #[test]
