@@ -449,7 +449,7 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
                 Style::default().fg(Color::Gray),
             )),
             ratatui::text::Line::from(Span::styled(
-                "i Install  e Enable  d Disable   u Uninstall",
+                "a Add  e Enable  d Disable   r Remove",
                 Style::default().fg(Color::Gray),
             )),
         ]))
@@ -508,7 +508,9 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
             list.width.saturating_sub(2),
             1,
         );
-        let state = if plugin.missing {
+        let state = if let Some(reason) = &plugin.diagnostic {
+            reason.as_str()
+        } else if plugin.missing {
             "Missing"
         } else if plugin.enabled {
             "Enabled"
@@ -537,10 +539,10 @@ fn draw_plugins(frame: &mut Frame, app: &mut App, area: Rect, targets: &mut Targ
     }
     draw_plugin_detail(frame, app, detail);
     let buttons = [
-        (Focus::Install, "Install", Action::Install),
+        (Focus::Add, "Add", Action::Add),
         (Focus::Enable, "Enable", Action::Enable),
         (Focus::Disable, "Disable", Action::Disable),
-        (Focus::Uninstall, "Uninstall", Action::Uninstall),
+        (Focus::Remove, "Remove", Action::Remove),
     ];
     let width = if actions.width >= 44 {
         actions.width / 4

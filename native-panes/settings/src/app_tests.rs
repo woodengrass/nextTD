@@ -272,6 +272,7 @@ fn compact_plugins_keeps_a_clickable_row_when_feedback_needs_two_lines() {
         installed: true,
         enabled: false,
         missing: false,
+        diagnostic: None,
     });
     app.feedback = "Disable: monitor; affected: monitor. Restart desktop to apply.".into();
     let (buffer, targets) = settings_frame(&mut app, 58, 19);
@@ -353,6 +354,7 @@ fn plugin(id: &str, name: String) -> Plugin {
         installed: true,
         enabled: true,
         missing: false,
+        diagnostic: None,
     }
 }
 
@@ -407,6 +409,7 @@ fn widening_the_scrolled_plugin_list_shows_all_rows_that_fit() {
             installed: true,
             enabled: true,
             missing: false,
+            diagnostic: None,
         });
     }
     let visible_rows = |targets: &Targets| {
@@ -461,6 +464,7 @@ fn plugin_detail_uses_the_last_cell_for_an_ellipsis_only_when_clipped() {
         installed: true,
         enabled: true,
         missing: false,
+        diagnostic: None,
     });
     app.protected.insert("settings".into());
     let detail = |app: &mut App, width, height, prefix: &str| {

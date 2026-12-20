@@ -20,6 +20,7 @@ pub struct Plugin {
     pub installed: bool,
     pub enabled: bool,
     pub missing: bool,
+    pub diagnostic: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,10 +48,10 @@ pub enum Focus {
     General,
     Plugins,
     List,
-    Install,
+    Add,
     Enable,
     Disable,
-    Uninstall,
+    Remove,
 }
 pub enum Dialog {
     Choice {
@@ -104,10 +105,10 @@ impl App {
     pub fn new() -> anyhow::Result<Self> {
         let manager = Manager::load()?;
         let (tx, rx) = mpsc::channel();
-        let mut protected = BTreeSet::from([
-            "settings".to_owned(),
-            std::env::var("TDNEXT_HOST_ID").unwrap_or_else(|_| "desktop".to_owned()),
-        ]);
+        let mut protected: BTreeSet<String> = ["TDNEXT_PLUGIN_ID", "TDNEXT_HOST_ID"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .collect();
         let mut error = None;
         if let Ok(value) = std::env::var("TDNEXT_PROTECTED_PLUGINS") {
             match serde_json::from_str::<Vec<String>>(&value) {
@@ -187,6 +188,7 @@ impl App {
     fn refresh_plugins(&mut self, manager: anyhow::Result<Manager>) {
         self.catalog_error = match manager.and_then(|manager| {
             let state = manager.state()?;
+            let (_, blocked) = tdnext_manager::graph::readiness(&manager.manifests, &state.enabled);
             let mut ids: BTreeSet<_> = manager.manifests.keys().cloned().collect();
             ids.extend(state.installed.iter().cloned());
             ids.extend(manager.errors.keys().cloned());
@@ -204,12 +206,33 @@ impl App {
                                     .cloned()
                                     .unwrap_or_else(|| "Manifest missing".into())
                             },
-                            |m| m.description.clone(),
+                            |m| {
+                                let mut detail = m.description.clone();
+                                if let Some(source) =
+                                    state.sources.get(&id).filter(|s| s.as_str() != "release")
+                                {
+                                    detail = format!("{source}: {detail}");
+                                } else if state.installed.contains(&id)
+                                    && !state.sources.contains_key(&id)
+                                {
+                                    detail = format!("Legacy package: {detail}");
+                                }
+                                detail
+                            },
                         ),
                         role: manifest.map_or_else(String::new, |m| m.role().to_owned()),
                         installed: state.installed.contains(&id),
                         enabled: state.enabled.contains(&id),
                         missing: manifest.is_none(),
+                        diagnostic: if manager
+                            .errors
+                            .get(&id)
+                            .is_some_and(|e| e.starts_with("Duplicate plugin id"))
+                        {
+                            Some("Conflict".into())
+                        } else {
+                            blocked.get(&id).cloned()
+                        },
                         id,
                     }
                 })
@@ -367,10 +390,10 @@ impl App {
             return false;
         }
         match action {
-            Action::Install => !plugin.installed && !plugin.missing,
+            Action::Add => !plugin.missing && !self.protected.contains(&plugin.id),
             Action::Enable => plugin.installed && !plugin.enabled && !plugin.missing,
             Action::Disable => plugin.enabled && !self.protected.contains(&plugin.id),
-            Action::Uninstall => plugin.installed && !self.protected.contains(&plugin.id),
+            Action::Remove => plugin.installed && !self.protected.contains(&plugin.id),
         }
     }
 
@@ -386,10 +409,10 @@ impl App {
         let Some(id) = self.selected_plugin().map(|plugin| plugin.id.clone()) else {
             return;
         };
-        if matches!(action, Action::Disable | Action::Uninstall) {
+        if matches!(action, Action::Disable | Action::Remove) {
             match Manager::load().and_then(|m| m.affected(&id)) {
                 Ok(affected) => {
-                    if action == Action::Uninstall || affected.iter().any(|item| item != &id) {
+                    if action == Action::Remove {
                         self.show_preview(action, id, affected);
                     } else {
                         self.start(action, id, Some(affected));
@@ -406,17 +429,8 @@ impl App {
     }
 
     fn show_preview(&mut self, action: Action, id: String, affected: BTreeSet<String>) {
-        let others = affected
-            .iter()
-            .filter(|item| *item != &id)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
         self.dialog = Some(Dialog::Confirm {
-            text: format!(
-                "{action:?} {id}?\nAlso affected: {}",
-                if others.is_empty() { "none" } else { &others }
-            ),
+            text: format!("Remove {id} and delete its installed files?"),
             action,
             id,
             affected,
