@@ -145,7 +145,7 @@ new file mode 100644
 index 0000000..9afbf7f
 --- /dev/null
 +++ b/zellij-server/src/desktop_chrome.rs
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,389 @@
 +use serde::Deserialize;
 +use std::path::Path;
 +use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,27 +170,36 @@ index 0000000..9afbf7f
 +    pub name: String,
 +    pub icon: String,
 +    pub shortcuts: String,
++    pub header_label: String,
 +    pub placement: Placement,
 +    pub tab_name: String,
 +}
 +
-+#[derive(Debug, Clone)]
++#[derive(Debug, Clone, Deserialize)]
 +pub(crate) struct DesktopChrome {
 +    pub items: Vec<ChromeItem>,
++    global_hints: String,
++    switch_hint: String,
++    quit_hint: String,
++    collapse_hint: String,
++    #[serde(deserialize_with = "parse_toggle")]
++    pub toggle_key: Option<zellij_utils::data::KeyWithModifier>,
++    #[serde(skip)]
 +    linux_console: bool,
++}
++
++fn parse_toggle<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<zellij_utils::data::KeyWithModifier>, D::Error> {
++    Option::<String>::deserialize(d)?.map(|key| key.parse().map_err(serde::de::Error::custom)).transpose()
 +}
 +
 +impl DesktopChrome {
 +    pub fn load(path: &Path) -> anyhow::Result<Self> {
 +        let file = std::fs::File::open(path)?;
-+        let items = serde_json::from_reader(file)?;
++        let mut chrome: Self = serde_json::from_reader(file)?;
 +        // The server inherits TERM when it starts; attaching clients do not change it.
-+        let linux_console =
++        chrome.linux_console =
 +            std::env::var_os("TERM").as_deref() == Some(std::ffi::OsStr::new("linux"));
-+        Ok(Self {
-+            items,
-+            linux_console,
-+        })
++        Ok(chrome)
 +    }
 +
 +    fn sidebar_items(&self) -> impl Iterator<Item = &ChromeItem> {
@@ -393,7 +402,7 @@ index 0000000..9afbf7f
 +        let mut output = Vec::new();
 +        if viewport.y > 0 {
 +            let headers: Vec<_> = self.items.iter().filter(|item| matches!(item.placement, Placement::Header))
-+                .enumerate().map(|(index, item)| format!(" {}{} ", item.name, if index == 0 { " [Alt+o]" } else { "" })).collect();
++                .map(|item| item.header_label.clone()).collect();
 +            let width: usize = headers.iter().map(|label| UnicodeWidthStr::width(label.as_str()) + 2).sum();
 +            let start = size.cols.saturating_sub(width);
 +            let title = clip("TERMINAL DESKTOP", start.saturating_sub(1));
@@ -426,10 +435,10 @@ index 0000000..9afbf7f
 +            let selected = available && tile_index == selected_index;
 +            let toggle = rail.toggle.contains(&row);
 +            let text = if toggle && row == rail.toggle.start {
-+                if collapsed { " Expand".to_owned() } else { " F7: Collapse".to_owned() }
++                if collapsed { " Expand".to_owned() } else { self.collapse_hint.clone() }
 +            } else if offset == 4 && !collapsed && rail.tile_height > 1 { " VIEWS".to_owned() }
-+            else if rail.hints == Some(row) { " Alt+1..9 switch".to_owned() }
-+            else if rail.hints.is_some_and(|first| row == first + 1) { " Ctrl+q quit".to_owned() }
++            else if rail.hints == Some(row) { self.switch_hint.clone() }
++            else if rail.hints.is_some_and(|first| row == first + 1) { self.quit_hint.clone() }
 +            else if rail.is_label_row(row) {
 +                item.map(|item| {
 +                    let marker = if selected && item.tab_name == active_tab { ">" } else { " " };
@@ -465,11 +474,7 @@ index 0000000..9afbf7f
 +            let tool_text = if UnicodeWidthStr::width(tool.as_str()) > tool_width { format!("{}…", clip(&tool, tool_width.saturating_sub(1))) } else { tool };
 +            output.push(format!("\x1b[{};{}H{surface} {foreground}{tool_text}\x1b[39m{} \x1b[0m", viewport.y + viewport.rows + separator + 1, viewport.x + 1, " ".repeat(tool_width.saturating_sub(UnicodeWidthStr::width(tool_text.as_str())))));
 +            if bottom > 1 {
-+                let mut hints = String::from("Global: Ctrl+q quit Ctrl+p panes");
-+                if self.items.iter().any(|item| matches!(item.placement, Placement::Header)) { hints.push_str(" Alt+o header"); }
-+                let count = available.len().min(9);
-+                if count == 1 { hints.push_str(" Alt+1 view"); }
-+                else if count > 1 { hints.push_str(&format!(" Alt+1..{count} views")); }
++                let hints = self.global_hints.clone();
 +                let hint_width = viewport.cols.saturating_sub(2);
 +                let hint_text = if UnicodeWidthStr::width(hints.as_str()) > hint_width { format!("{}…", clip(&hints, hint_width.saturating_sub(1))) } else { hints };
 +                output.push(format!("\x1b[{};{}H{surface} {foreground}{hint_text}\x1b[39m{} \x1b[0m", size.rows, viewport.x + 1, " ".repeat(hint_width.saturating_sub(UnicodeWidthStr::width(hint_text.as_str())))));
@@ -493,11 +498,10 @@ index 0000000..9afbf7f
 +        if viewport.y > 0 && row == 0 {
 +            if !event.left { return Click::Chrome; }
 +            let header_width: usize = self.items.iter().filter(|item| matches!(item.placement, Placement::Header))
-+                .enumerate().map(|(index, item)| UnicodeWidthStr::width(format!(" {}{} ", item.name, if index == 0 { " [Alt+o]" } else { "" }).as_str()) + 2).sum();
++                .map(|item| UnicodeWidthStr::width(item.header_label.as_str()) + 2).sum();
 +            let mut start = size.cols.saturating_sub(header_width);
-+            for (index, item) in self.items.iter().filter(|item| matches!(item.placement, Placement::Header)).enumerate() {
-+                let label = format!(" {}{} ", item.name, if index == 0 { " [Alt+o]" } else { "" });
-+                let end = start.saturating_add(UnicodeWidthStr::width(label.as_str()) + 2).min(size.cols);
++            for item in self.items.iter().filter(|item| matches!(item.placement, Placement::Header)) {
++                let end = start.saturating_add(UnicodeWidthStr::width(item.header_label.as_str()) + 2).min(size.cols);
 +                if col >= start && col < end { return Click::Header(&item.tab_name); }
 +                start = end;
 +            }
@@ -807,9 +811,9 @@ index e533b31..e2d6358 100644
                                  .unwrap()
                                  .set_last_active_client(client_id);
  
-+                            if crate::desktop_chrome::current().is_some()
-+                                && key.bare_key == BareKey::F(7)
-+                                && key.key_modifiers.is_empty()
++                            if crate::desktop_chrome::current()
++                                .and_then(|chrome| chrome.toggle_key.as_ref())
++                                == Some(&key)
 +                            {
 +                                let enabled = session_data.read().unwrap().as_ref().is_some_and(|s| {
 +                                    !s.key_passthrough_clients.contains_key(&client_id)

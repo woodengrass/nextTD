@@ -5,6 +5,8 @@
 //! `installer.rs`; the manager only calls its three functions to describe,
 //! install, and verify external executables after explicit approval.
 
+#[path = "../../native-common/bindings.rs"]
+pub mod bindings;
 pub mod catalog;
 #[path = "../../native-common/executable_path.rs"]
 mod executable_path;
@@ -281,6 +283,7 @@ impl Manager {
         if hosts > 1 {
             bail!("Exactly one desktop host may be enabled; disable the current host first");
         }
+        self.validate_bindings(enabled)?;
         let (_, missing) = graph::readiness(&self.manifests, enabled);
         let blocked = ids
             .iter()
@@ -288,6 +291,14 @@ impl Manager {
             .collect::<Vec<_>>();
         if !blocked.is_empty() {
             bail!("{}", blocked.join("; "));
+        }
+        Ok(())
+    }
+
+    pub fn validate_bindings(&self, enabled: &BTreeSet<String>) -> Result<()> {
+        let mut registry = bindings::Registry::default();
+        for m in self.manifests.values().filter(|m| enabled.contains(&m.id)) {
+            registry.register(&m.id, m.role(), &m.bindings)?;
         }
         Ok(())
     }

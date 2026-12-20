@@ -47,7 +47,7 @@ pub fn session_icons(
 
 /// One desktop.json view entry.
 pub fn view_entry(spec: &ViewSpec, icon: &str, tdnext_exe: &str) -> serde_json::Value {
-    serde_json::json!({
+    let mut entry = serde_json::json!({
         "id": spec.id,
         "name": spec.name,
         "icon": icon,
@@ -56,7 +56,11 @@ pub fn view_entry(spec: &ViewSpec, icon: &str, tdnext_exe: &str) -> serde_json::
         "command": tdnext_exe,
         "args": ["run", spec.id],
         "enabled": true,
-    })
+    });
+    if let Some(key) = &spec.bindings.open {
+        entry["bindings"] = serde_json::json!({"open": key});
+    }
+    entry
 }
 
 /// Assemble the session config; views arrive sorted by id from the catalog.
@@ -94,6 +98,7 @@ mod tests {
             icon_key: None,
             role: "desktop.view".to_string(),
             environment: Default::default(),
+            bindings: Default::default(),
             shortcuts: tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
                 "CARGO_MANIFEST_DIR"
             ))

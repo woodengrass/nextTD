@@ -126,6 +126,7 @@ mod tests {
             role: "desktop.view".to_string(),
             environment: Default::default(),
             shortcuts: String::new(),
+            bindings: Default::default(),
             view_interfaces: vec![TERMINAL_VIEW.to_string()],
         }
     }

@@ -21,7 +21,7 @@ The optional JSON configuration lists independent programs, not shell strings:
 {"views":[
   {"id":"shell", "name":"Shell", "icon":">_", "placement":"sidebar", "command":"/bin/sh", "args":[]},
   {"id":"monitor", "name":"Monitor", "icon":"M", "placement":"sidebar", "command":"btop", "args":[], "enabled":true},
-  {"id":"settings", "name":"Settings", "icon":"S", "placement":"header", "command":"/path/to/tdnext-settings", "args":[], "shortcuts":"Esc back"}
+  {"id":"settings", "name":"Settings", "icon":"S", "placement":"header", "command":"/path/to/tdnext-settings", "args":[], "shortcuts":"Esc back", "bindings":{"open":"Alt+o"}}
 ]}
 ```
 
@@ -36,8 +36,11 @@ plugins do not run unmodified.
 Among enabled views, IDs and generated tab names must each be unique. A
 sidebar tab uses the view name; a header tab uses `tdnext-header:<id>`.
 Sidebar views are ordered before headers;
-Alt+1 through Alt+9 select sidebar views, Alt+o opens the first header,
-and F7 toggles the native sidebar. A header program can return using
+Alt+1 through Alt+9 select sidebar positions and F7 toggles the sidebar.
+The top-level `bindings` defaults to the host plugin's manifest for standalone
+launches. Each view can register `bindings.open` independently of order;
+in this example Alt+o opens Settings. See the [plugin guide](../docs/plugin-guide.md).
+A header program can return using
 `$TDNEXT_ZELLIJ action return-to-origin`; `TDNEXT_DIRECTORY` is the initial
 directory. Programs inherit the working directory and their arguments exactly;
 no shell is used to interpret configured commands. Tool state resolves

@@ -40,6 +40,7 @@ pub enum Environment {
 /// One trusted native plugin: an independent executable program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    pub bindings: crate::bindings::Bindings,
     pub environment: Environment,
     pub shortcuts: String,
     pub icons: BTreeMap<String, [String; 2]>,
@@ -91,6 +92,7 @@ impl Manifest {
             Role::Icons | Role::Service => (None, Vec::new(), Vec::new()),
         };
         Self {
+            bindings: Default::default(),
             environment: Environment::default(),
             shortcuts: String::new(),
             icons: BTreeMap::new(),
@@ -134,6 +136,8 @@ pub struct Ipc {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    #[serde(default)]
+    bindings: crate::bindings::Bindings,
     #[serde(default)]
     environment: Environment,
     #[serde(default)]
@@ -494,12 +498,13 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
     if has_control(&raw.shortcuts) || raw.icons.values().flatten().any(|v| has_control(v)) {
         return Err(invalid("invalid display text"));
     }
-    Ok(Manifest {
+    let manifest = Manifest {
+        bindings: raw.bindings,
         environment: raw.environment,
         shortcuts: raw.shortcuts,
         icons: raw.icons,
         ipc: raw.ipc,
-        id,
+        id: id.clone(),
         name,
         description,
         version,
@@ -515,7 +520,11 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
         view_interfaces,
         directory: None,
         role,
-    })
+    };
+    crate::bindings::Registry::default()
+        .register(&manifest.id, manifest.role(), &manifest.bindings)
+        .map_err(|error| invalid(&error.to_string()))?;
+    Ok(manifest)
 }
 
 pub fn release_catalog() -> Result<PathBuf> {

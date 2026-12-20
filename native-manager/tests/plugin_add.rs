@@ -115,6 +115,11 @@ fn seed_views(state: &Path) -> Result<()> {
 fn shortcut_conflict_rejects_add_without_replacing_the_owner() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
+    seed_views(&state)?;
+    fs::write(
+        state.join("plugins.json"),
+        br#"{"installed":["desktop"],"enabled":["desktop"]}"#,
+    )?;
     let candidate = root.path().join("candidate");
     view(
         &candidate,

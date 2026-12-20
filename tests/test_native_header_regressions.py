@@ -17,6 +17,7 @@ def test_header_shortcuts_follow_registrations_not_order(
     views = views_for_state(Path(env["TDNEXT_STATE_DIR"]), env["TDNEXT_PYTHON"], env["TDNEXT_FILES_BINARY"])
     views.insert(0, {
         "id": "aaa", "name": "Another", "placement": "header",
+        "bindings": {"open": "Alt+a"},
         "command": env["TDNEXT_PYTHON"], "args": ["-c", "input()"],
     })
     session = NativeSession(tmp_path, env, binary, expected_tabs=4, views=views)
@@ -24,6 +25,9 @@ def test_header_shortcuts_follow_registrations_not_order(
         session.send_key("M-o")
         wait_for(lambda: session.active_tab() != session.tab_id("Files"))
         assert session.active_tab() == session.tab_id("tdnext-header:settings")
+        session.back_to("Files")
+        session.send_key("M-a")
+        wait_for(lambda: session.active_tab() == session.tab_id("tdnext-header:aaa"))
     finally:
         session.close()
 

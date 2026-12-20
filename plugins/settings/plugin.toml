@@ -10,3 +10,6 @@ view_interfaces = ["tdnext.terminal-view.v1"]
 command = "./tdnext-settings"
 icon_key = "settings"
 shortcuts = "Esc Back   Tab Sections and controls"
+
+[bindings]
+open = "Alt+o"

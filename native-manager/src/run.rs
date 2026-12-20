@@ -29,6 +29,7 @@ pub struct ViewSpec {
     pub role: String,
     pub environment: tdnext_manager::catalog::Environment,
     pub shortcuts: String,
+    pub bindings: tdnext_manager::bindings::Bindings,
     pub view_interfaces: Vec<String>,
 }
 
@@ -46,6 +47,7 @@ impl ViewSpec {
             role: manifest.role().to_string(),
             environment: manifest.environment,
             shortcuts: manifest.shortcuts.clone(),
+            bindings: manifest.bindings.clone(),
             view_interfaces: manifest.view_interfaces.clone(),
         }
     }
@@ -290,6 +292,7 @@ mod tests {
             .map(|m| m.environment)
             .unwrap_or_default(),
             shortcuts: String::new(),
+            bindings: Default::default(),
             view_interfaces: Vec::new(),
         }
     }

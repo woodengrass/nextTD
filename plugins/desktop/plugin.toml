@@ -7,3 +7,9 @@ description = "Persistent terminal desktop shell"
 capabilities = ["desktop.host"]
 host_interfaces = ["tdnext.terminal-view.v1"]
 command = "./tdnext-desktop"
+
+[bindings]
+quit = "Ctrl+q"
+panes = "Ctrl+p"
+sidebar = "F7"
+views = "Alt+1..9"
