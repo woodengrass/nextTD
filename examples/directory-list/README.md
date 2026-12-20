@@ -11,9 +11,9 @@ cargo build --release --manifest-path examples/directory-list/Cargo.toml
     trap 'exit 130' INT
     trap 'exit 143' TERM
     cp examples/directory-list/plugin.toml examples/directory-list/target/release/directory-list "$dest/" &&
-        tdnext plugin add "$dest"
+        tdnext add "$dest"
 ) &&
-tdnext enable files &&
+tdnext add desktop files &&
 tdnext desktop .
 ```
 
