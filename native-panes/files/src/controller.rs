@@ -136,7 +136,11 @@ pub struct Controller {
 }
 impl Controller {
     pub fn open(path: PathBuf, label: Option<PathBuf>) -> io::Result<Self> {
-        Ok(Self::new_at(Directory::open(&path, label)?))
+        let mut controller = Self::new_at(Directory::open(&path, label)?);
+        if let Some(path) = std::env::var_os("TDNEXT_ICON_MAP") {
+            controller.ui.icons = serde_json::from_slice(&std::fs::read(path)?)?;
+        }
+        Ok(controller)
     }
     #[cfg(test)]
     fn new(dir: PathBuf) -> Self {
@@ -147,6 +151,7 @@ impl Controller {
             services: crate::open_with::Channel::connect(),
             service_busy: false,
             ui: Ui {
+                icons: Default::default(),
                 listing: Listing::empty(directory.clone()),
                 preview: None,
                 row: 0,

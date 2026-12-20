@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use tdnext_manager::{Manager, current_exe};
 
-use crate::config::{build_config, session_icons};
+use crate::config::{build_config, provider_map, session_icons};
 use crate::icons::read_appearance;
 use crate::launch::{Launch, SERVICE_LOG_DIR_ENV, launch};
 use crate::session::Session;
@@ -37,7 +37,8 @@ pub fn desktop(
     let session = Session::collect(&manager.manifests, &manager.errors, &enabled)?;
     manager.validate_bindings(&enabled)?;
     let appearance = read_appearance(&manager.root)?;
-    let icons = session_icons(&session.views, &appearance, &enabled, &manager.manifests);
+    let provider = provider_map(&appearance, &enabled, &manager.manifests);
+    let icons = session_icons(&session.views, &provider);
     let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
     let host = &manager.manifests[&session.host_id];
     let host_args = host.args.clone();
@@ -90,6 +91,9 @@ pub fn desktop(
         "TDNEXT_CATALOG".into(),
         tdnext_manager::catalog::release_catalog()?.into_os_string(),
     )];
+    let icon_path = temp.path().join("icons.json");
+    std::fs::write(&icon_path, serde_json::to_vec(&provider)?)?;
+    extra.push(("TDNEXT_ICON_MAP".into(), icon_path.into_os_string()));
     if !participants.is_empty() {
         let path = temp.path().join("services.json");
         std::fs::write(&path, serde_json::to_vec(&participants)?)?;
