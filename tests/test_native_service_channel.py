@@ -61,6 +61,13 @@ def option_rows(screen: str) -> list[str]:
     return rows
 
 
+def publish_probe_record(path: Path, data: bytes) -> None:
+    # Readers use the destination's appearance as their completion signal.
+    pending = path.with_suffix(".pending")
+    pending.write_bytes(data)
+    pending.replace(path)
+
+
 def run_companion(mode: str, marker: Path) -> None:
     if mode == "descendant":
         descriptors = []
@@ -71,7 +78,7 @@ def run_companion(mode: str, marker: Path) -> None:
                 continue
             descriptors.append(fd)
         helper = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()", "descendant-helper"])
-        marker.write_text(json.dumps([helper.pid, descriptors]))
+        publish_probe_record(marker, json.dumps([helper.pid, descriptors]).encode())
         helper.wait()
         return
     if mode in {"publisher", "broken"}:
@@ -88,7 +95,9 @@ def run_companion(mode: str, marker: Path) -> None:
         return
     if mode in {"publisher", "subscriber"}:
         # The test drives exactly the connections authorized for these companions.
-        marker.write_text(json.dumps([os.environ["TDNEXT_PLUGIN_SOCKET"], os.environ["TDNEXT_PLUGIN_TOKEN"]]))
+        publish_probe_record(marker, json.dumps([
+            os.environ["TDNEXT_PLUGIN_SOCKET"], os.environ["TDNEXT_PLUGIN_TOKEN"],
+        ]).encode())
         signal.pause()
         return
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client, client.makefile("rb") as reader:
@@ -114,7 +123,7 @@ def run_companion(mode: str, marker: Path) -> None:
             client.sendall(encode({"type": "reply", "id": invocation["id"], "result": {"Ok": None}}))
             signal.pause()
         assert invocation["type"] == "invoke" and invocation["key"] == OPEN_WITH, invocation
-        marker.write_bytes(bytes(invocation["value"]["path"]))
+        publish_probe_record(marker, bytes(invocation["value"]["path"]))
         if mode == "Hold Probe":
             signal.pause()
 
@@ -216,8 +225,13 @@ def wait_for_shutdown(setup: tuple[dict[str, str], str], tag: str, *companions: 
         raise AssertionError(f"Ctrl+Q left companion processes alive: {survivors()}") from exc
 
 
+def read_probe_record(marker: Path) -> bytes:
+    wait_for(marker.is_file)
+    return marker.read_bytes()
+
+
 def companion_endpoint(marker: Path) -> tuple[str, str]:
-    return tuple(json.loads(wait_for(lambda: marker.read_text() if marker.exists() else None)))
+    return tuple(json.loads(read_probe_record(marker)))
 
 
 @contextmanager
@@ -271,7 +285,7 @@ def test_companion_does_not_inherit_descriptors_and_quit_stops_its_helper(
             request(client, incoming, "provide", key="test.gate", label="Gate")
             request(client, incoming, "ready")
             record = tmp_path / "parent"
-            pid, descriptors = json.loads(wait_for(lambda: record.read_text() if record.exists() else None))
+            pid, descriptors = json.loads(read_probe_record(record))
             wait_for(lambda: any(p == pid for p, _, _ in tagged_processes(tag)))
             tmux("send-keys", "-t", tag, "C-q")
             try:
@@ -582,7 +596,7 @@ def test_files_opens_the_chosen_handler_without_moving_the_selection(
             tmux("send-keys", "-t", tag, "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
         marker = tmp_path / provider
         try:
-            path = wait_for(lambda: marker.read_bytes() if marker.exists() else None)
+            path = read_probe_record(marker)
         except AssertionError as exc:
             raise AssertionError(f"{input_method} did not invoke {second!r}:\n{screen()}") from exc
         assert path == os.fsencode(chosen.resolve())
@@ -626,8 +640,7 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
             key("Enter")
 
         def call_path(name: str) -> bytes:
-            marker = tmp_path / name
-            return wait_for(lambda: marker.read_bytes() if marker.exists() else None)
+            return read_probe_record(tmp_path / name)
 
         visible("Tool (Files)", "chosen directory/")
         for plugin in companions:
@@ -676,9 +689,9 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
         choose("Shell", menu_with("Shell", "Exit Probe", "Hold Probe"))
         visible("shell-here", f"│{SHELL_PROMPT}")
         pwd = tmp_path / "shell-cwd"
-        key(f"pwd > {shlex.quote(str(pwd))}")
+        key(f'record={shlex.quote(str(pwd))}; pwd > "$record.tmp" && mv "$record.tmp" "$record"')
         key("Enter")
-        assert wait_for(lambda: pwd.read_text() if pwd.exists() else None).strip() == str(chosen.resolve())
+        assert os.fsdecode(read_probe_record(pwd).rstrip(b"\n")) == str(chosen.resolve())
         key("exit")
         key("Enter")
         wait_for(lambda: "shell-here" not in screen())
@@ -857,8 +870,7 @@ def test_full_size_emit_reaches_the_subscriber_and_oversize_preserves_it(
     }
 
     def connect(client: socket.socket, reader: BinaryIO, companion: str) -> None:
-        marker = tmp_path / companion
-        address, token = json.loads(wait_for(lambda: marker.read_text() if marker.exists() else None))
+        address, token = companion_endpoint(tmp_path / companion)
         client.settimeout(5)
         client.connect(address)
         handshake(client, reader, token)
