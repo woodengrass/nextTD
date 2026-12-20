@@ -59,6 +59,7 @@ pub enum Hit {
     Submit,
 }
 pub struct Ui {
+    pub icons: std::collections::HashMap<String, String>,
     pub listing: Listing,
     pub preview: Option<Preview>,
     pub row: usize,
@@ -609,8 +610,11 @@ pub fn draw_with_breadcrumb(f: &mut Frame, ui: &Ui, breadcrumb: &str) {
             .take(table.height.saturating_sub(3).into())
             .enumerate()
         {
-            let name = single_line(e.path.file_name().unwrap_or_default())
+            let mut name = single_line(e.path.file_name().unwrap_or_default())
                 + if e.directory { "/" } else { "" };
+            if let Some(icon) = ui.icons.get(if e.directory { "folder" } else { "file" }) {
+                name = format!("{icon} {name}");
+            }
             table_row(
                 f,
                 line(rows, 3 + n as u16),
@@ -839,6 +843,7 @@ mod tests {
 
     fn ui() -> Ui {
         Ui {
+            icons: Default::default(),
             listing: Listing::empty(Directory::for_test(Path::new("/"))),
             preview: None,
             row: 0,

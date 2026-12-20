@@ -15,32 +15,39 @@ pub fn use_codicons(appearance: &Appearance, enabled: &BTreeSet<String>) -> bool
             .is_some_and(|provider| enabled.contains(provider))
 }
 
-/// Resolve one icon per enabled view from the provider appearance.
+/// Resolve the style once for both desktop chrome and the views it launches.
 #[must_use]
-pub fn session_icons(
-    views: &[ViewSpec],
+pub fn provider_map<'a>(
     appearance: &Appearance,
     enabled: &BTreeSet<String>,
-    manifests: &std::collections::BTreeMap<String, tdnext_manager::Manifest>,
-) -> HashMap<String, String> {
-    let provider = appearance
+    manifests: &'a std::collections::BTreeMap<String, tdnext_manager::Manifest>,
+) -> HashMap<&'a str, &'a str> {
+    let style = usize::from(use_codicons(appearance, enabled));
+    appearance
         .provider_id
         .as_ref()
         .filter(|id| enabled.contains(*id))
         .and_then(|id| manifests.get(id))
-        .filter(|m| m.role() == "icons.provider");
-    let codicons = use_codicons(appearance, enabled);
+        .filter(|m| m.role() == tdnext_manager::catalog::ROLE_ICONS)
+        .into_iter()
+        .flat_map(|provider| &provider.icons)
+        .map(|(key, pair)| (key.as_str(), pair[style].as_str()))
+        .collect()
+}
+
+pub fn session_icons(
+    views: &[ViewSpec],
+    provider: &HashMap<&str, &str>,
+) -> HashMap<String, String> {
     let mut icons = HashMap::new();
     for view in views {
-        let icon = match (provider, view.icon_key.as_deref()) {
-            (Some(provider), Some(key)) => provider
-                .icons
-                .get(key)
-                .map(|pair| pair[usize::from(codicons)].clone())
-                .unwrap_or_else(|| "[]".into()),
-            _ => view.icon.as_deref().unwrap_or("[]").to_string(),
-        };
-        icons.insert(view.id.clone(), icon);
+        let icon = view
+            .icon_key
+            .as_deref()
+            .and_then(|key| provider.get(key).copied())
+            .or(view.icon.as_deref())
+            .unwrap_or("[]");
+        icons.insert(view.id.clone(), icon.to_owned());
     }
     icons
 }
@@ -77,7 +84,7 @@ pub fn build_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_config, session_icons, use_codicons, view_entry};
+    use super::{build_config, provider_map, session_icons, use_codicons, view_entry};
     use crate::icons::Appearance;
     use crate::run::ViewSpec;
     use anyhow::Result;
@@ -224,16 +231,12 @@ mod tests {
             } else {
                 BTreeSet::new()
             };
-            let icons = session_icons(
-                &views,
-                &appearance,
-                &enabled,
-                &tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
-                    "CARGO_MANIFEST_DIR"
-                ))
-                .join("../plugins")])
-                .0,
-            );
+            let manifests = tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
+                "CARGO_MANIFEST_DIR"
+            ))
+            .join("../plugins")])
+            .0;
+            let icons = session_icons(&views, &provider_map(&appearance, &enabled, &manifests));
             for (id, expected) in ["files", "custom", "unknown"].into_iter().zip(expected) {
                 assert_eq!(icons.get(id).map(String::as_str), Some(expected), "{id}");
             }

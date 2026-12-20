@@ -116,6 +116,33 @@ tdnext add --yes https://example.org/releases/show-directory-linux-x86_64.tar.gz
 
 服務鍵與事件鍵須用小寫 ASCII，格式為 `[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+`，至少有兩段，以 `.` 分隔。例如 `mytool.summarize.v1` 合法，`MyTool.summarize.v1` 會被拒絕。
 
+### 製作圖示提供者
+
+建立 `acorn/plugin.toml` 即可，不需要執行檔或 IPC。隨附的 `plugins/icons/plugin.toml` 也使用同一種格式。
+
+```toml
+id = "acorn"
+name = "Acorn"
+description = "Tree and document icons"
+version = "1.0.0"
+manifest_version = 1
+api_version = 1
+capabilities = ["icons.provider"]
+
+[icons]
+files = ["[C]", "\uea83"]
+folder = ["[D]", "\uea83"]
+file = ["[T]", "\uea7b"]
+"myapp.notes" = ["[N]", "\uea7b"]
+```
+
+執行 `tdnext add ./acorn`，在 Settings → General 的 Provider 選 Acorn，選好 Style 後重啟桌面。
+每個鍵依序指定 Compatibility 與 Codicons 兩個短字串，不可包含控制字元。含點的鍵要加引號。
+側邊欄依 view 的 `icon_key` 查詢（例如 `files`、`monitor`、`shell`）；沒有對應鍵或提供者未啟用、已移除時，使用 view 的 `icon`，再沒有才顯示 `[]`。
+Files 清單的 `folder` 和 `file` 分別加在目錄和檔名之前；省略時不加圖示。
+
+其他 view 可讀取環境變數 `TDNEXT_ICON_MAP` 指向的 JSON 檔。內容是本次啟動依樣式選出的鍵值對，例如 `{"files":"[C]","folder":"[D]","file":"[T]","myapp.notes":"[N]"}`。沒有提供者時是空物件；獨立執行時環境變數可能不存在。
+
 ## 4. Files 的服務鍵與派送
 
 Files 使用 `tdnext_sdk::open_with::Request`。JSON 的 `path` 是 Unix 路徑的位元組陣列，例如 `{"path":[47,116,109,112]}` 是 `/tmp`，也能保留非 UTF-8 檔名；在 Rust 裡用 `Request::new` 及 `request.path()` 處理。三種請求的差別如下：
