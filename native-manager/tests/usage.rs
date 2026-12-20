@@ -11,13 +11,7 @@ fn usage_lists_supported_commands_and_rejects_stock_zellij() -> std::io::Result<
     );
     let usage = text.split_once("commands:").unwrap_or_default().1;
     for command in [
-        "list",
-        "install",
-        "enable",
-        "disable",
-        "uninstall",
-        "desktop",
-        "run",
+        "list", "add", "enable", "disable", "remove", "desktop", "run",
     ] {
         assert!(
             usage
@@ -34,7 +28,7 @@ fn usage_lists_supported_commands_and_rejects_stock_zellij() -> std::io::Result<
 fn subcommands_show_help_and_reject_unknown_flags() -> std::io::Result<()> {
     let state = tempfile::tempdir()?;
     for (command, usage) in [
-        (&["plugin", "add"][..], "usage: tdnext plugin add"),
+        (&["add"][..], "usage: tdnext add"),
         (&["desktop"][..], "usage: tdnext desktop"),
     ] {
         let run = |flag| {

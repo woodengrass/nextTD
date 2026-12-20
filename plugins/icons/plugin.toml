@@ -1,0 +1,14 @@
+id = "icons"
+manifest_version = 1
+api_version = 1
+name = "Codicons"
+version = "0.1.0"
+description = "Optional compatibility text and Nerd Font Codicons service"
+capabilities = ["icons.provider"]
+# Microsoft Codicons 0.0.45 via Nerd Fonts 3.5.1, CC BY 4.0
+# https://github.com/ryanoasis/nerd-fonts/tree/v3.5.1
+[icons]
+files = ["[F]", "\uea83"]
+monitor = ["[M]", "\ueb31"]
+shell = [">_", "\uea85"]
+settings = ["[S]", "\ueb52"]

@@ -14,6 +14,7 @@ pub const SERVICE_LOG_DIR_ENV: &str = "TDNEXT_SERVICE_LOG_DIR";
 
 /// Everything the launcher child needs, resolved before spawning.
 pub struct Launch {
+    pub host_args: Vec<String>,
     pub desktop_bin: PathBuf,
     pub core_bin: PathBuf,
     pub config_path: PathBuf,
@@ -63,6 +64,7 @@ pub fn launch(launch: &Launch, release_tag: Option<&str>) -> Result<()> {
     vars.extend(launch.extra.iter().cloned());
     let check = release::check_for_desktop(&launch.root, release_tag);
     let status = Command::new(&launch.desktop_bin)
+        .args(&launch.host_args)
         .args(["--core"])
         .arg(&launch.core_bin)
         .args(["--config"])
@@ -127,6 +129,7 @@ mod tests {
         let live_path = std::env::var_os("PATH");
         launch(
             &Launch {
+                host_args: vec![],
                 desktop_bin: script,
                 core_bin: dir.path().join("tdnext-core"),
                 config_path: config_path.clone(),

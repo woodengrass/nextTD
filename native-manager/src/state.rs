@@ -21,6 +21,8 @@ pub struct State {
     pub installed: BTreeSet<String>,
     #[serde(default)]
     pub enabled: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sources: std::collections::BTreeMap<String, String>,
 }
 
 impl State {
@@ -29,7 +31,11 @@ impl State {
         if !enabled.is_subset(&installed) {
             bail!("enabled plugins must be installed");
         }
-        Ok(Self { installed, enabled })
+        Ok(Self {
+            installed,
+            enabled,
+            sources: Default::default(),
+        })
     }
 }
 
@@ -76,8 +82,12 @@ impl StateStore {
                 anyhow::anyhow!("Cannot read plugin state {}: {error}", self.path.display())
             })
             .and_then(|state| {
-                State::new(state.installed, state.enabled)
-                    .with_context(|| format!("Cannot read plugin state {}", self.path.display()))
+                anyhow::ensure!(
+                    state.enabled.is_subset(&state.installed),
+                    "Cannot read plugin state {}: enabled plugins must be installed",
+                    self.path.display()
+                );
+                Ok(state)
             })
     }
 

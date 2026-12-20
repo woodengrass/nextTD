@@ -1,5 +1,5 @@
 //! The `desktop [DIR]` subcommand: build a session config from enabled
-//! state and launch the sibling desktop.
+//! state and launch the enabled host.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,6 @@ use tdnext_manager::{Manager, current_exe};
 use crate::config::{build_config, session_icons};
 use crate::icons::read_appearance;
 use crate::launch::{Launch, SERVICE_LOG_DIR_ENV, launch};
-use crate::run::SESSION_SHELL_ENABLED_ENV;
 use crate::session::Session;
 
 fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
@@ -27,27 +26,30 @@ pub fn desktop(
     release_tag: Option<&str>,
 ) -> Result<()> {
     let state = manager.state()?;
-    let appearance = read_appearance(&manager.root)?;
-    let session = Session::collect(
-        &manager.manifests,
-        &manager.errors,
-        &state.enabled,
-        appearance.provider_id.as_deref(),
-    )?;
-    let icons = session_icons(&session.views, &appearance, &state.enabled);
-    let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
-    let desktop_bin = sibling(&current_exe, "tdnext-desktop")?;
-    if !desktop_bin.is_file() {
-        anyhow::bail!(
-            "tdnext-desktop is missing next to {}; build the launcher and ship it beside tdnext",
-            current_exe.display()
-        );
+    let (ready, missing) = tdnext_manager::graph::readiness(&manager.manifests, &state.enabled);
+    for (id, reason) in missing {
+        if let Some(error) = manager.errors.get(&id) {
+            anyhow::bail!("{error}");
+        }
+        eprintln!("Skipping {id}: {reason}");
     }
-    let core_bin = sibling(&desktop_bin, "tdnext-core")?;
+    let enabled = ready.into_iter().collect();
+    let session = Session::collect(&manager.manifests, &manager.errors, &enabled)?;
+    let appearance = read_appearance(&manager.root)?;
+    let icons = session_icons(&session.views, &appearance, &enabled, &manager.manifests);
+    let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
+    let host = &manager.manifests[&session.host_id];
+    let host_args = host.args.clone();
+    let desktop_bin = host
+        .command
+        .as_deref()
+        .and_then(|cmd| manager.executable(cmd))
+        .with_context(|| format!("Desktop host {} has no executable", host.id))?;
+    let core_bin = sibling(&current_exe, "tdnext-core")?;
     if !core_bin.is_file() {
         anyhow::bail!(
-            "tdnext-core is missing next to {}; build the patched core and ship it beside tdnext-desktop",
-            desktop_bin.display()
+            "tdnext-core is missing next to {}; build the patched core and ship it beside tdnext",
+            current_exe.display()
         );
     }
     let resolved = std::fs::canonicalize(directory)
@@ -70,25 +72,21 @@ pub fn desktop(
     for manifest in manager
         .manifests
         .values()
-        .filter(|m| state.enabled.contains(&m.id))
+        .filter(|m| enabled.contains(&m.id))
     {
         let Some(ipc) = &manifest.ipc else { continue };
         let mut companion = ipc.companion.clone();
-        if let Some(program) = companion.first_mut() {
-            if program == "tdnext" {
-                *program = tdnext_exe.to_owned();
-            } else if !program.contains('/')
-                && let Some(path) = manager.executable(program)
-            {
-                *program = path.display().to_string();
-            }
+        if let Some(program) = companion.first_mut()
+            && !program.contains('/')
+            && let Some(path) = manager.executable(program)
+        {
+            *program = path.display().to_string();
         }
         participants.push(serde_json::json!({"id":manifest.id,"launcher":tdnext_exe,"companion":(!companion.is_empty()).then_some(companion),"permissions":ipc}));
     }
-    let shell_enabled = session.views.iter().any(|view| view.id == "shell");
     let mut extra = vec![(
-        SESSION_SHELL_ENABLED_ENV.into(),
-        if shell_enabled { "1" } else { "0" }.into(),
+        "TDNEXT_CATALOG".into(),
+        tdnext_manager::catalog::release_catalog()?.into_os_string(),
     )];
     if !participants.is_empty() {
         let path = temp.path().join("services.json");
@@ -106,6 +104,7 @@ pub fn desktop(
     drop(manager);
     launch(
         &Launch {
+            host_args,
             desktop_bin,
             core_bin,
             config_path,

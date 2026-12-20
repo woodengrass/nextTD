@@ -61,7 +61,6 @@ struct Installation {
     bin: PathBuf,
     home: PathBuf,
     state: PathBuf,
-    release: PathBuf,
 }
 
 impl Installation {
@@ -110,12 +109,17 @@ impl Installation {
             bin,
             home,
             state,
-            release,
         })
     }
 
     fn desktop(&self, body: &str) -> Result<()> {
-        script(&self.release.join("tdnext-desktop"), body)
+        let host = self.state.join("plugins/desktop");
+        fs::create_dir_all(&host)?;
+        fs::write(
+            host.join("plugin.toml"),
+            include_str!("../../plugins/desktop/plugin.toml"),
+        )?;
+        script(&host.join("tdnext-desktop"), body)
     }
 
     fn curl(&self, body: &str) -> Result<()> {

@@ -58,56 +58,74 @@ pub fn dependency_order(
     Ok(result)
 }
 
-/// Enabled plugins transitively depending on `target`, intersected with `enabled`.
-pub fn dependants(
+/// Grow from runnable leaves: blocked providers and dependency cycles never
+/// satisfy consumers, while any other runnable provider can satisfy a key.
+pub fn readiness(
     manifests: &BTreeMap<String, Manifest>,
-    target: &str,
     enabled: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut affected: BTreeSet<String> = BTreeSet::from([target.to_string()]);
-    let enabled_hosts: BTreeSet<&String> = enabled
-        .iter()
-        .filter(|name| {
-            manifests
-                .get(*name)
-                .is_some_and(|manifest| manifest.role() == ROLE_HOST)
-        })
-        .collect();
+) -> (Vec<String>, BTreeMap<String, String>) {
+    let mut ready = Vec::<String>::new();
+    let mut pending = enabled.clone();
     loop {
-        let mut expanded = affected.clone();
-        for name in enabled {
-            if manifests.get(name).is_some_and(|manifest| {
-                manifest
-                    .requires_plugins
-                    .iter()
-                    .any(|dependency| affected.contains(dependency))
-            }) {
-                expanded.insert(name.clone());
+        let mut missing = BTreeMap::new();
+        let before = ready.len();
+        pending.retain(|id| {
+            let Some(m) = manifests.get(id) else {
+                missing.insert(id.clone(), "missing plugin manifest".into());
+                return true;
+            };
+            let mut needs = m
+                .requires_plugins
+                .iter()
+                .filter(|dep| !ready.contains(dep))
+                .cloned()
+                .collect::<Vec<_>>();
+            if m.role() == ROLE_VIEW
+                && !ready.iter().any(|key| {
+                    let host = &manifests[key];
+                    host.role() == ROLE_HOST
+                        && m.view_interfaces
+                            .iter()
+                            .all(|i| host.host_interfaces.contains(i))
+                })
+            {
+                needs.push(format!(
+                    "compatible desktop host ({})",
+                    m.view_interfaces.join(", ")
+                ));
             }
-        }
-        let touches_host = expanded.iter().any(|name| enabled_hosts.contains(name));
-        let orphan_view =
-            enabled.contains(target) && !manifests.contains_key(target) && enabled_hosts.is_empty();
-        if touches_host || orphan_view {
-            for name in enabled {
-                if manifests
-                    .get(name)
-                    .is_some_and(|manifest| manifest.role() == ROLE_VIEW)
-                {
-                    expanded.insert(name.clone());
+            if let Some(ipc) = &m.ipc {
+                for key in &ipc.requires {
+                    if !ready.iter().any(|id| {
+                        manifests[id]
+                            .ipc
+                            .as_ref()
+                            .is_some_and(|provider| provider.provides.contains(key))
+                    }) {
+                        needs.push(format!("service {key}"));
+                    }
                 }
             }
+            if needs.is_empty() {
+                ready.push(id.clone());
+                false
+            } else {
+                missing.insert(
+                    id.clone(),
+                    format!("missing dependency: {}", needs.join(", ")),
+                );
+                true
+            }
+        });
+        if before == ready.len() {
+            return (ready, missing);
         }
-        if expanded == affected {
-            return expanded.intersection(enabled).cloned().collect();
-        }
-        affected = expanded;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{dependants, dependency_order};
+    use super::{dependency_order, readiness};
     use crate::catalog::{Manifest, Role};
     use anyhow::Result;
     use std::collections::{BTreeMap, BTreeSet};
@@ -183,33 +201,29 @@ mod tests {
     }
 
     #[test]
-    fn disable_cascades_through_enabled_dependants() {
+    fn missing_dependency_propagates_through_enabled_dependants() {
         let manifests = catalog(&[
-            ("base", Role::View, &[]),
-            ("mid", Role::View, &["base"]),
-            ("app", Role::View, &["mid"]),
-            ("other", Role::View, &[]),
+            ("base", Role::Service, &[]),
+            ("mid", Role::Service, &["base"]),
+            ("app", Role::Service, &["mid"]),
+            ("other", Role::Service, &[]),
         ]);
-        let affected = dependants(
-            &manifests,
-            "base",
-            &enabled(&["base", "mid", "app", "other"]),
-        );
-        assert_eq!(affected, enabled(&["base", "mid", "app"]));
+        let (ready, missing) = readiness(&manifests, &enabled(&["mid", "app", "other"]));
+        assert_eq!(ready, ["other"]);
+        assert_eq!(missing["mid"], "missing dependency: base");
+        assert_eq!(missing["app"], "missing dependency: mid");
     }
 
     #[test]
     fn uninstall_shared_dependency_keeps_sibling_branch() {
         let manifests = catalog(&[
-            ("base", Role::View, &[]),
-            ("left", Role::View, &["base"]),
-            ("right", Role::View, &["base"]),
-            ("app", Role::View, &["left", "right"]),
+            ("base", Role::Service, &[]),
+            ("left", Role::Service, &["base"]),
+            ("right", Role::Service, &["base"]),
+            ("app", Role::Service, &["left", "right"]),
         ]);
-        let all = enabled(&["base", "left", "right", "app"]);
-        assert_eq!(
-            dependants(&manifests, "left", &all),
-            enabled(&["left", "app"])
-        );
+        let (ready, missing) = readiness(&manifests, &enabled(&["base", "right", "app"]));
+        assert_eq!(ready, ["base", "right"]);
+        assert_eq!(missing["app"], "missing dependency: left");
     }
 }

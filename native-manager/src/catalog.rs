@@ -16,9 +16,6 @@ pub const ROLE_VIEW: &str = "desktop.view";
 pub const ROLE_SERVICE: &str = "desktop.service";
 pub const ROLE_ICONS: &str = "icons.provider";
 
-// This ID was available to custom plugins before the bundled provider shipped.
-pub(crate) const OPENCODE_ID: &str = "opencode";
-
 /// Native terminal interface every view speaks and the host provides.
 pub const TERMINAL_VIEW: &str = "tdnext.terminal-view.v1";
 
@@ -31,9 +28,21 @@ pub enum Role {
     Service,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Environment {
+    #[default]
+    Inherit,
+    InteractiveShell,
+    IsolatedXdg,
+}
+
 /// One trusted native plugin: an independent executable program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    pub environment: Environment,
+    pub shortcuts: String,
+    pub icons: BTreeMap<String, [String; 2]>,
     pub ipc: Option<Ipc>,
     pub id: String,
     pub name: String,
@@ -82,6 +91,9 @@ impl Manifest {
             Role::Icons | Role::Service => (None, Vec::new(), Vec::new()),
         };
         Self {
+            environment: Environment::default(),
+            shortcuts: String::new(),
+            icons: BTreeMap::new(),
             ipc: None,
             id: id.to_string(),
             name: id.to_string(),
@@ -122,6 +134,12 @@ pub struct Ipc {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    #[serde(default)]
+    environment: Environment,
+    #[serde(default)]
+    shortcuts: String,
+    #[serde(default)]
+    icons: BTreeMap<String, [String; 2]>,
     ipc: Option<Ipc>,
     #[serde(default)]
     id: Option<String>,
@@ -162,7 +180,7 @@ struct RawManifest {
     dependency_hook: Option<toml::Value>,
 }
 
-fn is_id(value: &str) -> bool {
+pub(crate) fn is_id(value: &str) -> bool {
     !value.is_empty()
         && value
             .bytes()
@@ -369,15 +387,20 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
                 "command must be a non-empty executable without control characters",
             ));
         }
-        Some(_) if role != Role::View => {
-            return Err(invalid("only views may declare command"));
+        Some(_) if !matches!(role, Role::View | Role::Host) => {
+            return Err(invalid("only views and hosts may declare command"));
         }
         command => command,
     };
-    if role == Role::View && command.is_none() {
-        return Err(invalid("views must declare an executable command"));
+    if matches!(role, Role::View | Role::Host) && command.is_none() {
+        return Err(invalid(
+            "views and hosts must declare an executable command",
+        ));
     }
     let args = raw.args.unwrap_or_default();
+    if role != Role::View && raw.environment != Environment::Inherit {
+        return Err(invalid("only views may configure an environment"));
+    }
     if args.iter().any(|arg| has_control(arg)) {
         return Err(invalid("args cannot contain control characters"));
     }
@@ -468,7 +491,13 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
             }
         }
     }
+    if has_control(&raw.shortcuts) || raw.icons.values().flatten().any(|v| has_control(v)) {
+        return Err(invalid("invalid display text"));
+    }
     Ok(Manifest {
+        environment: raw.environment,
+        shortcuts: raw.shortcuts,
+        icons: raw.icons,
         ipc: raw.ipc,
         id,
         name,
@@ -489,111 +518,15 @@ fn validate(path: &Path, raw: RawManifest) -> Result<Manifest, Invalid> {
     })
 }
 
-/// Compiled-in native manifests for the bundled plugins.
-///
-/// They travel the same strict [`validate`] path as custom manifests, so any
-/// drift from the contract fails loudly instead of shipping a broken builtin.
-pub(crate) fn builtin_manifests() -> Result<BTreeMap<String, Manifest>> {
-    const BUILTINS: &[&str] = &[
-        r#"
-id = "desktop"
-manifest_version = 1
-api_version = 1
-name = "Desktop"
-version = "0.1.0"
-description = "Persistent terminal desktop shell"
-capabilities = ["desktop.host"]
-host_interfaces = ["tdnext.terminal-view.v1"]
-"#,
-        r#"
-id = "files"
-manifest_version = 2
-ipc = { optional = ["tdnext.open-with.v1", "tdnext.explain-file.v1", "tdnext.edit-file.v1"] }
-api_version = 1
-name = "Files"
-version = "0.1.0"
-description = "Browse and manage local files"
-capabilities = ["desktop.view", "files.browse"]
-view_interfaces = ["tdnext.terminal-view.v1"]
-command = "tdnext-files"
-icon = "▤"
-icon_key = "files"
-"#,
-        r#"
-id = "opencode"
-manifest_version = 2
-api_version = 1
-name = "OpenCode"
-version = "0.1.0"
-description = "Start OpenCode from Files to explain or edit a file"
-capabilities = ["desktop.service"]
-ipc = { provides = ["tdnext.open-with.v1", "tdnext.explain-file.v1", "tdnext.edit-file.v1"], companion = ["tdnext", "opencode-provider"] }
-"#,
-        r#"
-id = "shell"
-manifest_version = 2
-ipc = { provides = ["tdnext.open-with.v1"], companion = ["tdnext", "shell-provider"] }
-api_version = 1
-name = "Shell"
-version = "0.1.0"
-description = "Run an interactive shell inside the desktop"
-capabilities = ["desktop.view", "shell.interactive"]
-view_interfaces = ["tdnext.terminal-view.v1"]
-command = "/bin/sh"
-icon = ">_"
-icon_key = "shell"
-"#,
-        r#"
-id = "settings"
-manifest_version = 1
-api_version = 1
-name = "Settings"
-version = "0.1.0"
-description = "Manage installed and enabled plugins"
-placement = "header"
-capabilities = ["desktop.view", "settings.manage"]
-view_interfaces = ["tdnext.terminal-view.v1"]
-command = "tdnext-settings"
-icon_key = "settings"
-"#,
-        r#"
-id = "monitor"
-manifest_version = 1
-api_version = 1
-name = "Monitor"
-version = "0.1.0"
-description = "Launch the real btop system monitor"
-capabilities = ["desktop.view", "system.monitor"]
-view_interfaces = ["tdnext.terminal-view.v1"]
-command = "btop"
-icon = "▥"
-icon_key = "monitor"
-requires_executables = ["btop"]
-"#,
-        r#"
-id = "icons"
-manifest_version = 1
-api_version = 1
-name = "Codicons"
-version = "0.1.0"
-description = "Optional compatibility text and Nerd Font Codicons service"
-capabilities = ["icons.provider"]
-"#,
-    ];
-    let mut manifests = BTreeMap::new();
-    for doc in BUILTINS {
-        let raw: RawManifest =
-            toml::from_str(doc).with_context(|| "Builtin manifest does not parse")?;
-        match validate(Path::new("<builtin>"), raw) {
-            Ok(manifest) => {
-                manifests.insert(manifest.id.clone(), manifest);
-            }
-            Err(rejected) => {
-                anyhow::bail!("Invalid builtin manifest: {}", rejected.diagnostic);
-            }
-        }
+pub fn release_catalog() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("TDNEXT_CATALOG") {
+        return Ok(PathBuf::from(path));
     }
-    Ok(manifests)
+    let path = crate::current_exe()?.with_file_name("plugins");
+    if cfg!(debug_assertions) && !path.exists() {
+        return Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins"));
+    }
+    Ok(path)
 }
 
 /// Resolve a relative program path against the manifest's own directory, so a
@@ -622,7 +555,11 @@ pub(crate) fn read_manifest(path: &Path) -> Result<Manifest> {
 
 pub(crate) fn declared_id(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
-    toml::from_str::<RawManifest>(&text).ok()?.id
+    toml::from_str::<toml::Table>(&text)
+        .ok()?
+        .get("id")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Discover native manifests under `<root>/*/plugin.toml`.
@@ -662,7 +599,16 @@ pub fn discover(roots: &[&Path]) -> (BTreeMap<String, Manifest>, BTreeMap<String
                 .map_err(|error| format!("Invalid plugin manifest {}: {error}", path.display()));
             let raw = match raw {
                 Err(diagnostic) => {
-                    errors.insert(path.display().to_string(), diagnostic);
+                    let key = if let Some(id) = declared_id(&path) {
+                        claims
+                            .entry(id.clone())
+                            .or_default()
+                            .push(path.display().to_string());
+                        id
+                    } else {
+                        path.display().to_string()
+                    };
+                    errors.insert(key, diagnostic);
                     continue;
                 }
                 Ok(raw) => raw,
@@ -834,6 +780,7 @@ api_version = 1
 name = "Desktop"
 version = "0.1.0"
 description = "Host"
+command = "host"
 capabilities = ["desktop.host"]
 "#,
             )],
@@ -844,7 +791,7 @@ capabilities = ["desktop.host"]
     }
 
     #[test]
-    fn host_must_not_declare_command() -> Result<()> {
+    fn host_must_declare_command() -> Result<()> {
         let diagnostic = diagnostic_for(
             &[(
                 "desktop",
@@ -857,13 +804,12 @@ version = "0.1.0"
 description = "Host"
 capabilities = ["desktop.host"]
 host_interfaces = ["tdnext.terminal-view.v1"]
-command = "tdnext-desktop"
 "#,
             )],
             "desktop",
         )?;
         assert!(
-            diagnostic.contains("only views may declare command"),
+            diagnostic.contains("must declare an executable command"),
             "{diagnostic}"
         );
         Ok(())

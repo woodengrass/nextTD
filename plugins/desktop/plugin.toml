@@ -1,0 +1,9 @@
+id = "desktop"
+manifest_version = 1
+api_version = 1
+name = "Desktop"
+version = "0.1.0"
+description = "Persistent terminal desktop shell"
+capabilities = ["desktop.host"]
+host_interfaces = ["tdnext.terminal-view.v1"]
+command = "./tdnext-desktop"

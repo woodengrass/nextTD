@@ -19,7 +19,15 @@ fn symlinked_tdnext_finds_desktop_and_core_beside_its_target() -> io::Result<()>
         fs::create_dir(dir)?;
     }
     fs::copy(env!("CARGO_BIN_EXE_tdnext"), release.join("tdnext"))?;
-    fs::write(release.join("tdnext-desktop"), "")?;
+    fs::create_dir_all(release.join("plugins/desktop"))?;
+    fs::write(
+        release.join("plugins/desktop/plugin.toml"),
+        include_str!("../../plugins/desktop/plugin.toml"),
+    )?;
+    fs::copy(
+        env!("CARGO_BIN_EXE_tdnext"),
+        release.join("plugins/desktop/tdnext-desktop"),
+    )?;
     fs::write(release.join("tdnext-core"), "")?;
     fs::write(
         state.join("plugins.json"),
@@ -54,7 +62,20 @@ fn desktop_uses_text_icons_when_the_selected_provider_is_missing() -> anyhow::Re
     let manager = dir.join("tdnext");
     fs::copy(env!("CARGO_BIN_EXE_tdnext"), &manager)?;
     fs::write(dir.join("tdnext-core"), "")?;
-    let desktop = dir.join("tdnext-desktop");
+    let host = dir.join("plugins/desktop");
+    let files = dir.join("plugins/files");
+    fs::create_dir_all(&host)?;
+    fs::create_dir_all(&files)?;
+    fs::write(
+        host.join("plugin.toml"),
+        include_str!("../../plugins/desktop/plugin.toml"),
+    )?;
+    fs::write(
+        files.join("plugin.toml"),
+        include_str!("../../plugins/files/plugin.toml"),
+    )?;
+    fs::copy(&manager, files.join("tdnext-files"))?;
+    let desktop = host.join("tdnext-desktop");
     fs::write(&desktop, "#!/bin/sh\ncat \"$4\"\n")?;
     fs::set_permissions(desktop, fs::Permissions::from_mode(0o755))?;
     let state = dir.join("state");

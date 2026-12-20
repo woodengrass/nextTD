@@ -92,6 +92,7 @@ pub fn description(name: &str, bin: &Path) -> anyhow::Result<String> {
 
 /// Retain the verified inode until the state commit. Never overwrite a user file
 /// on publication, or remove a replacement if the operation rolls back.
+#[derive(Debug)]
 pub(crate) struct PendingTool {
     destination: PathBuf,
     candidate: PathBuf,

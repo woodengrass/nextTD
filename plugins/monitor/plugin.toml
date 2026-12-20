@@ -1,0 +1,14 @@
+id = "monitor"
+manifest_version = 1
+api_version = 1
+name = "Monitor"
+version = "0.1.0"
+description = "Launch the real btop system monitor"
+capabilities = ["desktop.view", "system.monitor"]
+view_interfaces = ["tdnext.terminal-view.v1"]
+command = "btop"
+icon = "▥"
+icon_key = "monitor"
+requires_executables = ["btop"]
+environment = "isolated-xdg"
+shortcuts = "btop: q quit   arrows select   ? help"

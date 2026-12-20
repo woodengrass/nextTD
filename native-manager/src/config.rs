@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::icons::{Appearance, resolve as resolve_icon};
+use crate::icons::Appearance;
 use crate::run::ViewSpec;
 
 /// Codicons apply only when a provider is selected and still enabled.
@@ -21,34 +21,28 @@ pub fn session_icons(
     views: &[ViewSpec],
     appearance: &Appearance,
     enabled: &BTreeSet<String>,
+    manifests: &std::collections::BTreeMap<String, tdnext_manager::Manifest>,
 ) -> HashMap<String, String> {
-    let provider_active =
-        appearance.provider_id.as_deref() == Some("icons") && enabled.contains("icons");
+    let provider = appearance
+        .provider_id
+        .as_ref()
+        .filter(|id| enabled.contains(*id))
+        .and_then(|id| manifests.get(id))
+        .filter(|m| m.role() == "icons.provider");
     let codicons = use_codicons(appearance, enabled);
     let mut icons = HashMap::new();
     for view in views {
-        let icon = match (provider_active, view.icon_key.as_deref()) {
-            (true, Some(key)) => resolve_icon(key, codicons, None),
+        let icon = match (provider, view.icon_key.as_deref()) {
+            (Some(provider), Some(key)) => provider
+                .icons
+                .get(key)
+                .map(|pair| pair[usize::from(codicons)].clone())
+                .unwrap_or_else(|| "[]".into()),
             _ => view.icon.as_deref().unwrap_or("[]").to_string(),
         };
         icons.insert(view.id.clone(), icon);
     }
     icons
-}
-
-/// Footer shortcuts each view advertises; custom views show none.
-#[must_use]
-pub fn shortcuts_for(id: &str) -> &str {
-    match id {
-        "files" => {
-            "Enter open   o open with   Backspace up   ? help   v preview   b folders   g path   \
-             n folder   r rename   y/x/p copy/move   d delete"
-        }
-        "monitor" => "btop: q quit   arrows select   ? help",
-        "shell" => "Shell keys   Ctrl+g Zellij lock",
-        "settings" => "Esc Back   Tab Sections and controls",
-        _ => "",
-    }
 }
 
 /// One desktop.json view entry.
@@ -57,7 +51,7 @@ pub fn view_entry(spec: &ViewSpec, icon: &str, tdnext_exe: &str) -> serde_json::
         "id": spec.id,
         "name": spec.name,
         "icon": icon,
-        "shortcuts": shortcuts_for(&spec.id),
+        "shortcuts": spec.shortcuts,
         "placement": spec.placement,
         "command": tdnext_exe,
         "args": ["run", spec.id],
@@ -83,7 +77,7 @@ pub fn build_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_config, session_icons, shortcuts_for, use_codicons, view_entry};
+    use super::{build_config, session_icons, use_codicons, view_entry};
     use crate::icons::Appearance;
     use crate::run::ViewSpec;
     use anyhow::Result;
@@ -99,6 +93,15 @@ mod tests {
             icon: Some("[?]".to_string()),
             icon_key: None,
             role: "desktop.view".to_string(),
+            environment: Default::default(),
+            shortcuts: tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
+                "CARGO_MANIFEST_DIR"
+            ))
+            .join("../plugins")])
+            .0
+            .get(id)
+            .map(|m| m.shortcuts.clone())
+            .unwrap_or_default(),
             view_interfaces: Vec::new(),
         }
     }
@@ -144,7 +147,7 @@ mod tests {
             entry.get("shortcuts").and_then(serde_json::Value::as_str),
             Some("")
         );
-        assert_eq!(shortcuts_for("shell"), "Shell keys   Ctrl+g Zellij lock");
+        assert_eq!(view("shell").shortcuts, "Shell keys   Ctrl+g Zellij lock");
         Ok(())
     }
 
@@ -221,7 +224,16 @@ mod tests {
             } else {
                 BTreeSet::new()
             };
-            let icons = session_icons(&views, &appearance, &enabled);
+            let icons = session_icons(
+                &views,
+                &appearance,
+                &enabled,
+                &tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
+                    "CARGO_MANIFEST_DIR"
+                ))
+                .join("../plugins")])
+                .0,
+            );
             for (id, expected) in ["files", "custom", "unknown"].into_iter().zip(expected) {
                 assert_eq!(icons.get(id).map(String::as_str), Some(expected), "{id}");
             }

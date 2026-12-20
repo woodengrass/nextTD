@@ -16,8 +16,6 @@ use tdnext_manager::{Manager, Manifest};
 
 use crate::local_env::{restore_vars, snapshot};
 
-pub const SESSION_SHELL_ENABLED_ENV: &str = "TDNEXT_SESSION_SHELL_ENABLED";
-
 /// Owned view data; the one-way adapter is [`ViewSpec::of`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewSpec {
@@ -29,6 +27,8 @@ pub struct ViewSpec {
     pub icon: Option<String>,
     pub icon_key: Option<String>,
     pub role: String,
+    pub environment: tdnext_manager::catalog::Environment,
+    pub shortcuts: String,
     pub view_interfaces: Vec<String>,
 }
 
@@ -44,6 +44,8 @@ impl ViewSpec {
             icon: manifest.icon.clone(),
             icon_key: manifest.icon_key.clone(),
             role: manifest.role().to_string(),
+            environment: manifest.environment,
+            shortcuts: manifest.shortcuts.clone(),
             view_interfaces: manifest.view_interfaces.clone(),
         }
     }
@@ -69,30 +71,10 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn missing_message(id: &str, name: &str) -> String {
-    if id == "monitor" {
-        "btop is missing. Run: tdnext enable monitor".to_string()
+    if name == "btop" {
+        format!("{name} is missing. Run: tdnext add {id}")
     } else {
         format!("{name} is missing; install it in state/bin or on PATH")
-    }
-}
-
-/// Select the user's interactive shell and its arguments, before checking
-/// whether the program is available.
-#[must_use]
-pub fn shell_invocation(
-    configured: Option<&str>,
-    mut args: Vec<String>,
-    env_shell: Option<&OsStr>,
-) -> Resolved {
-    let program = env_shell
-        .filter(|shell| !shell.is_empty())
-        .unwrap_or_else(|| OsStr::new(configured.unwrap_or("/bin/sh")));
-    if !args.iter().any(|arg| arg == "-i") {
-        args.push("-i".to_string());
-    }
-    Resolved {
-        program: PathBuf::from(program),
-        args,
     }
 }
 
@@ -125,9 +107,12 @@ pub fn resolve(
     lookup: &dyn Fn(&str) -> Option<PathBuf>,
     shell_env: Option<&OsStr>,
 ) -> Result<Resolved> {
-    if spec.id == "shell" {
-        let Resolved { program, args } =
-            shell_invocation(spec.command.as_deref(), spec.args.clone(), shell_env);
+    if spec.environment == tdnext_manager::catalog::Environment::InteractiveShell {
+        let (program, args) = tdnext_manager::source::shell_invocation(
+            spec.command.as_deref(),
+            spec.args.clone(),
+            shell_env,
+        );
         let Some(name) = program.to_str() else {
             anyhow::bail!("user shell {} is not valid UTF-8", program.display());
         };
@@ -167,7 +152,7 @@ pub struct Spawn {
 /// user's original environment; the monitor gets an isolated XDG
 /// environment; other views inherit the pane environment unchanged.
 pub fn spawn_for(root: &Path, spec: &ViewSpec, directory: Option<&OsStr>) -> Result<Spawn> {
-    if spec.id == "shell" {
+    if spec.environment == tdnext_manager::catalog::Environment::InteractiveShell {
         let directory = directory.ok_or_else(|| {
             anyhow::anyhow!("TDNEXT_DIRECTORY is not set; launch through `tdnext desktop`")
         })?;
@@ -177,8 +162,13 @@ pub fn spawn_for(root: &Path, spec: &ViewSpec, directory: Option<&OsStr>) -> Res
             restore_env: true,
         });
     }
-    if spec.id == "monitor" {
-        let btop = root.join("btop");
+    if spec.environment == tdnext_manager::catalog::Environment::IsolatedXdg {
+        let btop = root.join(
+            spec.command
+                .as_deref()
+                .and_then(|s| Path::new(s).file_name())
+                .unwrap_or_else(|| spec.id.as_ref()),
+        );
         let config = btop.join("config");
         // btop needs XDG_CONFIG_HOME to exist before it creates its own subdirectory.
         std::fs::create_dir_all(&config)
@@ -218,9 +208,9 @@ fn enabled_view_ids(
 }
 
 pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()> {
+    let state = manager.state()?;
     let manifest = manager.manifests.get(id);
     let Some(manifest) = manifest else {
-        let state = manager.state()?;
         if state.installed.contains(id) {
             anyhow::bail!("plugin '{id}' is installed but has no usable manifest");
         }
@@ -235,17 +225,14 @@ pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()>
     if manifest.role() != "desktop.view" {
         anyhow::bail!("'{}' is not a runnable view (role {})", id, manifest.role());
     }
-    // The Files handler belongs to the running desktop. Only the internal
-    // `shell-here` entry point supplies a working directory.
-    let session_shell = (id == "shell" && cwd.is_some())
-        .then(|| std::env::var_os(SESSION_SHELL_ENABLED_ENV))
-        .flatten();
-    let enabled = match session_shell {
-        Some(value) => value == "1",
-        None => manager.state()?.enabled.contains(id),
-    };
-    if !enabled {
+    if !state.enabled.contains(id) {
         anyhow::bail!("view '{id}' is not enabled; run `tdnext enable {id}` first");
+    }
+    if let Some(why) = tdnext_manager::graph::readiness(&manager.manifests, &state.enabled)
+        .1
+        .get(id)
+    {
+        anyhow::bail!("{id}: {why}");
     }
     let spec = ViewSpec::of(manifest);
     let shell_env = std::env::var_os("SHELL");
@@ -266,9 +253,9 @@ pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()>
     if spawn.restore_env {
         let mut vars = snapshot();
         restore_vars(&mut vars);
-        vars.remove(OsStr::new(SESSION_SHELL_ENABLED_ENV));
         command.env_clear().envs(&vars);
     }
+    command.env("TDNEXT_PLUGIN_ID", id);
     command.envs(spawn.extra_env.clone());
     let error = std::os::unix::process::CommandExt::exec(&mut command);
     Err(anyhow::anyhow!(
@@ -294,6 +281,15 @@ mod tests {
             icon: None,
             icon_key: None,
             role: "desktop.view".to_string(),
+            environment: tdnext_manager::catalog::discover(&[&std::path::Path::new(env!(
+                "CARGO_MANIFEST_DIR"
+            ))
+            .join("../plugins")])
+            .0
+            .get(id)
+            .map(|m| m.environment)
+            .unwrap_or_default(),
+            shortcuts: String::new(),
             view_interfaces: Vec::new(),
         }
     }
@@ -376,7 +372,7 @@ mod tests {
         assert_eq!(error.to_string(), missing_message("monitor", "btop"));
         assert_eq!(
             error.to_string(),
-            "btop is missing. Run: tdnext enable monitor"
+            "btop is missing. Run: tdnext add monitor"
         );
         Ok(())
     }
