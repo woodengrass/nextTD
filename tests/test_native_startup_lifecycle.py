@@ -67,7 +67,9 @@ def test_closing_host_terminal_ends_desktop_session(
             terminate_tagged(session.tmux_name)
 
 
-@pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGTERM], ids=["SIGHUP", "SIGTERM"])
+@pytest.mark.parametrize(
+    "signum", [signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT], ids=lambda signum: signum.name,
+)
 def test_signaling_only_the_host_ends_the_desktop(
     tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str], signum: signal.Signals,
 ) -> None:
@@ -90,7 +92,7 @@ def test_signaling_only_the_host_ends_the_desktop(
             terminate_tagged(session.tmux_name)
 
 
-@pytest.mark.parametrize("ending", ["quit", "core", "teardown"])
+@pytest.mark.parametrize("ending", ["quit", "core", "teardown", "tagged-teardown"])
 def test_desktop_removes_temporary_directory_when_core_exits(
     tmp_path: Path, desktop_temp_env: tuple[dict[str, str], str], ending: str,
 ) -> None:
@@ -104,8 +106,10 @@ def test_desktop_removes_temporary_directory_when_core_exits(
             subprocess.run(
                 [binary, "kill-session", session.name], env=env, capture_output=True, check=True, timeout=5,
             )
-        else:
+        elif ending == "teardown":
             session.close()
+        else:
+            terminate_tagged(session.tmux_name)
         assert_desktop_temp_removed(temp)
         wait_for(lambda: session.name not in session.sessions(), timeout=5)
     finally:
