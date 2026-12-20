@@ -616,7 +616,10 @@ fn download_fixture(root: &Path, manifest: Option<&str>) -> Result<()> {
     let source = root.join("source");
     package(&source, "web-plugin", "1", PLATFORM, "./handler")?;
     if let Some(body) = manifest {
-        fs::write(source.join("plugin.toml"), body)?;
+        fs::write(
+            source.join("plugin.toml"),
+            format!("platform = \"{PLATFORM}\"\n{body}"),
+        )?;
     }
     let release = root.join("plugin.tar.gz");
     archive(&source, &release)?;
