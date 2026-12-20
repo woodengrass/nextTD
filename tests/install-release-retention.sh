@@ -17,7 +17,11 @@ cp "$work/settings.expected" "$settings/plugins.json"
 
 make_release() {
   local version="$1" archive="$work/$1.tar.gz" name digest
-  for name in tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core; do
+  for name in desktop files settings shell icons monitor opencode; do
+    mkdir -p "$work/tdnext/plugins/$name"
+    echo "$name" > "$work/tdnext/plugins/$name/plugin.toml"
+  done
+  for name in tdnext tdnext-core plugins/desktop/tdnext-desktop plugins/files/tdnext-files plugins/settings/tdnext-settings plugins/shell/shell-provider plugins/opencode/opencode-provider; do
     printf '#!/bin/sh\necho %s\n' "$version" >"$work/tdnext/$name"
     chmod 755 "$work/tdnext/$name"
   done

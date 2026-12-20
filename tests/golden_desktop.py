@@ -51,7 +51,9 @@ LOCK_PATH = Path('/tmp/tdnext-golden-screen.lock')
 # and are never used to launch or override anything in this runner.
 SOURCE_SHA = 'ca7f7e695b4e025058fe8e9e6e22e8b41e4704f1218b06e2753100de22a9a330'
 CORE_SHA = 'df1753f9b89e2724451b1b9c066efaed80c610c98278634cfc8f2dc73c4d50b4'
-ARCHIVE_BINARIES = ('tdnext', 'tdnext-desktop', 'tdnext-core', 'tdnext-files', 'tdnext-settings')
+ARCHIVE_BINARIES = ('tdnext', 'tdnext-core', 'plugins/desktop/tdnext-desktop', 'plugins/files/tdnext-files',
+                    'plugins/settings/tdnext-settings', 'plugins/shell/shell-provider',
+                    'plugins/opencode/opencode-provider')
 ARCHIVE_LICENSE = 'LICENSE.zellij-0.45.1'
 SCENES = {
     'files_120x38': (120, 38, ()),
@@ -174,7 +176,7 @@ def poll_state(timeout: float, description: str, check: Callable[[], bool]) -> N
         time.sleep(_POLL_INTERVAL)
 
 
-def verify_dist_panes(tag: str, dist: Path) -> dict[str, str]:
+def verify_dist_panes(tag: str, dist: Path, state: Path) -> dict[str, str]:
     """Prove the panes run archive executables, not text or Python.
 
     Every tagged process must be free of Python interpreters, source-tree
@@ -182,7 +184,8 @@ def verify_dist_panes(tag: str, dist: Path) -> dict[str, str]:
     binary must be observed among them. Return its live pane environment
     so geometry queries address the same private core session.
     """
-    files_binary = dist / 'tdnext-files'
+    files_binary = state / 'plugins/files/tdnext-files'
+    assert files_binary.read_bytes() == (dist / 'plugins/files/tdnext-files').read_bytes()
     files_env = None
     for pid, entries, command in tagged_processes(tag):
         if not command or not command[0]:
@@ -257,8 +260,6 @@ def desktop(name: str, term: str):
                 state = home / 'state'
                 (state / 'bin').mkdir(parents=True)
                 ids = ['desktop', 'files', 'icons', 'monitor', 'settings', 'shell']
-                (state / 'plugins.json').write_text(
-                    json.dumps({'installed': ids, 'enabled': ids}), encoding='utf-8')
                 if name.startswith('files_codicons_'):
                     (state / 'appearance.json').write_text(
                         json.dumps({'provider_id': 'icons', 'icon_mode': 'codicons'}),
@@ -267,6 +268,7 @@ def desktop(name: str, term: str):
                 socket = home / 'tmux.sock'
                 tag = f'golden-{term}-' + Path(tmp).name
                 env = child_env(home, state, tag, term)
+                subprocess.run([dist / 'tdnext', 'add', *ids], env=env, check=True, capture_output=True)
                 # The only supported entry point: the extracted manager builds
                 # the session config from enabled plugins and launches the
                 # sibling desktop. No --config, no direct binary launch.
@@ -385,7 +387,7 @@ def scene(name: str, term: str) -> str:
             tmux(socket, 'send-keys', '-t', 'golden', "printf 'GOLDEN_RESULT:%s\\n' hello", 'Enter')
             wait_text(socket, 'GOLDEN_RESULT:hello')
         dist = dist_root()
-        files_env = verify_dist_panes(tag, dist)
+        files_env = verify_dist_panes(tag, dist, Path(env['TDNEXT_STATE_DIR']))
         content = monitor_content(dist, env, files_env, cols, rows) if name.startswith('monitor_') else None
         # Both modes share the ANSI frame except for the two button rows.
         button_style = (GOLDEN_DIR, CellRect(x=1, y=3, cols=19, rows=2)) if term == 'xterm-256color' else None

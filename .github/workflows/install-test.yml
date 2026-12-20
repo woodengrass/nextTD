@@ -64,9 +64,9 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           root="$HOME/.local/opt/tdnext/current"
           test "$("$root/tdnext-core" --tdnext-chrome-version)" = 1
-          "$root/tdnext-desktop" --help >/dev/null
+          "$root/plugins/desktop/tdnext-desktop" --help >/dev/null
           tdnext list | grep -q '^files '
-          tdnext enable files
+          tdnext add desktop files
           tdnext list | grep -Eq '^files +enabled'
           # A second run reuses the byte-identical release and keeps the link.
           bash /assets/install.sh --base-url file:///assets >/dev/null
@@ -137,9 +137,9 @@ jobs:
           dest="$work/dist" bin="$work/bin"
           bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" --bin-dir "$bin"
           test "$("$dest/current/tdnext-core" --tdnext-chrome-version)" = 1
-          "$dest/current/tdnext-desktop" --help >/dev/null
+          "$dest/current/plugins/desktop/tdnext-desktop" --help >/dev/null
           "$bin/tdnext" list | grep -q '^files '
-          "$bin/tdnext" enable files
+          "$bin/tdnext" add desktop files
           "$bin/tdnext" list | grep -Eq '^files +enabled'
           bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" --bin-dir "$bin"
           test "$(readlink "$bin/tdnext")" = "$dest/current/tdnext"

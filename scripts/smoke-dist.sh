@@ -13,7 +13,7 @@ trap 'result=$?; echo "smoke-dist: failed at line $LINENO (exit $result)" >&2; i
 mkdir "$tmp/home" "$tmp/state" "$tmp/work" "$tmp/bin"
 ln -s /bin/sh "$tmp/bin/sh"
 touch "$tmp/work/package-smoke-marker"
-for binary in tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core; do
+for binary in tdnext tdnext-core plugins/desktop/tdnext-desktop plugins/files/tdnext-files plugins/settings/tdnext-settings plugins/shell/shell-provider plugins/opencode/opencode-provider; do
   test -x "$dist/$binary" || { echo "smoke-dist: missing executable $binary" >&2; exit 1; }
 done
 test -s "$dist/LICENSE.zellij-0.45.1"
@@ -26,13 +26,14 @@ cd "$tmp/work"
 runtime=(env -i HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/config" XDG_DATA_HOME="$tmp/home/data"
   TDNEXT_STATE_DIR="$tmp/state" ZELLIJ_SOCKET_DIR="$tmp/zellij"
   PATH="$runtime_path" SHELL=/bin/sh TERM=xterm-256color)
-"${runtime[@]}" "$dist/tdnext" enable files
-"${runtime[@]}" "$dist/tdnext" enable settings
-"${runtime[@]}" "$dist/tdnext" install icons
+"${runtime[@]}" "$dist/tdnext" add desktop files
+"${runtime[@]}" "$dist/tdnext" add settings
+"${runtime[@]}" "$dist/tdnext" add icons
+"${runtime[@]}" "$dist/tdnext" disable icons
 "${runtime[@]}" "$dist/tdnext" list | grep -E '^icons[[:space:]]+installed'
 test "$(env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-core" --tdnext-chrome-version)" = 1
-env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-desktop" --help >/dev/null
-if env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/tdnext-desktop" --core /usr/bin/true "$tmp/work" 2>"$tmp/reject"; then
+env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/plugins/desktop/tdnext-desktop" --help >/dev/null
+if env -i HOME="$tmp/home" PATH="$runtime_path" "$dist/plugins/desktop/tdnext-desktop" --core /usr/bin/true "$tmp/work" 2>"$tmp/reject"; then
   echo 'smoke-dist: desktop accepted an incompatible core' >&2
   exit 1
 fi

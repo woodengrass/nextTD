@@ -14,7 +14,7 @@ The verifier never builds anything; it only checks and runs:
    ``tests/golden.lock.ansi16.json``. The ANSI set is the shared styled-cell
    oracle; the archival set supplies the xterm-256color toggle styles.
 2. Safe exact tar layout: the archive must contain exactly
-   ``tdnext/`` with the five real executable binaries plus the license,
+   ``tdnext/`` with the manager, core, seven plugin packages and license,
    and nothing else (no absolute paths, no ``..``, no links, one
    directory root).
 3. Read the archive bytes once: the same private bytes are hashed,
@@ -71,15 +71,18 @@ GOLDEN_TEST = 'tests/test_desktop_golden.py'
 GOLDEN_CASE = 'test_desktop_matches_frozen_golden_through_archive'
 TERMINALS = ('linux', 'xterm-256color')
 TOP = 'tdnext'
-EXPECTED_MEMBERS = (
+BINARIES = (
     'tdnext',
-    'tdnext-desktop',
     'tdnext-core',
-    'tdnext-files',
-    'tdnext-settings',
-    'LICENSE.zellij-0.45.1',
+    'plugins/desktop/tdnext-desktop',
+    'plugins/files/tdnext-files',
+    'plugins/settings/tdnext-settings',
+    'plugins/shell/shell-provider',
+    'plugins/opencode/opencode-provider',
 )
-BINARIES = EXPECTED_MEMBERS[:5]
+PACKAGES = ('desktop', 'files', 'settings', 'shell', 'icons', 'monitor', 'opencode')
+DIRECTORIES = ('plugins', *(f'plugins/{name}' for name in PACKAGES))
+EXPECTED_MEMBERS = (*BINARIES, 'LICENSE.zellij-0.45.1', *(f'plugins/{name}/plugin.toml' for name in PACKAGES))
 
 
 def fail(step: str, message: str) -> NoReturn:
@@ -148,14 +151,16 @@ def check_layout(data: bytes) -> None:
         seen.add(member.name)
         if member.issym() or member.islnk():
             fail(step, f'link member not allowed: {name!r}')
+        short = name[len(TOP) + 1:]
+        if short in DIRECTORIES and member.isdir():
+            continue
         if not member.isfile():
             fail(step, f'non-file member not allowed: {name!r}')
-        short = name[len(TOP) + 1:]
-        if '/' in short or short not in EXPECTED_MEMBERS:
+        if short not in EXPECTED_MEMBERS:
             fail(step, f'unexpected member: {name!r}')
     if roots != 1:
         fail(step, f'archive must hold exactly one {TOP}/ directory root, found {roots}')
-    wanted = {f'{TOP}/{name}' for name in EXPECTED_MEMBERS}
+    wanted = {f'{TOP}/{name}' for name in (*DIRECTORIES, *EXPECTED_MEMBERS)}
     if seen != wanted:
         fail(step, f'exact layout mismatch: missing={sorted(wanted - seen)} extra={sorted(seen - wanted)}')
 
@@ -260,7 +265,7 @@ def probe_executables(dist: Path, env: dict[str, str]) -> None:
                           env=env, capture_output=True, text=True, timeout=30)
     if core.returncode != 0 or core.stdout.strip() != '1':
         fail(step, f'tdnext-core is not native chrome version 1: rc={core.returncode} out={core.stdout!r}')
-    desktop = subprocess.run([str(dist / 'tdnext-desktop'), '--help'],
+    desktop = subprocess.run([str(dist / 'plugins/desktop/tdnext-desktop'), '--help'],
                              env=env, capture_output=True, text=True, timeout=30)
     if desktop.returncode != 0:
         fail(step, f'tdnext-desktop --help failed: rc={desktop.returncode}')

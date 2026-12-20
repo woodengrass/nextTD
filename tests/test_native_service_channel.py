@@ -126,8 +126,14 @@ def desktop_bundle(tmp_path: Path, setup: tuple[dict[str, str], str]) -> Path:
     manager = Path(__file__).parents[1] / "native-manager/target/release/tdnext"
     shutil.copy2(manager, bundle / "tdnext")
     (bundle / "tdnext-core").symlink_to(core)
-    (bundle / "tdnext-desktop").symlink_to(base["TDNEXT_DESKTOP_BINARY"])
-    (bundle / "tdnext-files").symlink_to(base["TDNEXT_FILES_BINARY"])
+    plugins = bundle / "plugins"
+    shutil.copytree(Path(__file__).parents[1] / "plugins", plugins)
+    shutil.copy2(base["TDNEXT_DESKTOP_BINARY"], plugins / "desktop/tdnext-desktop")
+    shutil.copy2(base["TDNEXT_FILES_BINARY"], plugins / "files/tdnext-files")
+    settings = Path(__file__).parents[1] / "native-panes/settings/target/release/tdnext-settings"
+    shutil.copy2(settings, plugins / "settings/tdnext-settings")
+    for plugin in ("shell", "opencode"):
+        shutil.copy2(manager.with_name(f"{plugin}-provider"), plugins / plugin)
     return bundle
 
 
@@ -422,8 +428,9 @@ def test_debug_desktop_replaces_logs_and_records_companion_and_registry_activity
             f'registered plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
             f'revoked plugin "working" service "{OPEN_WITH}" label "Debug Probe"',
             "rejected handshake: invalid or expired credential",
-            'plugin "waiting" waiting for required services: test.missing-service',
+
         )
+        assert 'plugin "waiting"' not in registry
         assert "bogus-test-token" not in registry
         assert "old service registration" not in registry
         assert not (logs / "plugin-disabled.log").exists()
@@ -504,7 +511,7 @@ def test_standalone_files_explains_that_open_with_needs_a_desktop(
     work = tmp_path / "work"
     work.mkdir()
     (work / "selected.txt").touch()
-    ids = ["files", "shell", "opencode"]
+    ids = ["desktop", "files", "shell", "opencode"]
     (Path(base["TDNEXT_STATE_DIR"]) / "plugins.json").write_text(json.dumps({"installed": ids, "enabled": ids}))
     env = {key: value for key, value in base.items() if key not in {"TDNEXT_PLUGIN_SOCKET", "TDNEXT_PLUGIN_TOKEN"}}
 
