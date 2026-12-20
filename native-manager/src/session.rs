@@ -1,7 +1,8 @@
 //! Session membership: which enabled plugins form one desktop launch.
 //!
-//! Collection rejects missing enabled plugins, except the selected optional
-//! icon provider. An explicit empty desktop (host only) is allowed.
+//! Collection rejects an enabled id with no usable manifest instead of
+//! silently skipping it; an explicit empty desktop (host only) is allowed,
+//! matching the explicit-plugin-startup decision.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,13 +20,11 @@ pub struct Session {
 
 impl Session {
     /// Collect the session from the catalog: enabled views, the single
-    /// compatible host, and the legacy protection set (settings plus the
-    /// enabled host, never the whole enabled view set).
+    /// compatible host, and the running host protection set.
     pub fn collect(
         manifests: &BTreeMap<String, Manifest>,
         errors: &BTreeMap<String, String>,
         enabled: &BTreeSet<String>,
-        selected_icon_provider: Option<&str>,
     ) -> Result<Self> {
         for manifest in manifests.values().filter(|m| enabled.contains(&m.id)) {
             let closure = tdnext_manager::graph::dependency_order(manifests, &manifest.id, errors)
@@ -43,9 +42,6 @@ impl Session {
             if !manifests.contains_key(id) {
                 if let Some(diagnostic) = errors.get(id) {
                     anyhow::bail!("{diagnostic}");
-                }
-                if selected_icon_provider == Some(id.as_str()) {
-                    continue;
                 }
                 anyhow::bail!("Required plugin not found: {id}");
             }
@@ -103,10 +99,10 @@ pub fn check_session(hosts: &BTreeMap<String, Vec<String>>, views: &[ViewSpec]) 
     Ok(host_id)
 }
 
-/// Settings plus the enabled host stay protected; never all enabled views.
+/// The host is protected; Settings adds its own running ID.
 #[must_use]
 pub fn protected_plugins(host_id: &str) -> BTreeSet<String> {
-    BTreeSet::from(["settings".to_string(), host_id.to_string()])
+    BTreeSet::from([host_id.to_string()])
 }
 
 #[cfg(test)]
@@ -128,6 +124,8 @@ mod tests {
             icon: Some("[?]".to_string()),
             icon_key: None,
             role: "desktop.view".to_string(),
+            environment: Default::default(),
+            shortcuts: String::new(),
             view_interfaces: vec![TERMINAL_VIEW.to_string()],
         }
     }
@@ -203,12 +201,9 @@ mod tests {
     }
 
     #[test]
-    fn protection_is_settings_plus_host_not_all_views() -> Result<()> {
+    fn protection_is_host_not_all_views() -> Result<()> {
         let protected = protected_plugins("desktop");
-        assert_eq!(
-            protected,
-            BTreeSet::from(["desktop".to_string(), "settings".to_string()])
-        );
+        assert_eq!(protected, BTreeSet::from(["desktop".to_string()]));
         assert!(!protected.contains("files"));
         Ok(())
     }
@@ -223,7 +218,6 @@ mod tests {
             &manager.manifests,
             &manager.errors,
             &enabled,
-            None,
         ))?;
         assert_eq!(error.to_string(), "Required plugin not found: ghost");
         Ok(())
@@ -254,7 +248,6 @@ mod tests {
             &manager.manifests,
             &manager.errors,
             &enabled,
-            None,
         ))?;
         assert!(error.to_string().contains("legacy Python"), "{error:?}");
         Ok(())
@@ -264,7 +257,7 @@ mod tests {
     fn collect_accepts_host_only_state() -> Result<()> {
         let manager = tdnext_manager::Manager::at(tempfile::tempdir()?.path().to_path_buf())?;
         let enabled: BTreeSet<String> = ["desktop".to_string()].into_iter().collect();
-        let session = Session::collect(&manager.manifests, &manager.errors, &enabled, None)?;
+        let session = Session::collect(&manager.manifests, &manager.errors, &enabled)?;
         assert_eq!(session.host_id, "desktop");
         assert!(session.views.is_empty());
         Ok(())

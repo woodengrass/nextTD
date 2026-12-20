@@ -1,4 +1,4 @@
-//! The `list`, `install`, `enable`, `disable`, and `uninstall` subcommands.
+//! The `list`, `add`, `enable`, `disable`, and `remove` subcommands.
 
 use std::collections::BTreeSet;
 use std::io::{self, Write as _};
@@ -33,13 +33,34 @@ pub fn list_row(id: &str, status: &str, description: &str) -> String {
 
 pub fn list(manager: &Manager) -> Result<()> {
     let state = manager.state()?;
+    let (_, missing) = tdnext_manager::graph::readiness(&manager.manifests, &state.enabled);
     let mut stdout = io::stdout().lock();
     for manifest in manager.manifests.values() {
         let status = status_of(&manifest.id, &state.installed, &state.enabled);
         let _ = writeln!(
             stdout,
             "{}",
-            list_row(&manifest.id, status, &manifest.description)
+            list_row(
+                &manifest.id,
+                status,
+                &format!(
+                    "{}{} [{}]",
+                    manifest.description,
+                    missing
+                        .get(&manifest.id)
+                        .map(|s| format!("; {s}"))
+                        .unwrap_or_default(),
+                    state
+                        .sources
+                        .get(&manifest.id)
+                        .map(String::as_str)
+                        .unwrap_or(if state.installed.contains(&manifest.id) {
+                            "legacy package"
+                        } else {
+                            "release"
+                        })
+                )
+            )
         );
     }
     for id in state
@@ -54,6 +75,9 @@ pub fn list(manager: &Manager) -> Result<()> {
         );
     }
     for error in manager.errors.values() {
+        if error.starts_with("Duplicate plugin id") {
+            anyhow::bail!("{error}");
+        }
         let _ = writeln!(io::stderr(), "Invalid plugin: {error}");
     }
     Ok(())
@@ -61,22 +85,22 @@ pub fn list(manager: &Manager) -> Result<()> {
 
 fn report(action: Action, id: &str, affected: &[String]) {
     match action {
-        Action::Install => println!("Installed: {}", affected.join(", ")),
+        Action::Add => println!("Installed: {}", affected.join(", ")),
         Action::Enable => println!("Enabled: {}", affected.join(", ")),
         Action::Disable if affected.is_empty() => println!("Disabled: (already disabled)"),
         Action::Disable => println!("Disabled: {}", affected.join(", ")),
-        Action::Uninstall if affected.is_empty() => {
-            println!("Uninstalled: {id}; Disabled: (already disabled)");
+        Action::Remove if affected.is_empty() => {
+            println!("Removed: {id}; Disabled: (already disabled)");
         }
-        Action::Uninstall => println!("Uninstalled: {id}; Disabled: {}", affected.join(", ")),
+        Action::Remove => println!("Removed: {id}; Disabled: {}", affected.join(", ")),
     }
 }
 
 /// Terminal lifecycle commands run unprotected, like the Python CLI: the
 /// settings surface passes the session protection set instead.
-pub fn apply_and_report(manager: &Manager, action: Action, id: &str) -> Result<()> {
+pub fn apply_and_report(manager: Manager, action: Action, id: &str) -> Result<()> {
     let affected = manager
-        .apply(action, id, &BTreeSet::new(), confirm)
+        .apply_previewed(action, id, &BTreeSet::new(), None, confirm)
         .with_context(|| format!("cannot apply {}", describe(action)))?;
     report(action, id, &affected);
     Ok(())
@@ -84,10 +108,10 @@ pub fn apply_and_report(manager: &Manager, action: Action, id: &str) -> Result<(
 
 fn describe(action: Action) -> &'static str {
     match action {
-        Action::Install => "install",
+        Action::Add => "add",
         Action::Enable => "enable",
         Action::Disable => "disable",
-        Action::Uninstall => "uninstall",
+        Action::Remove => "remove",
     }
 }
 
@@ -115,7 +139,7 @@ mod tests {
     fn reports_do_not_panic_on_empty_sets() {
         use tdnext_manager::Action;
         report(Action::Disable, "files", &[]);
-        report(Action::Uninstall, "files", &[]);
-        report(Action::Install, "files", &["files".to_string()]);
+        report(Action::Remove, "files", &[]);
+        report(Action::Add, "files", &["files".to_string()]);
     }
 }

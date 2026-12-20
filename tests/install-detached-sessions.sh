@@ -110,7 +110,7 @@ desktop_ready() {
 start_desktop() {
   local name="$1" release="$2" before
   before="$(listing)"
-  start "$name" "$release/tdnext-desktop" "$HOME"
+  start "$name" "$release/plugins/desktop/tdnext-desktop" --core "$release/tdnext-core" "$HOME"
   wait_for desktop_ready "$name"
   session="$(comm -13 <(printf '%s\n' "$before") <(listing))"
   record_server
@@ -182,7 +182,7 @@ echo "Before update: detached=$detached; pruned=$pruned; attached=$attached; wat
 remaining="$(printf '%s\n' "$attached" "$watched" "$other" "$standalone" "$unrelated" | sort)"
 test "$(listing)" = "$(printf '%s\n' "$remaining" "$detached" "$pruned" | sort)"
 state="$HOME/.local/share/tdnext"
-"$old/tdnext" enable files >/dev/null
+"$old/tdnext" add desktop files >/dev/null
 cp "$state/plugins.json" "$work/plugins.json"
 env PATH=/usr/bin:/bin:/usr/sbin:/sbin bash "$assets/install.sh" --base-url "file://$assets" --dest "$dest" \
   --bin-dir "$work/bin" | tee "$work/install.log"
@@ -210,7 +210,7 @@ desktop_ready attached
 watcher_ready
 grep -Fxq 'install-verified-dist: cleaned 2 detached tdnext desktop session(s).' "$work/install.log" ||
   { echo "Expected the installer to report two cleanups" >&2; exit 1; }
-grep -Fxq '  tdnext enable settings' "$work/install.log" ||
+grep -Fxq '  tdnext add desktop files settings' "$work/install.log" ||
   { echo "Expected the installer to explain how to enable Settings" >&2; exit 1; }
 
 # Interrupt the activator while the socket is actually off its public path.

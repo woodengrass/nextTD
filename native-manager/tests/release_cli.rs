@@ -81,11 +81,23 @@ fn update_verifies_and_replaces_the_release_at_the_existing_install_paths() -> R
             .arg(&assets)
             .output()?,
     )?;
+    for id in [
+        "desktop", "files", "settings", "icons", "opencode", "monitor", "shell",
+    ] {
+        let dir = package.join("plugins").join(id);
+        fs::create_dir_all(&dir)?;
+        fs::copy(
+            scripts.join("../plugins").join(id).join("plugin.toml"),
+            dir.join("plugin.toml"),
+        )?;
+    }
     for name in [
-        "tdnext-desktop",
-        "tdnext-settings",
         "tdnext-core",
-        "tdnext-files",
+        "plugins/desktop/tdnext-desktop",
+        "plugins/files/tdnext-files",
+        "plugins/settings/tdnext-settings",
+        "plugins/opencode/opencode-provider",
+        "plugins/shell/shell-provider",
     ] {
         executable(&package.join(name), "#!/bin/sh\nexit 0\n")?;
     }

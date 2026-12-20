@@ -29,10 +29,20 @@ return to the shell if the cached result indicates a newer release. Set
 
 ```sh
 tdnext list
-tdnext enable files
-tdnext enable settings
+tdnext add desktop files settings
 tdnext desktop
 ```
+
+`add` installs or updates a plugin and enables it. Pass a release ID, local directory,
+`.tar.gz` archive, or HTTPS URL. To stop a plugin without removing its files, use
+`tdnext disable <id>`; restore it with `tdnext enable <id>`. `tdnext remove <id>`
+deletes its installed files, including for release plugins. Settings offers the same
+four actions. `tdnext update` refreshes added release packages without re-enabling them.
+
+Add or enable required plugins and service providers explicitly. A view needs a
+compatible enabled host. If a dependency is disabled or removed, `tdnext list` and
+Settings show what is missing. The dependent stays enabled and starts again on the
+next desktop launch after its requirements are restored.
 
 `tdnext desktop` opens your enabled views in the current directory. To start
 elsewhere, pass a directory (`tdnext desktop /path/to/directory`). Start it
@@ -54,7 +64,7 @@ The optional Monitor view needs `btop`. If you choose Codicons in Settings,
 select a compatible Nerd Font in your terminal; text icons need no special font.
 
 To use your own [OpenCode CLI](https://opencode.ai) from Files, put `opencode`
-on your `PATH`, run `tdnext enable opencode`, and restart the desktop. Press
+on your `PATH`, run `tdnext add opencode`, and restart the desktop. Press
 `o` on a directory to start OpenCode there, or on a file to explain it or edit
 it with a one-line instruction. Each action opens a new interactive pane.
 `tdnext disable opencode` turns the integration off.

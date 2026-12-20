@@ -8,22 +8,6 @@
 
 use std::path::Path;
 
-const COMPATIBILITY: &[(&str, &str)] = &[
-    ("files", "[F]"),
-    ("monitor", "[M]"),
-    ("shell", ">_"),
-    ("settings", "[S]"),
-];
-
-const CODICONS: &[(&str, &str)] = &[
-    ("files", "\u{ea83}"),
-    ("monitor", "\u{eb31}"),
-    ("shell", "\u{ea85}"),
-    ("settings", "\u{eb52}"),
-];
-
-const FALLBACK: &str = "[]";
-
 /// Appearance selection stored beside plugin state (`appearance.json`).
 pub struct Appearance {
     pub provider_id: Option<String>,
@@ -102,37 +86,22 @@ pub fn read_appearance(root: &Path) -> anyhow::Result<Appearance> {
     })
 }
 
-/// Resolve one icon: provider map hit, else the manifest icon, else `[]`.
-#[must_use]
-pub fn resolve(key: &str, codicons: bool, fallback: Option<&str>) -> String {
-    let table = if codicons { CODICONS } else { COMPATIBILITY };
-    table
-        .iter()
-        .find(|(name, _)| *name == key)
-        .map(|(_, glyph)| (*glyph).to_string())
-        .unwrap_or_else(|| fallback.unwrap_or(FALLBACK).to_string())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{read_appearance, resolve};
+    use super::read_appearance;
     use anyhow::Result;
 
     #[test]
-    fn compatibility_map_serves_plain_text() -> Result<()> {
-        assert_eq!(resolve("files", false, None), "[F]");
-        assert_eq!(resolve("shell", false, None), ">_");
-        assert_eq!(resolve("unknown", false, None), "[]");
-        assert_eq!(resolve("unknown", false, Some("X")), "X");
-        Ok(())
-    }
-
-    #[test]
-    fn codicons_map_serves_nerd_font_glyphs() -> Result<()> {
-        assert_eq!(resolve("files", true, None), "\u{ea83}");
-        assert_eq!(resolve("settings", true, Some("[S]")), "\u{eb52}");
-        assert_eq!(resolve("unknown", true, None), "[]");
-        Ok(())
+    fn codicons_map_serves_nerd_font_glyphs() {
+        let (catalog, _) =
+            tdnext_manager::catalog::discover(&[
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins")
+            ]);
+        let icons = &catalog["icons"].icons;
+        assert_eq!(icons["files"], ["[F]", "\u{ea83}"]);
+        assert_eq!(icons["settings"], ["[S]", "\u{eb52}"]);
+        assert_eq!(icons["shell"], [">_", "\u{ea85}"]);
+        assert_eq!(icons["monitor"], ["[M]", "\u{eb31}"]);
     }
 
     #[test]

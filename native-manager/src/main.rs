@@ -1,4 +1,4 @@
-//! The `tdnext` management CLI: plugin add, list, install, enable, disable, uninstall,
+//! The `tdnext` management CLI: add, list, enable, disable, remove,
 //! desktop, run, version, and update.
 //!
 //! Settings and the CLI share the `tdnext_manager` library; content programs
@@ -11,7 +11,7 @@ mod desktop;
 mod icons;
 mod launch;
 mod local_env;
-mod opencode;
+
 mod ops;
 mod plugin_source;
 mod release;
@@ -26,20 +26,19 @@ use tdnext_manager::{Action, Manager};
 const USAGE: &str = "usage: tdnext <command> [arguments]
 
 commands:
-  plugin add [--yes] <path-or-https-url>
+  add [--yes] <id-or-path-or-https-url>...
   list
-  install <id>
   enable <id>
   disable <id>
-  uninstall <id>
+  remove <id>
   desktop [--debug] [DIR]
   run <id>
   version
   update";
 
-const ADD_HELP: &str = "usage: tdnext plugin add [--yes] <path-or-https-url>
+const ADD_HELP: &str = "usage: tdnext add [--yes] <id-or-path-or-https-url>...
 
-Install and enable a plugin from a directory, .tar.gz archive, or HTTPS URL.
+Install or update and enable plugins by ID, directory, .tar.gz archive, or HTTPS URL.
   --yes   Skip the HTTPS installation confirmation.";
 const DESKTOP_HELP: &str = "usage: tdnext desktop [--debug] [DIR]
 
@@ -57,7 +56,7 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         .map(|(first, rest)| (first.to_str().unwrap_or("<non-UTF-8>"), rest))
         .unwrap_or(("", &[]));
     match (command, rest) {
-        ("plugin", [verb, flag]) if verb == "add" && flag == "--help" => {
+        ("add", [flag]) if flag == "--help" => {
             println!("{ADD_HELP}");
             return Ok(ExitCode::SUCCESS);
         }
@@ -67,45 +66,15 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         }
         _ => (),
     }
-    if matches!(
-        command,
-        "version" | "update" | "shell-provider" | "opencode-provider"
-    ) {
-        tdnext_manager::recover_plugin_add().context("recovering interrupted plugin add")?;
-    }
-    if rest.is_empty() && command == "shell-provider" {
-        let executable = tdnext_manager::current_exe()?;
-        tdnext_sdk::open_with::serve("Shell", |directory| {
-            if !directory.is_dir() {
-                return Err(std::io::Error::other("directory no longer exists"));
-            }
-            tdnext_sdk::open_with::new_pane(directory, &executable, &["shell-here"])
-        })?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if rest.is_empty() && command == "opencode-provider" {
-        opencode::serve()?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if rest.is_empty() && command == "shell-here" {
-        run::run_view(&Manager::load()?, "shell", Some(std::env::current_dir()?))?;
-        return Ok(ExitCode::SUCCESS);
+    if matches!(command, "version" | "update") {
+        tdnext_manager::recover_plugin_add().context("recovering interrupted add")?;
     }
     if command.is_empty() {
         return Ok(usage_error("no command given"));
     }
     if !matches!(
         command,
-        "list"
-            | "plugin"
-            | "install"
-            | "enable"
-            | "disable"
-            | "uninstall"
-            | "desktop"
-            | "run"
-            | "version"
-            | "update"
+        "list" | "add" | "enable" | "disable" | "remove" | "desktop" | "run" | "version" | "update"
     ) {
         return Ok(usage_error(&format!("unknown command '{command}'")));
     }
@@ -113,25 +82,25 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         id.to_str().context("plugin ID must be UTF-8")
     }
     match (command, rest) {
-        ("plugin", [verb]) if verb == "add" => {
-            return Ok(usage_error("missing source for 'plugin add'"));
-        }
-        ("plugin", [verb, flag]) if verb == "add" && flag == "--yes" => {
-            return Ok(usage_error("missing source for 'plugin add'"));
-        }
-        ("plugin", [verb, rest @ ..]) if verb == "add" => {
-            let (source, yes) = match rest {
-                [source] => (source, false),
-                [flag, source] | [source, flag] if flag == "--yes" => (source, true),
-                _ => return Ok(usage_error("unexpected arguments for 'plugin add'")),
-            };
-            if source.as_encoded_bytes().starts_with(b"-") {
-                return Ok(usage_error(&format!(
-                    "unknown flag '{}'",
-                    source.to_string_lossy()
-                )));
+        ("add", args) => {
+            let mut sources = Vec::new();
+            let mut yes = false;
+            for arg in args {
+                if arg == "--yes" && !yes {
+                    yes = true;
+                } else if arg.as_encoded_bytes().starts_with(b"-") {
+                    return Ok(usage_error(&format!(
+                        "unknown flag '{}'",
+                        arg.to_string_lossy()
+                    )));
+                } else {
+                    sources.push(arg);
+                }
             }
-            plugin_source::add(source, yes)?;
+            if sources.is_empty() {
+                return Ok(usage_error("missing source for 'add'"));
+            }
+            plugin_source::add(&sources, yes)?;
         }
         ("version", []) => println!(
             "{}",
@@ -139,33 +108,29 @@ fn dispatch(args: &[std::ffi::OsString], release_tag: Option<&str>) -> Result<Ex
         ),
         ("update", []) => release::update(release_tag)?,
         ("list", []) => {
+            if std::env::var_os("TDNEXT_SYNC_RELEASE").is_some() {
+                tdnext_manager::sync_release()?;
+            }
             ops::list(&Manager::load().context("loading plugin state")?)?;
-        }
-        ("install", [id]) => {
-            ops::apply_and_report(
-                &Manager::load().context("loading plugin state")?,
-                Action::Install,
-                plugin_id(id)?,
-            )?;
         }
         ("enable", [id]) => {
             ops::apply_and_report(
-                &Manager::load().context("loading plugin state")?,
+                Manager::load().context("loading plugin state")?,
                 Action::Enable,
                 plugin_id(id)?,
             )?;
         }
         ("disable", [id]) => {
             ops::apply_and_report(
-                &Manager::load().context("loading plugin state")?,
+                Manager::load().context("loading plugin state")?,
                 Action::Disable,
                 plugin_id(id)?,
             )?;
         }
-        ("uninstall", [id]) => {
+        ("remove", [id]) => {
             ops::apply_and_report(
-                &Manager::load().context("loading plugin state")?,
-                Action::Uninstall,
+                Manager::load().context("loading plugin state")?,
+                Action::Remove,
                 plugin_id(id)?,
             )?;
         }

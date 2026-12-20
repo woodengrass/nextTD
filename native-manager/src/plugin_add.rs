@@ -14,40 +14,233 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 
 use crate::state::lock_with_timeout;
-use crate::{Manager, Manifest, StateStore, catalog, is_executable_file, order_set, state_dir};
+use crate::{Manager, Manifest, StateStore, catalog, is_executable_file, state_dir};
 
-/// Stage a directory or `.tar.gz` release. Downloads can be placed in the
-/// supplied workspace so an interrupted operation can be cleaned up together.
-pub fn add_plugin(
-    source: impl FnOnce(&Path) -> Result<PathBuf>,
-    before_install: impl FnOnce(&Manifest, &[Manifest]) -> Result<()>,
-) -> Result<String> {
-    let root = state_dir::resolve_state_dir()?;
-    let work = Workspace::create(&root)?;
-    let source = source(&work.path)?;
-    let staged = work.path.join("package");
-    fs::create_dir(&staged)?;
-    let archive =
-        stage_local(&source, &staged).with_context(|| format!("staging {}", source.display()))?;
-    let manifest = catalog::read_manifest(&staged.join("plugin.toml"))
-        .with_context(|| format!("reading plugin.toml from {}", source.display()))?;
-    ensure!(
-        !catalog::builtin_manifests()?.contains_key(&manifest.id),
-        "Plugin ID '{}' belongs to a bundled plugin",
-        manifest.id
-    );
-    validate_package(&manifest, &staged, archive)?;
-    let preview = {
-        let mut manager = Manager::at(root.clone())?;
-        let state = manager.state()?;
-        let order = prepare_enable(&mut manager, &staged, &manifest, &state)?;
-        added_dependencies(&manager, &order, &manifest.id, &state)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    before_install(&manifest, &preview)?;
-    install_staged(&root, &work, &staged, &manifest, &preview)?;
-    Ok(manifest.id)
+const RELEASE: &str = "release";
+
+pub fn sync_release() -> Result<()> {
+    sync(&state_dir::resolve_state_dir()?, true)
+}
+
+pub(crate) struct Source {
+    expected: Option<String>,
+    origin: String,
+    path: Option<PathBuf>,
+}
+impl Source {
+    fn release(id: &str, manifest: &Manifest) -> Result<Self> {
+        Ok(Self {
+            expected: Some(id.into()),
+            origin: RELEASE.into(),
+            path: Some(
+                manifest
+                    .directory
+                    .clone()
+                    .context("missing release package")?,
+            ),
+        })
+    }
+}
+
+// Old snapshots contain only sets. A package already on disk belongs to the
+// user, even if a release now offers the same ID.
+pub(crate) fn sync(root: &Path, refresh: bool) -> Result<()> {
+    let lock = lock_catalog(root)?;
+    let state = StateStore::new(root.join("plugins.json")).read()?;
+    if state.installed.is_empty()
+        || (!refresh
+            && state
+                .installed
+                .iter()
+                .all(|id| state.sources.contains_key(id)))
+    {
+        return Ok(());
+    }
+    let (installed, invalid) = catalog::discover(&[&root.join("plugins")]);
+    let (catalog, errors) = catalog::discover(&[&catalog::release_catalog()?]);
+    let mut inputs = vec![];
+    for id in &state.installed {
+        let from_release = state.sources.get(id).is_some_and(|s| s == RELEASE);
+        let migrate = !state.sources.contains_key(id)
+            && !installed.contains_key(id)
+            && !invalid.contains_key(id);
+        if !(migrate || refresh && from_release) {
+            continue;
+        }
+        if let Some(error) = errors.get(id) {
+            bail!("{error}");
+        }
+        if let Some(m) = catalog.get(id) {
+            inputs.push(Source::release(id, m)?);
+        }
+    }
+    drop(lock);
+    if !inputs.is_empty() {
+        install(root, inputs, true, None, &mut |_| false)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve(manager: &Manager, args: &[&std::ffi::OsString]) -> Result<Vec<Source>> {
+    let state = manager.state()?;
+    let (catalog, errors) = catalog::discover(&[&catalog::release_catalog()?]);
+    args.iter()
+        .map(|arg| {
+            let text = arg.to_str().context("Plugin source must be UTF-8")?;
+            if let Some(error) = manager.errors.get(text).or_else(|| errors.get(text)) {
+                bail!("{error}");
+            }
+            if let Some(m) = catalog.get(text)
+                && (!state.installed.contains(text)
+                    || state.sources.get(text).is_some_and(|s| s == RELEASE))
+            {
+                return Source::release(text, m);
+            }
+            let (expected, location) = if let Some(m) = manager.manifests.get(text) {
+                let path = m.directory.as_ref().context("No plugin source")?;
+                let origin = state
+                    .sources
+                    .get(text)
+                    .cloned()
+                    .unwrap_or_else(|| path.display().to_string());
+                (Some(text.to_owned()), origin)
+            } else {
+                (None, text.to_owned())
+            };
+            if crate::source::has_scheme(&location) {
+                return Ok(Source {
+                    expected,
+                    origin: location,
+                    path: None,
+                });
+            }
+            let path = Path::new(&location)
+                .canonicalize()
+                .with_context(|| format!("Plugin not found: {location}"))?;
+            Ok(Source {
+                expected,
+                origin: path.display().to_string(),
+                path: Some(path),
+            })
+        })
+        .collect()
+}
+
+type Confirm<'a> = dyn FnMut(&str) -> Result<()> + 'a;
+
+pub(crate) fn install(
+    root: &Path,
+    inputs: Vec<Source>,
+    sync: bool,
+    mut confirm: Option<&mut Confirm<'_>>,
+    approve: &mut impl FnMut(&str) -> bool,
+) -> Result<Vec<String>> {
+    let work = Workspace::create(root)?;
+    let mut staged = std::collections::BTreeMap::new();
+    for (index, input) in inputs.into_iter().enumerate() {
+        let (source, checksum) = match input.path {
+            Some(path) => (path, None),
+            None => {
+                let (path, checksum) = crate::source::fetch_archive(&input.origin, &work.path)?;
+                (path, Some(checksum))
+            }
+        };
+        let candidate = work.path.join(format!("candidate-{index}"));
+        fs::create_dir(&candidate)?;
+        let archive = stage_local(&source, &candidate)
+            .with_context(|| format!("staging {}", source.display()))?;
+        let path = candidate.join("plugin.toml");
+        let mut manifest = catalog::read_manifest(&path)
+            .with_context(|| format!("reading plugin.toml from {}", source.display()))?;
+        let id = manifest.id.clone();
+        ensure!(
+            input.expected.is_none_or(|name| name == id),
+            "Source no longer provides the requested plugin"
+        );
+        ensure!(
+            !staged.contains_key(&id),
+            "Duplicate plugin id {id} in add request"
+        );
+        validate_package(&manifest, &candidate, archive)?;
+        if let Some(checksum) = checksum {
+            let preview = crate::source::preview(&input.origin, &manifest, &checksum)?;
+            if let Some(confirm) = &mut confirm {
+                confirm(&preview)?;
+            } else {
+                ensure!(approve(&preview), "Installation declined");
+            }
+        }
+        catalog::absolutize_commands(&path, &mut manifest);
+        staged.insert(id, (manifest, candidate, input.origin));
+    }
+    let (_catalog, destinations, lock) = mutation(root, staged.keys().map(String::as_str))?;
+    let mut next = lock.read_state()?;
+    let mut manager = Manager::discover(root.to_owned(), None)?;
+    let mut changes = vec![];
+    let mut messages = vec![];
+    let mut ids = vec![];
+    for ((id, (manifest, candidate, origin)), destination) in staged.into_iter().zip(destinations) {
+        if sync
+            && (!next.installed.contains(&id)
+                || match next.sources.get(&id) {
+                    Some(s) => s != RELEASE,
+                    None => destination.exists(),
+                })
+        {
+            continue;
+        }
+        if !sync {
+            if let Some(error) = manager.errors.get(&id) {
+                bail!("{error}");
+            }
+            next.enabled.insert(id.clone());
+            manager.manifests.insert(id.clone(), manifest);
+        }
+        let previous = next.sources.insert(id.clone(), origin.clone());
+        if !next.installed.insert(id.clone()) && !sync && previous.as_deref() != Some(&origin) {
+            messages.push(format!(
+                "{id}: source changed from {} to {origin}",
+                previous.as_deref().unwrap_or("legacy package")
+            ));
+        }
+        changes.push(Change::new(destination, Some(candidate))?);
+        ids.push(id);
+    }
+    let mut tools = vec![];
+    if !sync {
+        manager.validate_enabled(&ids, &next.enabled)?;
+        tools = manager.check_dependencies(&ids, approve)?;
+        for id in &ids {
+            for program in programs(&manager.manifests[id]) {
+                ensure!(
+                    manager.executable(program).is_some(),
+                    "Plugin '{id}' needs '{program}', which is missing or not executable"
+                );
+            }
+        }
+    }
+    if sync {
+        for id in &next.installed {
+            if !next.sources.contains_key(id)
+                && let Some(directory) = manager
+                    .manifests
+                    .get(id)
+                    .and_then(|m| m.directory.as_ref())
+                    .filter(|path| path.starts_with(root.join("plugins")))
+            {
+                next.sources
+                    .insert(id.clone(), directory.display().to_string());
+            }
+        }
+    }
+    publish(&work, changes, &lock, &next)?;
+    for tool in tools {
+        tool.commit();
+    }
+    for message in messages {
+        warn(message);
+    }
+    Ok(ids)
 }
 
 fn stage_local(source: &Path, target: &Path) -> Result<bool> {
@@ -178,76 +371,62 @@ fn programs(manifest: &Manifest) -> impl Iterator<Item = &str> {
         .map(String::as_str)
 }
 
-fn prepare_enable(
-    manager: &mut Manager,
-    staged: &Path,
-    manifest: &Manifest,
-    state: &crate::State,
-) -> Result<Vec<String>> {
-    let mut candidate = manifest.clone();
-    catalog::absolutize_commands(&staged.join("plugin.toml"), &mut candidate);
-    manager.manifests.insert(manifest.id.clone(), candidate);
-    manager.errors.remove(&manifest.id);
-    manager.enable_order(&manifest.id, state)
-}
-
-fn added_dependencies<'a>(
-    manager: &'a Manager,
-    order: &'a [String],
-    id: &'a str,
-    state: &'a crate::State,
-) -> impl Iterator<Item = &'a Manifest> {
-    order
-        .iter()
-        .filter(move |name| name.as_str() != id && !state.enabled.contains(*name))
-        .map(|name| &manager.manifests[name])
-}
-
-fn install_staged(
+fn mutation<'a>(
     root: &Path,
-    work: &Workspace,
-    staged: &Path,
-    manifest: &Manifest,
-    preview: &[Manifest],
-) -> Result<()> {
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<(File, Vec<PathBuf>, crate::state::StateLock)> {
     let plugins = root.join("plugins");
     let catalog_lock = File::open(root)?;
     lock_with_timeout("Plugin catalog", root, || catalog_lock.try_lock_exclusive())?;
-    let destination = destination_for(&plugins, &manifest.id)?;
+    let destinations = ids
+        .map(|id| {
+            ensure!(catalog::is_id(id), "Invalid plugin ID: {id}");
+            destination_for(&plugins, id)
+        })
+        .collect::<Result<Vec<_>>>()?;
     let store = StateStore::new(root.join("plugins.json"));
     let lock = store.lock_checked(|state| {
-        if destination.exists() {
-            ensure!(
-                !state.starts_with(destination.canonicalize()?),
-                "Cannot replace {}: it contains plugin state {}",
-                destination.display(),
-                state.display()
-            );
+        for destination in &destinations {
+            if destination.exists() {
+                ensure!(
+                    !state.starts_with(destination.canonicalize()?),
+                    "Cannot replace {}: it contains plugin state {}",
+                    destination.display(),
+                    state.display()
+                );
+            }
         }
         Ok(())
     })?;
+    Ok((catalog_lock, destinations, lock))
+}
+
+pub(crate) fn remove(
+    root: &Path,
+    id: &str,
+    preview: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Vec<String>> {
+    let work = Workspace::create(root)?;
+    let (_catalog, mut destinations, lock) = mutation(root, std::iter::once(id))?;
+    let destination = destinations.pop().context("missing removal destination")?;
     let mut next = lock.read_state()?;
-    let mut manager = Manager::discover(root.to_owned(), None)?;
-    let order = prepare_enable(&mut manager, staged, manifest, &next)?;
-    ensure!(
-        added_dependencies(&manager, &order, &manifest.id, &next).eq(preview),
-        "Plugins to enable changed; retry plugin add"
-    );
-    if let Some((name, program)) = manager.missing_dependencies(&order)?.first() {
-        bail!("Plugin '{name}' needs '{program}', which is missing or not executable");
+    ensure!(next.installed.remove(id), "Plugin not found: {id}");
+    next.sources.remove(id);
+    let affected = if next.enabled.remove(id) {
+        vec![id.to_owned()]
+    } else {
+        vec![]
+    };
+    let current = affected.iter().cloned().collect();
+    if preview.is_some_and(|p| p != &current) {
+        return Err(crate::ChangedPreview(current).into());
     }
-    for name in &order {
-        for program in programs(&manager.manifests[name]) {
-            ensure!(
-                manager.executable(program).is_some(),
-                "Plugin '{name}' needs '{program}', which is missing or not executable"
-            );
-        }
+    if destination.exists() {
+        publish(&work, vec![Change::new(destination, None)?], &lock, &next)?;
+    } else {
+        lock.replace(&next)?.sync()?;
     }
-    let additions = order_set(&order);
-    next.installed.extend(additions.iter().cloned());
-    next.enabled.extend(additions);
-    publish(work, &destination, staged, &lock, &next)
+    Ok(affected)
 }
 
 // Older installs could use a folder name different from the manifest ID.
@@ -483,49 +662,104 @@ fn remove_entry(entry: &fs::DirEntry) -> io::Result<()> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Publication {
+struct Change {
     destination: PathBuf,
-    pending_state: PathBuf,
     candidate_inode: u64,
     updating: bool,
+    #[serde(default)]
+    candidate: Option<PathBuf>,
+    #[serde(default)]
+    removing: bool,
+}
+impl Change {
+    fn new(destination: PathBuf, candidate: Option<PathBuf>) -> Result<Self> {
+        let updating = metadata_if_present(&destination)?.is_some();
+        let candidate_inode = match &candidate {
+            Some(path) => path.metadata()?.ino(),
+            None => 0,
+        };
+        Ok(Self {
+            destination,
+            updating,
+            candidate_inode,
+            removing: candidate.is_none(),
+            candidate,
+        })
+    }
+    fn apply(&self, work: &Path) -> io::Result<()> {
+        let candidate = self
+            .candidate
+            .clone()
+            .unwrap_or_else(|| work.join("package"));
+        if self.removing {
+            fs::rename(&self.destination, candidate)
+        } else if self.updating {
+            exchange(&candidate, &self.destination)
+        } else {
+            fs::rename(candidate, &self.destination)
+        }
+    }
+    fn rollback(&self, work: &Path) -> Result<()> {
+        let candidate = self
+            .candidate
+            .clone()
+            .unwrap_or_else(|| work.join("package"));
+        if self.removing {
+            if candidate.exists() {
+                fs::rename(candidate, &self.destination)?;
+            }
+        } else if metadata_if_present(&self.destination)?
+            .is_some_and(|m| m.ino() == self.candidate_inode)
+        {
+            if self.updating {
+                exchange(&candidate, &self.destination)?;
+            } else {
+                fs::rename(&self.destination, candidate)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Publication {
+    pending_state: PathBuf,
+    changes: Vec<Change>,
 }
 
 fn recover(work: &Path) -> Result<()> {
     let journal = work.join(JOURNAL);
-    let publication: Publication = serde_json::from_reader(File::open(&journal)?)?;
-    publication.finish(&work.join("package"))?;
+    // Previous releases journaled one package beside pending_state.
+    let value: serde_json::Value = serde_json::from_reader(File::open(&journal)?)?;
+    let publication: Publication = if value.get("changes").is_some() {
+        serde_json::from_value(value)?
+    } else {
+        Publication {
+            pending_state: serde_json::from_value(value["pending_state"].clone())?,
+            changes: vec![serde_json::from_value(value)?],
+        }
+    };
+    publication.finish(work)?;
     match fs::remove_file(journal) {
         Ok(()) => reap_workspace(work),
         Err(error) => warn(error),
     }
     Ok(())
 }
-
 impl Publication {
-    fn finish(&self, candidate: &Path) -> Result<()> {
+    fn finish(&self, work: &Path) -> Result<()> {
         if metadata_if_present(&self.pending_state)?.is_some() {
-            // A pending snapshot means the state rename hasn't committed.
-            // Inode identity distinguishes a published candidate from the old
-            // directory, even for an update with identical state or version.
-            if metadata_if_present(&self.destination)?
-                .is_some_and(|metadata| metadata.ino() == self.candidate_inode)
-            {
-                if self.updating {
-                    exchange(candidate, &self.destination)?;
-                } else {
-                    fs::rename(&self.destination, candidate)?;
-                }
+            for change in self.changes.iter().rev() {
+                change.rollback(work)?;
             }
             fs::remove_file(&self.pending_state)?;
         }
         Ok(())
     }
 }
-
 fn publish(
     work: &Workspace,
-    destination: &Path,
-    candidate: &Path,
+    changes: Vec<Change>,
     lock: &crate::state::StateLock,
     next: &crate::State,
 ) -> Result<()> {
@@ -536,12 +770,10 @@ fn publish(
         .tempfile_in(&work.path)?;
     let journal = work.path.join(JOURNAL);
     let publication = Publication {
-        destination: destination.to_owned(),
+        changes,
         pending_state: lock
             .path()
             .with_file_name(name.path().file_name().context("state staging name")?),
-        candidate_inode: candidate.metadata()?.ino(),
-        updating: metadata_if_present(destination)?.is_some(),
     };
     let record = tempfile::NamedTempFile::new_in(&work.path)?;
     serde_json::to_writer(record.as_file(), &publication)?;
@@ -549,10 +781,8 @@ fn publish(
     record.persist(&journal)?;
     let result = (|| {
         lock.stage_at(&publication.pending_state, next)?;
-        if publication.updating {
-            exchange(candidate, destination)?;
-        } else {
-            fs::rename(candidate, destination)?;
+        for change in &publication.changes {
+            change.apply(&work.path)?;
         }
         lock.commit_staged(&publication.pending_state)
     })();
@@ -569,7 +799,7 @@ fn publish(
         }
         Err(error) => {
             publication
-                .finish(candidate)
+                .finish(&work.path)
                 .context("recovering plugin publication")?;
             fs::remove_file(journal)?;
             Err(error)

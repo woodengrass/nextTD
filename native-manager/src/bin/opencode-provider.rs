@@ -1,7 +1,7 @@
 use std::io;
 use tdnext_sdk::open_with::{Action, Request, new_pane, serve_actions};
 
-pub fn serve() -> io::Result<()> {
+fn main() -> io::Result<()> {
     serve_actions(
         &[
             (Action::Directory, "OpenCode"),

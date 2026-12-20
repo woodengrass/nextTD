@@ -26,7 +26,7 @@
 #   exits nonzero and leaves `current` untouched (fail closed).
 #
 # The freshly extracted private tree is authoritative: the expected layout
-# (single top-level tdnext/ with exactly the five sibling executables plus
+# (single top-level tdnext/ with the manager, core, plugin packages and
 # the license, all regular files) is checked on the extracted candidate, and
 # an existing release directory is reused only after every file's contents
 # and modes byte-match the candidate. A tampered release is refused, never
@@ -40,8 +40,10 @@ set -euo pipefail
 
 PROG="install-verified-dist"
 EXPECTED_TOP="tdnext"
-EXPECTED_MEMBERS="tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core LICENSE.zellij-0.45.1"
-BINARIES="tdnext tdnext-settings tdnext-desktop tdnext-files tdnext-core"
+BINARIES="tdnext tdnext-core plugins/desktop/tdnext-desktop plugins/files/tdnext-files plugins/settings/tdnext-settings plugins/shell/shell-provider plugins/opencode/opencode-provider"
+DIRECTORIES="plugins plugins/desktop plugins/files plugins/settings plugins/shell plugins/icons plugins/monitor plugins/opencode"
+EXPECTED_MEMBERS="$BINARIES LICENSE.zellij-0.45.1 plugins/desktop/plugin.toml plugins/files/plugin.toml plugins/settings/plugin.toml plugins/shell/plugin.toml plugins/icons/plugin.toml plugins/monitor/plugin.toml plugins/opencode/plugin.toml"
+MEMBER_COUNT=$(wc -w <<<"$EXPECTED_MEMBERS $DIRECTORIES")
 OS="$(uname -s)"
 
 fail() {
@@ -322,6 +324,7 @@ else
 fi
 {
   echo "d $EXPECTED_TOP/"
+  for name in $DIRECTORIES; do echo "d $EXPECTED_TOP/$name/"; done
   for name in $EXPECTED_MEMBERS; do echo "- $EXPECTED_TOP/$name"; done
 } | sort | cmp -s - "$WORK/members.txt" || fail "unexpected archive layout"
 mkdir "$WORK/stage"
@@ -336,8 +339,8 @@ test -d "$CANDIDATE" && ! test -L "$CANDIDATE" \
 
 check_exact_layout() {
   local root="$1" name count
-  count="$(find "$root" -mindepth 1 -maxdepth 1 | wc -l)"
-  test "$count" -eq 6 || { echo "expected exactly 6 members, found $count"; return 1; }
+  count="$(find "$root" -mindepth 1 -exec printf . \; | wc -c)"
+  test "$count" -eq "$MEMBER_COUNT" || { echo "expected exactly $MEMBER_COUNT members, found $count"; return 1; }
   for name in $EXPECTED_MEMBERS; do
     test -f "$root/$name" && ! test -L "$root/$name" \
       || { echo "member $name is missing or not a regular file"; return 1; }
@@ -354,7 +357,7 @@ check_exact_layout() {
 compare_release() {
   local old="$1" new="$2" name om nm
   [[ -d "$old" && ! -L "$old" ]] || { echo "not a real release directory"; return 1; }
-  [[ "$(find "$old" -mindepth 1 -maxdepth 1 -exec printf . \; | wc -c)" -eq 7 ]] \
+  [[ "$(find "$old" -mindepth 1 -exec printf . \; | wc -c)" -eq $((MEMBER_COUNT + 1)) ]] \
     || { echo "existing release has wrong number of members"; return 1; }
   [[ -f "$old/digest.sha256" && ! -L "$old/digest.sha256" ]] \
     || { echo "existing digest.sha256 is not a regular file"; return 1; }
@@ -426,7 +429,7 @@ if ((DRY_RUN == 1)); then
 $PROG: dry-run plan (no changes made)
 archive_sha256=$ACTUAL
 expected_sha256=$EXPECTED
-layout=ok (tdnext/ with 5 executables + license, regular files only)
+layout=ok (tdnext/ with manager, core, plugin packages and license)
 release=$RELEASE ($REUSE)
 current: $OLD -> releases/$ACTUAL
 dry-run: no switch or pruning performed

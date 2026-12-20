@@ -1,0 +1,14 @@
+id = "shell"
+manifest_version = 2
+ipc = { provides = ["tdnext.open-with.v1"], companion = ["./shell-provider"] }
+api_version = 1
+name = "Shell"
+version = "0.1.0"
+description = "Run an interactive shell inside the desktop"
+capabilities = ["desktop.view", "shell.interactive"]
+view_interfaces = ["tdnext.terminal-view.v1"]
+command = "sh"
+icon = ">_"
+icon_key = "shell"
+environment = "interactive-shell"
+shortcuts = "Shell keys   Ctrl+g Zellij lock"

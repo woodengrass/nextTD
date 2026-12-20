@@ -145,6 +145,7 @@ main() {
   else
     ln -s -- "$TARGET" "$LINK"
   fi
+  TDNEXT_SYNC_RELEASE=1 "$TARGET" list >/dev/null
   echo "$PROG: installed: $LINK -> $TARGET"
 
   case ":$PATH:" in
@@ -154,8 +155,7 @@ main() {
   cat <<EOF
 Next steps:
   tdnext list
-  tdnext enable files
-  tdnext enable settings
+  tdnext add desktop files settings
   tdnext desktop .
 The Monitor view needs btop, installed separately.
 To uninstall: rm -- "$LINK" && rm -rf -- "$DEST"

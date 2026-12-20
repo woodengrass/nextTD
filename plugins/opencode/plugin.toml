@@ -1,0 +1,8 @@
+id = "opencode"
+manifest_version = 2
+api_version = 1
+name = "OpenCode"
+version = "0.1.0"
+description = "Start OpenCode from Files to explain or edit a file"
+capabilities = ["desktop.service"]
+ipc = { provides = ["tdnext.open-with.v1", "tdnext.explain-file.v1", "tdnext.edit-file.v1"], companion = ["./opencode-provider"] }

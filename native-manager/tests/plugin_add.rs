@@ -67,7 +67,7 @@ fn archive(source: &Path, path: &Path) -> Result<()> {
 }
 
 fn add(state: &Path, input: &Path) -> Result<Output> {
-    Ok(cli(state).args(["plugin", "add"]).arg(input).output()?)
+    Ok(cli(state).args(["add"]).arg(input).output()?)
 }
 
 fn cli(state: &Path) -> Command {
@@ -101,12 +101,23 @@ command = "./view"
     Ok(())
 }
 
+fn seed_views(state: &Path) -> Result<()> {
+    let dir = state.join("plugins/desktop");
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("plugin.toml"),
+        include_str!("../../plugins/desktop/plugin.toml"),
+    )?;
+    view(&state.join("plugins/files"), "files", "Files", "")
+}
+
 #[test]
 fn add_rejects_tab_collisions_and_control_characters_before_publishing() -> Result<()> {
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
     fs::create_dir(&state)?;
     let state_file = state.join("plugins.json");
+    seed_views(&state)?;
     let snapshot = br#"{"installed":["desktop","files"],"enabled":["desktop","files"]}"#;
     fs::write(&state_file, snapshot)?;
     let candidate = root.path().join("candidate");
@@ -141,6 +152,7 @@ fn existing_opencode_view_retains_its_enabled_state_and_program() -> Result<()> 
         "My OpenCode",
         "",
     )?;
+    seed_views(state)?;
     let snapshot = br#"{"installed":["desktop","opencode"],"enabled":["desktop","opencode"]}"#;
     fs::write(state.join("plugins.json"), snapshot)?;
     let result = cli(state).arg("list").output()?;
@@ -171,6 +183,11 @@ fn legacy_relative_requirement_can_use_the_original_working_directory() -> Resul
     )?;
     let source = root.path().join("source");
     fs::create_dir(&source)?;
+    seed_views(&state)?;
+    fs::write(
+        state.join("plugins.json"),
+        br#"{"installed":["desktop","custom"],"enabled":["desktop"]}"#,
+    )?;
     let dep = source.join("my-dep");
     fs::write(&dep, b"#!/bin/sh\nexit 0\n")?;
     fs::set_permissions(dep, fs::Permissions::from_mode(0o755))?;
@@ -190,20 +207,19 @@ fn add_rejects_an_invalid_monitor_binary_just_like_enable() -> Result<()> {
     let btop = state.join("bin/btop");
     fs::write(&btop, b"#!/bin/sh\nprintf 'htop 1.0\\n'\n")?;
     fs::set_permissions(&btop, fs::Permissions::from_mode(0o755))?;
-    let source = root.path().join("source");
-    view(
-        &source,
-        "custom",
-        "Custom",
-        r#"requires_plugins = ["monitor"]"#,
-    )?;
+    seed_views(&state)?;
+    let snapshot = br#"{"installed":["desktop","monitor"],"enabled":["desktop"]}"#;
+    fs::write(state.join("plugins.json"), snapshot)?;
     let enable = cli(&state).args(["enable", "monitor"]).output()?;
-    let add = add(&state, &source)?;
+    let add = cli(&state).args(["add", "monitor"]).output()?;
     for output in [enable, add] {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(String::from_utf8(output.stderr)?.contains("not a working btop"));
     }
-    assert!(!state.join("plugins.json").exists());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(state.join("plugins.json"))?)?["enabled"],
+        json!(["desktop"])
+    );
     assert!(!state.join("plugins/custom").exists());
     Ok(())
 }
@@ -216,7 +232,7 @@ fn add_times_out_when_the_catalog_is_locked() -> Result<()> {
     let lock = fs::File::open(state.path())?;
     FileExt::lock_shared(&lock)?;
     let mut child = cli(state.path())
-        .args(["plugin", "add"])
+        .args(["add"])
         .arg(source.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -262,12 +278,6 @@ fn interrupted_add_keeps_package_and_enabled_state_in_sync() -> Result<()> {
         let saved = serde_json::to_vec(&snapshot)?;
         fs::write(&state_file, &saved)?;
         package(&source, "local-test", "2", PLATFORM, "./handler")?;
-        let manifest = source.join("plugin.toml");
-        let body = fs::read_to_string(&manifest)?;
-        fs::write(
-            &manifest,
-            body.replace("[ipc]", "requires_plugins = [\"icons\"]\n\n[ipc]"),
-        )?;
         let output = add_with_file_limit(&state, &temp, &source)?;
         assert!(output.status.signal().is_some(), "{output:?}");
 
@@ -296,7 +306,6 @@ fn add_with_file_limit(state: &Path, temp: &Path, input: &Path) -> Result<Output
             "ulimit -f 2; exec \"$@\"",
             "sh",
             env!("CARGO_BIN_EXE_tdnext"),
-            "plugin",
             "add",
         ])
         .arg(input)
@@ -365,7 +374,7 @@ fn success_output_failure_does_not_fail_the_completed_install() -> Result<()> {
     let (reader, writer) = UnixStream::pair()?;
     drop(reader);
     let output = Command::new(env!("CARGO_BIN_EXE_tdnext"))
-        .args(["plugin", "add"])
+        .args(["add"])
         .arg(&source)
         .env("TDNEXT_STATE_DIR", &state)
         .stdout(OwnedFd::from(writer))
@@ -378,7 +387,7 @@ fn success_output_failure_does_not_fail_the_completed_install() -> Result<()> {
 #[test]
 fn yes_without_source_prints_usage() -> Result<()> {
     let output = Command::new(env!("CARGO_BIN_EXE_tdnext"))
-        .args(["plugin", "add", "--yes"])
+        .args(["add", "--yes"])
         .output()?;
     let stderr = String::from_utf8(output.stderr)?;
     assert_eq!(output.status.code(), Some(2), "{stderr}");
@@ -399,7 +408,7 @@ fn directory_install_and_archive_update_preserve_user_settings() -> Result<()> {
     let state_file = state.join("plugins.json");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(&state_file)?)?,
-        json!({"installed": ["local-test"], "enabled": ["local-test"]})
+        json!({"installed": ["local-test"], "enabled": ["local-test"],"sources":{"local-test":source.canonicalize()?}})
     );
     assert_eq!(
         Command::new(installed.join("handler")).output()?.stdout,
@@ -435,7 +444,7 @@ fn directory_install_and_archive_update_preserve_user_settings() -> Result<()> {
     assert_eq!(fs::read(preferences)?, saved_preferences);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(state_file)?)?,
-        json!({"installed": ["local-test"], "enabled": ["local-test"]})
+        json!({"installed": ["local-test"], "enabled": ["local-test"],"sources":{"local-test":release.canonicalize()?}})
     );
     Ok(())
 }
@@ -516,7 +525,11 @@ fn rejected_packages_leave_the_installed_plugin_and_settings_intact() -> Result<
     archive(&source, &release)?;
     let wrong_platform = add(&state, &release)?;
     package(&source, "files", "2", PLATFORM, "./handler")?;
+    let conflict = state.join("plugins/another");
+    package(&conflict, "local-test", "3", PLATFORM, "./handler")?;
+    package(&source, "local-test", "2", PLATFORM, "./handler")?;
     let clash = add(&state, &source)?;
+    fs::remove_dir_all(conflict)?;
     package(&source, "local-test", "2", PLATFORM, "./absent")?;
     let missing = add(&state, &source)?;
     package(&source, "local-test", "2", PLATFORM, "./handler")?;
@@ -537,7 +550,7 @@ fn rejected_packages_leave_the_installed_plugin_and_settings_intact() -> Result<
     for (result, diagnostic) in [
         (escape, "inside the plugin directory"),
         (wrong_platform, "does not match"),
-        (clash, "bundled plugin"),
+        (clash, "Multiple installed directories"),
         (missing, "not executable"),
         (cannot_execute, "not executable"),
         (dependency, "missing-plugin"),
@@ -564,7 +577,7 @@ fn rejects_non_https_urls_before_downloading() -> Result<()> {
         "file:///tmp/plugin.tar.gz",
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_tdnext"))
-            .args(["plugin", "add", url])
+            .args(["add", url])
             .env("PATH", root.path())
             .env("TDNEXT_STATE_DIR", root.path().join("state"))
             .output()?;
@@ -578,7 +591,7 @@ fn rejects_non_https_urls_before_downloading() -> Result<()> {
 
 fn add_url(root: &Path, checksum_status: &str, answer: &str, yes: bool) -> Result<Output> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tdnext"));
-    command.args(["plugin", "add"]);
+    command.args(["add"]);
     if yes {
         command.arg("--yes");
     }
@@ -599,16 +612,14 @@ fn add_url(root: &Path, checksum_status: &str, answer: &str, yes: bool) -> Resul
     Ok(child.wait_with_output()?)
 }
 
-fn download_fixture(root: &Path, dependency: Option<&str>) -> Result<()> {
+fn download_fixture(root: &Path, manifest: Option<&str>) -> Result<()> {
     let source = root.join("source");
     package(&source, "web-plugin", "1", PLATFORM, "./handler")?;
-    if let Some(dependency) = dependency {
-        let manifest = source.join("plugin.toml");
-        let body = fs::read_to_string(&manifest)?.replace(
-            "[ipc]",
-            &format!("requires_plugins = [\"{dependency}\"]\n\n[ipc]"),
-        );
-        fs::write(manifest, body)?;
+    if let Some(body) = manifest {
+        fs::write(
+            source.join("plugin.toml"),
+            format!("platform = \"{PLATFORM}\"\n{body}"),
+        )?;
     }
     let release = root.join("plugin.tar.gz");
     archive(&source, &release)?;
@@ -663,11 +674,7 @@ fn sigint_at_url_confirmation_leaves_no_download_or_staging() -> Result<()> {
     let state = root.path().join("state");
     fs::create_dir(&temp)?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_tdnext"))
-        .args([
-            "plugin",
-            "add",
-            "https://example.invalid/plugin.tar.gz?download=1",
-        ])
+        .args(["add", "https://example.invalid/plugin.tar.gz?download=1"])
         .env("PATH", root.path())
         .env("FIXTURE", root.path())
         .env("CHECKSUM_STATUS", "200")
@@ -752,43 +759,33 @@ fn missing_checksum_is_reported_and_installation_needs_consent_or_yes() -> Resul
 }
 
 #[test]
-fn confirmation_lists_newly_enabled_dependencies_and_their_programs() -> Result<()> {
+fn url_add_cannot_enable_missing_dependencies() -> Result<()> {
     let root = tempfile::tempdir()?;
-    download_fixture(root.path(), Some("opencode"))?;
-    let accepted = add_url(root.path(), "200", "y\n", false)?;
-    assert!(accepted.status.success(), "{accepted:?}");
-    let stdout = String::from_utf8(accepted.stdout)?;
-    let (preview, _) = stdout
-        .split_once("[y/N]")
-        .ok_or_else(|| anyhow::anyhow!("missing confirmation: {stdout}"))?;
-    assert!(preview.contains("opencode (\"OpenCode\")"), "{stdout}");
-    assert!(
-        preview.contains("Companion: \"tdnext\" \"opencode-provider\""),
-        "{stdout}"
-    );
-    assert_eq!(stdout.matches("[y/N]").count(), 1, "{stdout}");
-    let listed = cli(&root.path().join("state")).arg("list").output()?;
-    let listing = String::from_utf8(listed.stdout)?;
-    assert!(
-        listing
-            .lines()
-            .any(|line| line.contains("opencode") && line.contains("enabled"))
-    );
-    let repeated = add_url(root.path(), "200", "", true)?;
-    assert!(repeated.status.success(), "{repeated:?}");
-    assert!(!String::from_utf8(repeated.stdout)?.contains("opencode-provider"));
+    let body = include_str!("../../plugins/opencode/plugin.toml")
+        .replace(
+            "id = \"opencode\"",
+            "id = \"consumer\"\nrequires_plugins = [\"opencode\"]",
+        )
+        .replace("./opencode-provider", "./handler");
+    download_fixture(root.path(), Some(&body))?;
+    let result = add_url(root.path(), "200", "y\n", false)?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("missing dependency: opencode"));
+    assert!(!root.path().join("state/plugins.json").exists());
     Ok(())
 }
 
 #[test]
 fn confirmation_previews_the_users_interactive_shell() -> Result<()> {
     let root = tempfile::tempdir()?;
-    download_fixture(root.path(), Some("shell"))?;
+    let body =
+        include_str!("../../plugins/shell/plugin.toml").replace("./shell-provider", "./handler");
+    download_fixture(root.path(), Some(&body))?;
     let declined = add_url(root.path(), "200", "n\n", false)?;
     assert_eq!(declined.status.code(), Some(1), "{declined:?}");
     let stdout = String::from_utf8(declined.stdout)?;
     assert!(
-        stdout.contains("Also enabling: shell (\"Shell\")\nView: \"/bin/bash\" \"-i\"\n"),
+        stdout.contains("Plugin: shell (\"Shell\")\nView: \"/bin/bash\" \"-i\"\n"),
         "{stdout}"
     );
     Ok(())

@@ -4,7 +4,7 @@
 
 ## 1. 建立獨立專案
 
-準備可執行的 `tdnext`（須有 `plugin add`，以及隨桌面提供的 patched Zellij）與 Rust 1.95。在任意工作目錄建立一個專案，不必 clone 桌面程式碼：
+準備可執行的 `tdnext`（須有 `add`，以及隨桌面提供的 patched Zellij）與 Rust 1.95。在任意工作目錄建立一個專案，不必 clone 桌面程式碼：
 
 ```sh
 cargo new show-directory
@@ -63,15 +63,19 @@ provides = ["tdnext.open-with.v1"]
 ```sh
 cargo build --release
 cp target/release/show-directory package/
-tdnext plugin add package
+tdnext add package
 tdnext list
-tdnext enable files
+tdnext add desktop files settings
 tdnext desktop .
 ```
 
 `list` 應顯示 `show-directory` 為 `enabled`。從既有 Zellij 工作階段以外啟動桌面。用方向鍵選取 `package` 目錄並按 `o`，應能選到 **Show directory**；按 Enter 會在浮動窗格顯示剛選取的路徑。若桌面已在執行，先用 `Ctrl+q` 結束，再重新開啟，讓桌面重讀插件清單。Shell 也啟用時，兩個目錄 handler 會並列。
 
-`plugin add` 先暫存並檢查整個套件，再安裝及啟用；相同 ID 再加一次會換成新的套件內容並保留桌面設定。套件目錄會被整體替換：插件自己的持久資料應放在套件目錄以外，例如使用獨立的 XDG 資料目錄。目錄或封存檔只能包含一般檔案與目錄；封存檔的 `plugin.toml` 必須在根目錄。套件內的執行檔以 `./程式` 或 `bin/程式` 表示，必須有執行權限；路徑不可是絕對路徑，也不可含 `..`。不含 `/` 的名稱由桌面在 state 的 `bin/`、桌面執行檔旁及 `PATH` 查找。缺少的外部程式請先自行安裝。
+同一 ID 同時出現在兩個插件目錄會報錯。`tdnext add` 可一次指定多個來源，例如 `tdnext add desktop files`，也可用新的版本網址替換同 ID 的插件；變更來源會提示並重新啟用。`tdnext update` 只自動更新從發行目錄加入的插件，保留啟用狀態。
+
+用 `tdnext disable show-directory` 暫停、`tdnext enable show-directory` 恢復，或 `tdnext remove show-directory` 刪除已安裝的套件。`enable` 不會安裝插件。`requires_plugins = ["files"]` 要求指定 ID；`[ipc]` 下的 `requires = ["tdnext.open-with.v1"]` 要求至少一個已啟用的提供者。兩者皆不自動啟用。依賴停用或移除時，依賴者保持啟用但桌面會略過它，直到依賴恢復。Settings、`tdnext list` 和啟動訊息會列出缺少的項目。
+
+`add` 先暫存並檢查整個套件，再安裝及啟用；相同 ID 再加一次會換成新的套件內容並保留桌面設定。套件目錄會被整體替換：插件自己的持久資料應放在套件目錄以外，例如使用獨立的 XDG 資料目錄。目錄或封存檔只能包含一般檔案與目錄；封存檔的 `plugin.toml` 必須在根目錄。套件內的執行檔以 `./程式` 或 `bin/程式` 表示，必須有執行權限；路徑不可是絕對路徑，也不可含 `..`。不含 `/` 的名稱由桌面在 state 的 `bin/`、桌面執行檔旁及 `PATH` 查找。缺少的外部程式請先自行安裝。
 
 ### 發行封存檔與 HTTPS 網址
 
@@ -79,14 +83,14 @@ tdnext desktop .
 
 ```sh
 COPYFILE_DISABLE=1 tar -czf show-directory-linux-x86_64.tar.gz -C package .
-tdnext plugin add ./show-directory-linux-x86_64.tar.gz
+tdnext add ./show-directory-linux-x86_64.tar.gz
 ```
 
 也可以從 HTTPS 下載同一種封存檔（需要 `curl`）。例如：
 
 ```sh
-tdnext plugin add https://example.org/releases/show-directory-linux-x86_64.tar.gz
-tdnext plugin add --yes https://example.org/releases/show-directory-linux-x86_64.tar.gz
+tdnext add https://example.org/releases/show-directory-linux-x86_64.tar.gz
+tdnext add --yes https://example.org/releases/show-directory-linux-x86_64.tar.gz
 ```
 
 發布者可以把 `sha256sum show-directory-linux-x86_64.tar.gz`（macOS 用 `shasum -a 256`）的單行輸出存為同名的 `.tar.gz.sha256` 並一起發布。有摘要時會下載並比對，不符就拒絕；沒有時會印出提示並繼續。CLI 會列出來源網址、插件 ID、名稱與 manifest 中的 view／companion 命令，輸入 `y` 才安裝；`--yes` 仍列出資訊，但略過提示。請自行判斷下載來源是否可信。
@@ -97,10 +101,10 @@ tdnext plugin add --yes https://example.org/releases/show-directory-linux-x86_64
 | --- | --- |
 | `id`、`name`、`description`、`version` | 都是必填字串；ID 格式為 `[a-z][a-z0-9_-]*`，不可和內建插件重名。`name` 是插件名稱，選單標籤由服務註冊時另外指定。 |
 | `manifest_version`、`api_version` | 有 `[ipc]` 用 `2`，無 `[ipc]` 用 `1`；目前 `api_version = 1`。 |
-| `capabilities` | 必須有且只有一個角色：`desktop.service`（背景服務）、`desktop.view`（窗格）、`desktop.host`（桌面外框）、`icons.provider`（圖示提供者）。目前桌面仍使用內附的 host 執行檔啟動。 |
-| `command`、`args`、`placement`、`icon`、`icon_key` | View 用 `command` 指定執行檔、`args` 傳參數，`placement` 可用 `sidebar`（預設）或 `header`；`icon` 為 1–4 個簡單的終端機字形，`icon_key` 為圖示查詢鍵。 |
+| `capabilities` | 必須有且只有一個角色：`desktop.service`（背景服務）、`desktop.view`（窗格）、`desktop.host`（桌面外框）、`icons.provider`（圖示提供者）。host 必須指定 `command`，桌面會執行已啟用的相容 host，傳入 `args` 後再附加 `--core PATH --config PATH -- DIR`。 |
+| `command`、`args`、`placement`、`icon`、`icon_key` | View 可用 `shortcuts` 指定頁尾提示、`environment` 選擇 `inherit`（預設）、`interactive-shell` 或 `isolated-xdg`。用 `command` 指定執行檔、`args` 傳參數，`placement` 可用 `sidebar`（預設）或 `header`；`icon` 為 1–4 個簡單的終端機字形，`icon_key` 為圖示查詢鍵。 |
 | `view_interfaces`、`host_interfaces` | View 宣告需要的介面，如 `tdnext.terminal-view.v1`；host 宣告提供的介面，啟用時要相容。 |
-| `requires_plugins`、`requires_executables` | 依賴的插件 ID 與執行檔清單。安裝及啟用會解析插件依賴，找不到的執行檔須事先準備。 |
+| `requires_plugins`、`requires_executables` | 依賴的插件 ID 與執行檔清單。`add` 和 `enable` 要求依賴已啟用；缺少的執行檔須事先準備。 |
 | `platform` | 發行封存檔的目標平台；本機目錄選填。 |
 
 `[ipc]` 可用於 view 與 service：

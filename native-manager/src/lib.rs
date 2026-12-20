@@ -1,5 +1,5 @@
 //! Native plugin lifecycle manager: discovery, graph, compatibility,
-//! install/enable/disable/uninstall, preservation, and diagnostics.
+//! add/enable/disable/remove, preservation, and diagnostics.
 //!
 //! Settings and the CLI share this contract. The installer track owns
 //! `installer.rs`; the manager only calls its three functions to describe,
@@ -11,6 +11,7 @@ mod executable_path;
 pub mod graph;
 pub mod installer;
 mod plugin_add;
+pub mod source;
 pub mod state;
 mod state_dir;
 #[path = "../../native-common/view_names.rs"]
@@ -18,7 +19,7 @@ mod view_names;
 
 pub use catalog::Manifest;
 pub use executable_path::current_exe;
-pub use plugin_add::{add_plugin, recover_plugin_add};
+pub use plugin_add::{recover_plugin_add, sync_release};
 pub use state::State;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,13 +33,13 @@ use state::StateStore;
 /// when the transition fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    Install,
+    Add,
     Enable,
     Disable,
-    Uninstall,
+    Remove,
 }
 
-/// A confirmation no longer describes the cascade under the mutation lock.
+/// A confirmation no longer describes the target under the mutation lock.
 #[derive(Debug)]
 pub struct ChangedPreview(pub BTreeSet<String>);
 impl std::fmt::Display for ChangedPreview {
@@ -61,10 +62,12 @@ pub struct Manager {
 
 impl Manager {
     /// Load from the resolved state directory: `TDNEXT_STATE_DIR`, the
-    /// checkout `state/` directory, or the XDG data location. Resolution
-    /// never creates, migrates, or overwrites anything.
+    /// checkout `state/` directory, or the XDG data location. Materialize
+    /// legacy release packages before exposing them to callers.
     pub fn load() -> Result<Self> {
-        Self::at(state_dir::resolve_state_dir()?)
+        let root = state_dir::resolve_state_dir()?;
+        plugin_add::sync(&root, false)?;
+        Self::at(root)
     }
 
     /// Load with an explicit state-directory root.
@@ -79,34 +82,22 @@ impl Manager {
     }
 
     fn discover(root: PathBuf, catalog_lock: Option<std::fs::File>) -> Result<Self> {
-        let mut manifests = catalog::builtin_manifests()?;
-        let mut errors = BTreeMap::new();
-        let plugins_dir = root.join("plugins");
-        let (custom, mut custom_errors) = catalog::discover(&[plugins_dir.as_path()]);
-        if custom.contains_key(catalog::OPENCODE_ID)
-            || custom_errors.contains_key(catalog::OPENCODE_ID)
-        {
-            // Inherit the persisted ID only when it still means the user's plugin.
-            manifests.remove(catalog::OPENCODE_ID);
-        }
-        for (id, manifest) in custom {
-            match manifests.entry(id.clone()) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(manifest);
-                }
-                std::collections::btree_map::Entry::Occupied(_) => {
-                    custom_errors.insert(
-                        id.clone(),
-                        format!(
-                            "Duplicate plugin id {id}: shadows the builtin; remove the conflict"
-                        ),
-                    );
-                }
+        let (mut manifests, mut errors) = catalog::discover(&[&root.join("plugins")]);
+        let state = StateStore::new(root.join("plugins.json"));
+        let snapshot = state.read()?;
+        let (available, invalid) = catalog::discover(&[&catalog::release_catalog()?]);
+        for (id, manifest) in available {
+            if !errors.contains_key(&id) && !snapshot.sources.contains_key(&id) {
+                manifests.entry(id).or_insert(manifest);
             }
         }
-        errors.append(&mut custom_errors);
+        for (id, error) in invalid {
+            if !manifests.contains_key(&id) {
+                errors.insert(id, error);
+            }
+        }
         Ok(Self {
-            store: StateStore::new(root.join("plugins.json")),
+            store: state,
             bin: root.join("bin"),
             root,
             manifests,
@@ -147,86 +138,79 @@ impl Manager {
         find_on_path(name)
     }
 
-    /// Preview the enabled set a disable/uninstall of `id` would disturb,
-    /// without changing anything.
     pub fn affected(&self, id: &str) -> Result<BTreeSet<String>> {
-        let state = self.store.read()?;
-        if !self.manifests.contains_key(id) && !state.installed.contains(id) {
-            bail!("Plugin not found: {id}");
-        }
-        Ok(graph::dependants(&self.manifests, id, &state.enabled))
+        let state = self.state()?;
+        Ok(state
+            .enabled
+            .into_iter()
+            .filter(|name| name == id)
+            .collect())
     }
 
-    /// Apply one lifecycle transition. Takes the exclusive state lock first,
-    /// so a second simultaneous operation fails fast with a busy error
-    /// instead of interleaving. `protected` names plugins that must
-    /// stay enabled; touching one fails the transition. `approve` is called
-    /// with the installer consent text for each missing external executable;
-    /// declining leaves state unchanged. Returns the affected ids in a
-    /// deterministic order.
-    pub fn apply(
-        &self,
-        action: Action,
-        id: &str,
-        protected: &BTreeSet<String>,
-        approve: impl FnMut(&str) -> bool,
-    ) -> Result<Vec<String>> {
-        self.apply_previewed(action, id, protected, None, approve)
-    }
-
-    /// Refuse a changed preview before mutating the locked snapshot.
     pub fn apply_previewed(
-        &self,
+        self,
         action: Action,
         id: &str,
         protected: &BTreeSet<String>,
         preview: Option<&BTreeSet<String>>,
+        approve: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<String>> {
+        if protected.contains(id) && matches!(action, Action::Add | Action::Remove) {
+            bail!("Refusing to disturb protected plugins: {id}");
+        }
+        if matches!(action, Action::Enable | Action::Disable) {
+            return self.toggle(action == Action::Enable, id, protected);
+        }
+        if action == Action::Remove {
+            let root = self.root.clone();
+            drop(self);
+            return plugin_add::remove(&root, id, preview);
+        }
+        let mut approve = approve;
+        let source = std::ffi::OsString::from(id);
+        let root = self.root.clone();
+        let inputs = plugin_add::resolve(&self, &[&source])?;
+        drop(self);
+        plugin_add::install(&root, inputs, false, None, &mut approve)
+    }
+
+    pub fn add(
+        self,
+        sources: &[&std::ffi::OsString],
+        mut confirm: impl FnMut(&str) -> Result<()>,
         mut approve: impl FnMut(&str) -> bool,
     ) -> Result<Vec<String>> {
+        let inputs = plugin_add::resolve(&self, sources)?;
+        let root = self.root.clone();
+        drop(self);
+        plugin_add::install(&root, inputs, false, Some(&mut confirm), &mut approve)
+    }
+
+    fn toggle(&self, enable: bool, id: &str, protected: &BTreeSet<String>) -> Result<Vec<String>> {
         let guard = self.store.lock()?;
-        let state = guard.read_state()?;
-        match action {
-            Action::Install | Action::Enable => {
-                let order = if action == Action::Enable {
-                    self.enable_order(id, &state)?
-                } else {
-                    graph::dependency_order(&self.manifests, id, &self.errors)?
-                };
-                let additions = order_set(&order);
-                let installed = state.installed.union(&additions).cloned().collect();
-                let enabled = if action == Action::Enable {
-                    state.enabled.union(&additions).cloned().collect()
-                } else {
-                    state.enabled
-                };
-                let next = State::new(installed, enabled)?;
-                let tools = self.check_dependencies(&order, &mut approve)?;
-                let committed = guard.replace(&next)?;
-                for tool in tools {
-                    tool.commit();
-                }
-                committed.sync()?;
-                Ok(order)
+        let mut state = guard.read_state()?;
+        if !state.installed.contains(id) {
+            bail!("Plugin '{id}' has not been added. Run: tdnext add {id}");
+        }
+        if enable {
+            state.enabled.insert(id.into());
+            let order = [id.to_owned()];
+            self.validate_enabled(&order, &state.enabled)?;
+            if let Some((name, program)) = self.missing_dependencies(&order)?.first() {
+                bail!(
+                    "Plugin '{name}' needs '{program}', which is missing or not executable. Run: tdnext add {id}"
+                );
             }
-            Action::Disable | Action::Uninstall => {
-                if !self.manifests.contains_key(id) && !state.installed.contains(id) {
-                    bail!("Plugin not found: {id}");
-                }
-                let affected = graph::dependants(&self.manifests, id, &state.enabled);
-                if preview.is_some_and(|expected| expected != &affected) {
-                    return Err(ChangedPreview(affected).into());
-                }
-                self.guard_protected(&affected, protected)?;
-                let mut installed = state.installed;
-                if action == Action::Uninstall {
-                    installed.remove(id);
-                }
-                let enabled: BTreeSet<String> =
-                    state.enabled.difference(&affected).cloned().collect();
-                guard.replace(&State::new(installed, enabled)?)?.sync()?;
-                Ok(affected.into_iter().collect())
+        } else {
+            if protected.contains(id) {
+                bail!("Refusing to disturb protected plugins: {id}");
+            }
+            if !state.enabled.remove(id) {
+                return Ok(vec![]);
             }
         }
+        guard.replace(&state)?.sync()?;
+        Ok(vec![id.into()])
     }
 
     /// Install missing external executables (with approval) and verify every
@@ -279,131 +263,34 @@ impl Manager {
         Ok(missing)
     }
 
-    /// Dependency order for enabling `id`, selecting the single compatible
-    /// host: the already-enabled one, the requested one, or the unique
-    /// candidate compatible with every view.
-    fn enable_order(&self, plugin_id: &str, state: &State) -> Result<Vec<String>> {
-        let mut order = graph::dependency_order(&self.manifests, plugin_id, &self.errors)?;
-        let mut hosts: BTreeMap<&str, &Manifest> = BTreeMap::new();
-        for name in state.enabled.iter().chain(order.iter()) {
-            if let Some(manifest) = self.manifests.get(name)
-                && manifest.role() == catalog::ROLE_HOST
-            {
-                hosts.insert(manifest.id.as_str(), manifest);
-            }
-        }
-        if hosts.len() > 1 {
-            bail!("Exactly one desktop host may be enabled; disable the current host first");
-        }
-        let mut views: Vec<&Manifest> = state
-            .enabled
-            .iter()
-            .chain(order.iter())
-            .filter_map(|name| self.manifests.get(name))
-            .filter(|manifest| manifest.role() == catalog::ROLE_VIEW)
-            .collect();
-        if !views.is_empty() && hosts.is_empty() {
-            let candidates: Vec<&Manifest> = self
-                .manifests
-                .values()
-                .filter(|manifest| {
-                    manifest.role() == catalog::ROLE_HOST
-                        && views.iter().all(|view| {
-                            view.view_interfaces
-                                .iter()
-                                .all(|interface| manifest.host_interfaces.contains(interface))
-                        })
-                })
-                .collect();
-            if candidates.len() != 1 {
-                let names = candidates
-                    .iter()
-                    .map(|manifest| manifest.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let names = if names.is_empty() {
-                    "none".to_string()
-                } else {
-                    names
-                };
-                bail!("Select a compatible host explicitly; candidates: {names}");
-            }
-            let host_order =
-                graph::dependency_order(&self.manifests, &candidates[0].id, &self.errors)?;
-            let mut merged = host_order.clone();
-            for name in &order {
-                if !merged.contains(name) {
-                    merged.push(name.clone());
-                }
-            }
-            order = merged;
-            for name in &host_order {
-                if let Some(manifest) = self.manifests.get(name) {
-                    if manifest.role() == catalog::ROLE_HOST {
-                        hosts.insert(manifest.id.as_str(), manifest);
-                    } else if manifest.role() == catalog::ROLE_VIEW {
-                        views.push(manifest);
-                    }
-                }
-            }
-            if hosts.len() != 1 {
-                bail!(
-                    "Selected host dependencies require multiple hosts; fix the plugin dependencies"
-                );
-            }
-        }
-        if let Some(host) = hosts.values().next() {
-            let incompatible: Vec<&str> = views
-                .iter()
-                .filter(|view| {
-                    view.view_interfaces
-                        .iter()
-                        .any(|interface| !host.host_interfaces.contains(interface))
-                })
-                .map(|view| view.id.as_str())
-                .collect();
-            if !incompatible.is_empty() {
-                bail!(
-                    "Host {} is incompatible with views: {}",
-                    host.id,
-                    incompatible.join(", ")
-                );
+    fn validate_enabled(&self, ids: &[String], enabled: &BTreeSet<String>) -> Result<()> {
+        for id in ids {
+            if let Some(error) = self.errors.get(id) {
+                bail!("{error}");
             }
         }
         let mut names = view_names::ViewNames::default();
-        let mut checked = BTreeSet::new();
-        for view in views {
-            if checked.insert(&view.id) {
-                names.check(&view.id, &view.name, view.placement == "header")?;
+        let mut hosts = 0;
+        for m in self.manifests.values().filter(|m| enabled.contains(&m.id)) {
+            match m.role() {
+                catalog::ROLE_HOST => hosts += 1,
+                catalog::ROLE_VIEW => names.check(&m.id, &m.name, m.placement == "header")?,
+                _ => (),
             }
         }
-        Ok(order)
-    }
-
-    /// Refuse transitions that would disturb caller-protected plugins.
-    fn guard_protected(
-        &self,
-        affected: &BTreeSet<String>,
-        protected: &BTreeSet<String>,
-    ) -> Result<()> {
-        let blocked: Vec<&str> = affected
-            .intersection(protected)
-            .map(String::as_str)
-            .collect();
-        if blocked.is_empty() {
-            Ok(())
-        } else {
-            bail!(
-                "Refusing to disturb protected plugins: {}",
-                blocked.join(", ")
-            )
+        if hosts > 1 {
+            bail!("Exactly one desktop host may be enabled; disable the current host first");
         }
+        let (_, missing) = graph::readiness(&self.manifests, enabled);
+        let blocked = ids
+            .iter()
+            .filter_map(|id| missing.get(id).map(|why| format!("{id}: {why}")))
+            .collect::<Vec<_>>();
+        if !blocked.is_empty() {
+            bail!("{}", blocked.join("; "));
+        }
+        Ok(())
     }
-}
-
-/// Union helper preserving the dependency order for the returned listing.
-fn order_set(order: &[String]) -> BTreeSet<String> {
-    order.iter().cloned().collect()
 }
 
 #[cfg(unix)]
@@ -428,7 +315,7 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 #[allow(clippy::too_many_lines)]
 mod tests {
-    use super::{Action, Manager};
+    use super::Manager;
     use crate::catalog::{Manifest, Role};
     use anyhow::{Context, Result};
     use std::collections::{BTreeMap, BTreeSet};
@@ -470,20 +357,19 @@ mod tests {
         Ok(())
     }
 
-    fn decline(_: &str) -> bool {
-        false
-    }
-
     #[test]
-    fn builtins_match_real_manifests_on_native_interface() -> Result<()> {
+    fn release_manifests_use_native_interfaces() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let manager = Manager::at(dir.path().to_path_buf())?;
         assert!(manager.errors.is_empty(), "{:?}", manager.errors);
         for id in ["desktop", "files", "shell", "settings", "monitor", "icons"] {
-            assert!(manager.manifests.contains_key(id), "missing builtin {id}");
+            assert!(
+                manager.manifests.contains_key(id),
+                "missing release package {id}"
+            );
         }
         assert_eq!(manager.manifests["desktop"].role(), "desktop.host");
-        assert!(manager.manifests["desktop"].command.is_none());
+        assert!(manager.manifests["desktop"].command.is_some());
         for id in ["files", "shell", "settings", "monitor"] {
             let manifest = &manager.manifests[id];
             assert_eq!(manifest.role(), "desktop.view");
@@ -506,41 +392,47 @@ mod tests {
     }
 
     #[test]
-    fn install_resolves_dependencies_without_enabling() -> Result<()> {
-        let (_dir, manager) = programmatic(&[
-            ("base", Role::View, &[], &[]),
-            ("app", Role::View, &["base"], &[]),
-        ])?;
-        let order = manager.apply(Action::Install, "app", &set(&[]), decline)?;
-        assert_eq!(order, vec!["base".to_string(), "app".to_string()]);
-        let state = manager.state()?;
-        assert_eq!(state.installed, set(&["base", "app"]));
-        assert!(state.enabled.is_empty());
+    fn enabling_reports_all_missing_requirements() -> Result<()> {
+        let (_dir, mut manager) = programmatic(&[("app", Role::Service, &["base", "other"], &[])])?;
+        manager.manifests.get_mut("app").context("app")?.ipc = Some(crate::catalog::Ipc {
+            requires: vec!["test.key".into()],
+            ..Default::default()
+        });
+        write_state(&manager, &["app"], &[])?;
+        let err = manager
+            .toggle(true, "app", &set(&[]))
+            .err()
+            .context("unexpectedly enabled app")?;
+        assert!(err.to_string().contains("base, other, service test.key"));
+        assert!(manager.state()?.enabled.is_empty());
         Ok(())
     }
 
     #[test]
-    fn enable_installs_host_and_view_together() -> Result<()> {
-        let (_dir, manager) = programmatic(&[
-            ("desktop", Role::Host, &[], &[]),
-            ("app", Role::View, &["desktop"], &[]),
-        ])?;
-        let order = manager.apply(Action::Enable, "app", &set(&[]), decline)?;
-        assert_eq!(order, vec!["desktop".to_string(), "app".to_string()]);
-        let state = manager.state()?;
-        assert_eq!(state.installed, set(&["desktop", "app"]));
-        assert_eq!(state.enabled, set(&["desktop", "app"]));
+    fn enable_requires_an_added_plugin() -> Result<()> {
+        let (_dir, manager) = programmatic(&[("app", Role::Service, &[], &[])])?;
+        let err = manager
+            .toggle(true, "app", &set(&[]))
+            .err()
+            .context("unexpectedly installed app")?;
+        assert!(err.to_string().contains("tdnext add app"));
+        assert!(!manager.store.path.exists());
         Ok(())
     }
 
     #[test]
-    fn enable_selects_the_unique_compatible_host() -> Result<()> {
+    fn enable_does_not_select_a_host_implicitly() -> Result<()> {
         let (_dir, manager) = programmatic(&[
             ("desktop", Role::Host, &[], &[]),
             ("app", Role::View, &[], &[]),
         ])?;
-        manager.apply(Action::Enable, "app", &set(&[]), decline)?;
-        assert_eq!(manager.state()?.enabled, set(&["desktop", "app"]));
+        write_state(&manager, &["desktop", "app"], &[])?;
+        let err = manager
+            .toggle(true, "app", &set(&[]))
+            .err()
+            .context("unexpectedly enabled host")?;
+        assert!(err.to_string().contains("compatible desktop host"));
+        assert!(manager.state()?.enabled.is_empty());
         Ok(())
     }
 
@@ -550,9 +442,10 @@ mod tests {
             ("desktop", Role::Host, &[], &[]),
             ("other", Role::Host, &[], &[]),
         ])?;
-        manager.apply(Action::Enable, "desktop", &set(&[]), decline)?;
+        write_state(&manager, &["desktop", "other", "strict"], &[])?;
+        manager.toggle(true, "desktop", &set(&[]))?;
         let before = std::fs::read(manager.store.path.clone())?;
-        match manager.apply(Action::Enable, "other", &set(&[]), decline) {
+        match manager.toggle(true, "other", &set(&[])) {
             Err(error) => assert!(
                 error.to_string().contains("Exactly one desktop host"),
                 "{error:?}"
@@ -583,10 +476,11 @@ command = "tdnext-strict"
 "#,
         )?;
         let manager = Manager::at(dir.path().to_path_buf())?;
-        manager.apply(Action::Enable, "desktop", &set(&[]), decline)?;
-        match manager.apply(Action::Enable, "strict", &set(&[]), decline) {
+        write_state(&manager, &["desktop", "other", "strict"], &[])?;
+        manager.toggle(true, "desktop", &set(&[]))?;
+        match manager.toggle(true, "strict", &set(&[])) {
             Err(error) => assert!(
-                error.to_string().contains("incompatible with views"),
+                error.to_string().contains("compatible desktop host"),
                 "{error:?}"
             ),
             Ok(order) => panic!("incompatible view accepted: {order:?}"),
@@ -595,7 +489,7 @@ command = "tdnext-strict"
     }
 
     #[test]
-    fn disable_cascades_through_enabled_dependants() -> Result<()> {
+    fn disable_preserves_enabled_dependants() -> Result<()> {
         let (_dir, manager) = programmatic(&[
             ("base", Role::View, &[], &[]),
             ("mid", Role::View, &["base"], &[]),
@@ -607,42 +501,38 @@ command = "tdnext-strict"
             &["base", "mid", "app", "other"],
             &["base", "mid", "app", "other"],
         )?;
-        let affected = manager.apply(Action::Disable, "base", &set(&[]), decline)?;
-        assert_eq!(
-            affected,
-            vec!["app".to_string(), "base".to_string(), "mid".to_string()]
-        );
-        assert_eq!(manager.state()?.enabled, set(&["other"]));
+        let affected = manager.toggle(false, "base", &set(&[]))?;
+        assert_eq!(affected, vec!["base".to_string()]);
+        assert_eq!(manager.state()?.enabled, set(&["app", "mid", "other"]));
         Ok(())
     }
 
     #[test]
-    fn uninstall_keeps_dependants_installed_and_reinstallable() -> Result<()> {
+    fn remove_preserves_dependants_and_their_enabled_state() -> Result<()> {
         let (_dir, manager) = programmatic(&[
             ("desktop", Role::Host, &[], &[]),
             ("app", Role::View, &["desktop"], &[]),
         ])?;
         write_state(&manager, &["desktop", "app"], &["desktop", "app"])?;
-        let affected = manager.apply(Action::Uninstall, "desktop", &set(&[]), decline)?;
-        assert_eq!(
-            affected,
-            set(&["desktop", "app"]).into_iter().collect::<Vec<_>>()
-        );
+        let affected = crate::plugin_add::remove(&manager.root, "desktop", None)?;
+        assert_eq!(affected, ["desktop"]);
         let state = manager.state()?;
         assert_eq!(state.installed, set(&["app"]));
-        assert!(state.enabled.is_empty());
-        manager.apply(Action::Install, "desktop", &set(&[]), decline)?;
-        manager.apply(Action::Enable, "app", &set(&[]), decline)?;
-        assert_eq!(manager.state()?.enabled, set(&["desktop", "app"]));
+        assert_eq!(state.enabled, set(&["app"]));
+        assert!(
+            crate::graph::readiness(&manager.manifests, &state.enabled)
+                .1
+                .contains_key("app")
+        );
         Ok(())
     }
 
     #[test]
-    fn uninstall_unknown_plugin_leaves_state_untouched() -> Result<()> {
+    fn remove_unknown_plugin_leaves_state_untouched() -> Result<()> {
         let (_dir, manager) = programmatic(&[("base", Role::View, &[], &[])])?;
         write_state(&manager, &["base"], &["base"])?;
         let before = std::fs::read(manager.store.path.clone())?;
-        match manager.apply(Action::Uninstall, "missing", &set(&[]), decline) {
+        match crate::plugin_add::remove(&manager.root, "missing", None) {
             Err(error) => assert!(error.to_string().contains("Plugin not found"), "{error:?}"),
             Ok(order) => panic!("unknown uninstall accepted: {order:?}"),
         }
@@ -657,7 +547,7 @@ command = "tdnext-strict"
             ("app", Role::View, &[], &["tdnext-test-missing-executable"]),
         ])?;
         let mut approved = false;
-        let result = manager.apply(Action::Enable, "app", &set(&[]), |_: &str| {
+        let result = manager.check_dependencies(&["app".into()], &mut |_: &str| {
             approved = true;
             true
         });
@@ -689,7 +579,7 @@ command = "tdnext-strict"
             "PATH isolation leaked a btop"
         );
         let mut prompted = Vec::new();
-        let result = manager.apply(Action::Enable, "monitor", &set(&[]), |prompt: &str| {
+        let result = manager.check_dependencies(&["monitor".into()], &mut |prompt: &str| {
             prompted.push(prompt.to_string());
             false
         });
@@ -726,7 +616,7 @@ command = "tdnext-strict"
             programmatic(&[("app", Role::View, &[], &["test-tool", "test-tool-2"])])?;
         write_state(&manager, &[], &[])?;
         let before = std::fs::read(&manager.store.path)?;
-        let result = manager.apply(Action::Install, "app", &set(&[]), |prompt| {
+        let result = manager.check_dependencies(&["app".into()], &mut |prompt| {
             !prompt.contains("test-tool-2")
         });
         assert!(
@@ -759,7 +649,10 @@ command = "tdnext-strict"
         // A previously created lock remains writable in a now read-only directory.
         drop(manager.store.lock()?);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))?;
-        let result = manager.apply(Action::Install, "app", &set(&[]), |_| true);
+        let result = manager
+            .store
+            .lock()
+            .and_then(|_guard| manager.check_dependencies(&["app".into()], &mut |_| true));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         assert!(
             matches!(result, Err(ref e) if format!("{e:#}").contains("Permission denied")),
@@ -781,7 +674,7 @@ command = "tdnext-strict"
         std::fs::write(&impostor, "#!/bin/sh\nprintf 'htop 1.0\\n'\n")?;
         set_executable(&impostor)?;
         warm_exec(&impostor)?;
-        match manager.apply(Action::Enable, "monitor", &set(&[]), decline) {
+        match manager.check_dependencies(&["monitor".into()], &mut |_| false) {
             Err(error) => assert!(
                 error.to_string().contains("not a working btop"),
                 "{error:?}"
@@ -800,7 +693,7 @@ command = "tdnext-strict"
         ])?;
         write_state(&manager, &["base", "app"], &["base", "app"])?;
         let preview = manager.affected("base")?;
-        assert_eq!(preview, set(&["base", "app"]));
+        assert_eq!(preview, set(&["base"]));
         assert_eq!(manager.state()?.enabled, set(&["base", "app"]));
         Ok(())
     }
@@ -813,7 +706,7 @@ command = "tdnext-strict"
         ])?;
         write_state(&manager, &["desktop", "app"], &["desktop", "app"])?;
         let before = std::fs::read(manager.store.path.clone())?;
-        match manager.apply(Action::Disable, "desktop", &set(&["desktop"]), decline) {
+        match manager.toggle(false, "desktop", &set(&["desktop"])) {
             Err(error) => assert!(error.to_string().contains("protected"), "{error:?}"),
             Ok(order) => panic!("protected disable accepted: {order:?}"),
         }
@@ -864,7 +757,7 @@ command = "tdnext-strict"
     }
 
     #[test]
-    fn custom_manifest_shadowing_a_builtin_is_invalid() -> Result<()> {
+    fn duplicate_installed_packages_have_no_winner() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let plugins = dir.path().join("plugins").join("desktop");
         std::fs::create_dir_all(&plugins)?;
@@ -879,19 +772,15 @@ version = "0.1.0"
 description = "Tries to replace the host"
 capabilities = ["desktop.host"]
 host_interfaces = ["other.host.v1"]
+command = "host"
 "#,
         )?;
+        let other = dir.path().join("plugins/other");
+        std::fs::create_dir(&other)?;
+        std::fs::copy(plugins.join("plugin.toml"), other.join("plugin.toml"))?;
         let manager = Manager::at(dir.path().to_path_buf())?;
-        assert!(
-            manager.errors["desktop"].contains("Duplicate"),
-            "{}",
-            manager.errors["desktop"]
-        );
-        assert!(
-            manager.manifests["desktop"]
-                .host_interfaces
-                .contains(&"tdnext.terminal-view.v1".to_string())
-        );
+        assert!(manager.errors["desktop"].contains("Duplicate"));
+        assert!(!manager.manifests.contains_key("desktop"));
         Ok(())
     }
 
@@ -928,7 +817,7 @@ host_interfaces = ["other.host.v1"]
             ("app", Role::View, &["desktop"], &[]),
         ])?;
         let _guard = manager.store.lock()?;
-        match manager.apply(Action::Enable, "app", &set(&[]), decline) {
+        match manager.toggle(true, "app", &set(&[])) {
             Err(error) => assert!(
                 error.to_string().contains("locked by another operation"),
                 "{error:?}"
@@ -937,7 +826,8 @@ host_interfaces = ["other.host.v1"]
         }
         assert!(manager.state()?.enabled.is_empty());
         drop(_guard);
-        manager.apply(Action::Enable, "app", &set(&[]), decline)?;
+        write_state(&manager, &["desktop", "app"], &["desktop"])?;
+        manager.toggle(true, "app", &set(&[]))?;
         assert_eq!(manager.state()?.enabled, set(&["desktop", "app"]));
         Ok(())
     }
@@ -1001,6 +891,7 @@ command = "tdnext-local"
             set(&["desktop"]),
         )?)?;
         drop(_guard);
+        write_state(&manager, &["desktop", "app"], &["desktop"])?;
         let before = snapshot_tree(dir.path())?;
         let manager = Manager::at(dir.path().to_path_buf())?;
         let _ = manager.state()?;

@@ -67,9 +67,13 @@ if [[ -n "${TDNEXT_RELEASE_TAG:-}" && "$("$dist/tdnext" version)" != "$TDNEXT_RE
   echo "build-dist: staged tdnext does not report the requested release tag: $TDNEXT_RELEASE_TAG" >&2
   exit 1
 fi
-install -m 0755 -- "$root/native-panes/settings/target/$target/release/tdnext-settings" "$dist/tdnext-settings"
-install -m 0755 -- "$root/native-desktop/target/$target/release/tdnext-desktop" "$dist/tdnext-desktop"
-install -m 0755 -- "$root/native-panes/files/target/$target/release/tdnext-files" "$dist/tdnext-files"
+cp -R -- "$root/plugins" "$dist/plugins"
+for provider in shell opencode; do
+  install -m 0755 -- "$root/native-manager/target/$target/release/$provider-provider" "$dist/plugins/$provider/$provider-provider"
+done
+install -m 0755 -- "$root/native-panes/settings/target/$target/release/tdnext-settings" "$dist/plugins/settings/tdnext-settings"
+install -m 0755 -- "$root/native-desktop/target/$target/release/tdnext-desktop" "$dist/plugins/desktop/tdnext-desktop"
+install -m 0755 -- "$root/native-panes/files/target/$target/release/tdnext-files" "$dist/plugins/files/tdnext-files"
 if [[ -n "${TDNEXT_PREBUILT_CORE:-}" ]]; then
   test -x "${TDNEXT_PREBUILT_CORE}" \
     || { echo "build-dist: TDNEXT_PREBUILT_CORE is not executable: ${TDNEXT_PREBUILT_CORE}" >&2; exit 1; }

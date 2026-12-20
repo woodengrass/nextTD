@@ -24,10 +24,17 @@ curl -fsSLO https://github.com/woodengrass/nextTD/releases/latest/download/insta
 
 ```sh
 tdnext list
-tdnext enable files
-tdnext enable settings
+tdnext add desktop files settings
 tdnext desktop
 ```
+
+`add` 會安裝或更新並啟用，來源可以是發行包中的 ID、本機目錄、`.tar.gz` 或 HTTPS 網址。
+`tdnext disable <id>` 和 `tdnext enable <id>` 只改變啟用狀態，`tdnext remove <id>`
+會刪除已安裝的檔案，隨包提供的插件也一樣。Settings 提供相同的四個操作。
+`tdnext update` 會同步從發行包加入的插件，保留啟用狀態。
+
+請明確加入並啟用所需的插件、服務提供者及相容的桌面 host。停用或移除依賴時，
+`tdnext list` 與 Settings 會列出缺少的項目；依賴者仍保持啟用，恢復依賴後下次啟動即會載入。
 
 `tdnext desktop` 會從目前目錄啟動桌面，並開啟已啟用的檢視。若要從其他目錄啟動，請指定目錄，
 例如 `tdnext desktop /path/to/directory`。請在既有的 Zellij 工作階段之外執行。
@@ -45,7 +52,7 @@ iTerm2 在 **Profiles → Keys** 中將 **Left Option key** 設為 **Esc+**。
 文字圖示不需要特殊字型。
 
 若要在 Files 使用自行安裝的 [OpenCode CLI](https://opencode.ai)，請確認 `opencode`
-在 `PATH` 中，執行 `tdnext enable opencode`，然後重新啟動桌面。在目錄上按 `o`
+在 `PATH` 中，執行 `tdnext add opencode`，然後重新啟動桌面。在目錄上按 `o`
 即可在該目錄啟動 OpenCode；在檔案上按 `o` 可選擇解說，或輸入一行指示編輯檔案。
 每個動作都會開啟新的互動窗格。執行 `tdnext disable opencode` 即可停用。
 

@@ -18,10 +18,10 @@ fn cycle(app: &mut App, reverse: bool) {
         ],
         Section::Plugins => &[
             Focus::List,
-            Focus::Install,
+            Focus::Add,
             Focus::Enable,
             Focus::Disable,
-            Focus::Uninstall,
+            Focus::Remove,
             Focus::Feedback,
             Focus::Back,
             Focus::General,
@@ -60,10 +60,10 @@ fn activate(app: &mut App, focus: Focus) {
                 .unwrap_or(0);
             app.dialog = Some(Dialog::Choice { focus, index });
         }
-        Focus::Install => app.request(Action::Install),
+        Focus::Add => app.request(Action::Add),
         Focus::Enable => app.request(Action::Enable),
         Focus::Disable => app.request(Action::Disable),
-        Focus::Uninstall => app.request(Action::Uninstall),
+        Focus::Remove => app.request(Action::Remove),
         Focus::Feedback | Focus::List => {}
     }
 }
@@ -176,17 +176,15 @@ pub fn handle(app: &mut App, event: Event, targets: &Targets) -> Outcome {
                         return Outcome::Ignored;
                     }
                 }
-                KeyCode::Char('i') if app.section == Section::Plugins => {
-                    app.request(Action::Install)
-                }
+                KeyCode::Char('a') if app.section == Section::Plugins => app.request(Action::Add),
                 KeyCode::Char('e') if app.section == Section::Plugins => {
                     app.request(Action::Enable)
                 }
                 KeyCode::Char('d') if app.section == Section::Plugins => {
                     app.request(Action::Disable)
                 }
-                KeyCode::Char('u') if app.section == Section::Plugins => {
-                    app.request(Action::Uninstall)
+                KeyCode::Char('r') if app.section == Section::Plugins => {
+                    app.request(Action::Remove)
                 }
                 _ => return Outcome::Ignored,
             }
