@@ -10,6 +10,7 @@ use tdnext_manager::{Manager, current_exe};
 use crate::config::{build_config, session_icons};
 use crate::icons::read_appearance;
 use crate::launch::{Launch, SERVICE_LOG_DIR_ENV, launch};
+use crate::run::SESSION_SHELL_ENABLED_ENV;
 use crate::session::Session;
 
 fn sibling(current_exe: &Path, name: &str) -> Result<PathBuf> {
@@ -26,8 +27,13 @@ pub fn desktop(
     release_tag: Option<&str>,
 ) -> Result<()> {
     let state = manager.state()?;
-    let session = Session::collect(&manager.manifests, &manager.errors, &state.enabled)?;
     let appearance = read_appearance(&manager.root)?;
+    let session = Session::collect(
+        &manager.manifests,
+        &manager.errors,
+        &state.enabled,
+        appearance.provider_id.as_deref(),
+    )?;
     let icons = session_icons(&session.views, &appearance, &state.enabled);
     let current_exe = current_exe().context("cannot locate the running tdnext binary")?;
     let desktop_bin = sibling(&current_exe, "tdnext-desktop")?;
@@ -79,7 +85,11 @@ pub fn desktop(
         }
         participants.push(serde_json::json!({"id":manifest.id,"launcher":tdnext_exe,"companion":(!companion.is_empty()).then_some(companion),"permissions":ipc}));
     }
-    let mut extra = Vec::new();
+    let shell_enabled = session.views.iter().any(|view| view.id == "shell");
+    let mut extra = vec![(
+        SESSION_SHELL_ENABLED_ENV.into(),
+        if shell_enabled { "1" } else { "0" }.into(),
+    )];
     if !participants.is_empty() {
         let path = temp.path().join("services.json");
         std::fs::write(&path, serde_json::to_vec(&participants)?)?;

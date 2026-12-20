@@ -16,6 +16,8 @@ use tdnext_manager::{Manager, Manifest};
 
 use crate::local_env::{restore_vars, snapshot};
 
+pub const SESSION_SHELL_ENABLED_ENV: &str = "TDNEXT_SESSION_SHELL_ENABLED";
+
 /// Owned view data; the one-way adapter is [`ViewSpec::of`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewSpec {
@@ -74,14 +76,24 @@ fn missing_message(id: &str, name: &str) -> String {
     }
 }
 
-/// The user's interactive shell: `$SHELL` wins, the view's configured
-/// command is the fallback, `/bin/sh` the last resort.
+/// Select the user's interactive shell and its arguments, before checking
+/// whether the program is available.
 #[must_use]
-pub fn user_shell(configured: Option<&str>, env_shell: Option<&OsStr>) -> PathBuf {
-    if let Some(shell) = env_shell.filter(|shell| !shell.is_empty()) {
-        return PathBuf::from(shell);
+pub fn shell_invocation(
+    configured: Option<&str>,
+    mut args: Vec<String>,
+    env_shell: Option<&OsStr>,
+) -> Resolved {
+    let program = env_shell
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| OsStr::new(configured.unwrap_or("/bin/sh")));
+    if !args.iter().any(|arg| arg == "-i") {
+        args.push("-i".to_string());
     }
-    configured.map_or_else(|| PathBuf::from("/bin/sh"), PathBuf::from)
+    Resolved {
+        program: PathBuf::from(program),
+        args,
+    }
 }
 
 /// Resolve one named program without shell interpolation: a path containing
@@ -113,12 +125,9 @@ pub fn resolve(
     lookup: &dyn Fn(&str) -> Option<PathBuf>,
     shell_env: Option<&OsStr>,
 ) -> Result<Resolved> {
-    let mut args = spec.args.clone();
-    if spec.id == "shell" && !args.iter().any(|arg| arg == "-i") {
-        args.push("-i".to_string());
-    }
     if spec.id == "shell" {
-        let program = user_shell(spec.command.as_deref(), shell_env);
+        let Resolved { program, args } =
+            shell_invocation(spec.command.as_deref(), spec.args.clone(), shell_env);
         let Some(name) = program.to_str() else {
             anyhow::bail!("user shell {} is not valid UTF-8", program.display());
         };
@@ -140,7 +149,10 @@ pub fn resolve(
         &|| missing_message(&spec.id, command),
         lookup,
     )?;
-    Ok(Resolved { program, args })
+    Ok(Resolved {
+        program,
+        args: spec.args.clone(),
+    })
 }
 
 /// Everything `run` needs beyond program and arguments.
@@ -206,9 +218,9 @@ fn enabled_view_ids(
 }
 
 pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()> {
-    let state = manager.state()?;
     let manifest = manager.manifests.get(id);
     let Some(manifest) = manifest else {
+        let state = manager.state()?;
         if state.installed.contains(id) {
             anyhow::bail!("plugin '{id}' is installed but has no usable manifest");
         }
@@ -223,7 +235,16 @@ pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()>
     if manifest.role() != "desktop.view" {
         anyhow::bail!("'{}' is not a runnable view (role {})", id, manifest.role());
     }
-    if !state.enabled.contains(id) {
+    // The Files handler belongs to the running desktop. Only the internal
+    // `shell-here` entry point supplies a working directory.
+    let session_shell = (id == "shell" && cwd.is_some())
+        .then(|| std::env::var_os(SESSION_SHELL_ENABLED_ENV))
+        .flatten();
+    let enabled = match session_shell {
+        Some(value) => value == "1",
+        None => manager.state()?.enabled.contains(id),
+    };
+    if !enabled {
         anyhow::bail!("view '{id}' is not enabled; run `tdnext enable {id}` first");
     }
     let spec = ViewSpec::of(manifest);
@@ -245,6 +266,7 @@ pub fn run_view(manager: &Manager, id: &str, cwd: Option<PathBuf>) -> Result<()>
     if spawn.restore_env {
         let mut vars = snapshot();
         restore_vars(&mut vars);
+        vars.remove(OsStr::new(SESSION_SHELL_ENABLED_ENV));
         command.env_clear().envs(&vars);
     }
     command.envs(spawn.extra_env.clone());

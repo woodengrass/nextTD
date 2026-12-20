@@ -155,6 +155,7 @@ main() {
 Next steps:
   tdnext list
   tdnext enable files
+  tdnext enable settings
   tdnext desktop .
 The Monitor view needs btop, installed separately.
 To uninstall: rm -- "$LINK" && rm -rf -- "$DEST"

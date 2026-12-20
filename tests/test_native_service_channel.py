@@ -663,7 +663,10 @@ def test_files_opens_registered_handlers_and_quit_stops_a_running_companion(
                     f"Tagged processes: {processes!r}\n" + "\n".join(probes)
                 ) from exc
 
-        choose("Shell", menu_with("Exit Probe", "Hold Probe"))
+        env, _ = native_env_without_btop
+        manager = tmp_path / "bin/tdnext"
+        subprocess.run([manager, "disable", "shell"], env=env, check=True, capture_output=True, timeout=5)
+        choose("Shell", menu_with("Shell", "Exit Probe", "Hold Probe"))
         visible("shell-here", f"│{SHELL_PROMPT}")
         pwd = tmp_path / "shell-cwd"
         key(f"pwd > {shlex.quote(str(pwd))}")
