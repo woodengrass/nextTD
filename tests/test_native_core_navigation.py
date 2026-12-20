@@ -273,6 +273,7 @@ def test_core_cold_settings_opens_without_consent_and_returns_to_files(
         assert core_flag_active(session)
         session.back_to("Files")
         wait_for(lambda: actions_finished(session))
+        wait_for(lambda: "Tool (Files)" in capture(session))
         assert header_tab_name(session) == BARE_HEADER
         session.send_key("f")
         wait_for(lambda: "New file name" in capture(session))
@@ -287,6 +288,7 @@ def test_core_cold_settings_opens_without_consent_and_returns_to_files(
             assert header_tab_name(session) == BARE_HEADER
             assert not sightings
             session.back_to("Files")
+            wait_for(lambda: "Tool (Files)" in capture(session))
             assert header_tab_name(session) == BARE_HEADER
     finally:
         session.close()
@@ -335,6 +337,11 @@ def test_core_independent_sessions_keep_their_own_return_tabs(
             assert not sightings
             assert second.active_tab() == second.tab_id("Files")
             assert header_tab_name(second) == BARE_HEADER
+            first.back_to("Monitor")
+            assert second.active_tab() == second.tab_id("Files")
+            assert header_tab_name(second) == BARE_HEADER
+
+            first.open_settings()
             second.open_settings()
             wait_for(lambda: actions_finished(second))
             first.back_to("Monitor")
